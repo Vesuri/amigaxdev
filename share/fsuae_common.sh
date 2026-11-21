@@ -224,20 +224,21 @@ fsuae_setup() {
       # Shared ECS 3.1 ROM supports directory drives; native A3000 SCSI needs its own ROM.
       KICKSTART="${KICKSTART_A3000:-$share/Kickstarts/kick40063.A600}"
       ;;
-    a1200|a1200-fast|a1200-030|a1200-040|a1200-060)
+    a1200|a1200-4m|a1200-fast|a1200-030|a1200-040|a1200-060)
       AMIGA_MODEL=A1200 CPU=68EC020 CHIP_KB=2048 FAST_KB=8192 SLOW_KB=0
       chipset=aga frequency=14187580
       [ "${NTSC:-0}" = 1 ] && frequency=14318180
       KICKSTART="${KICKSTART_A1200:-$share/Kickstarts/kick40068.A1200}"
       case "$AMIGA_SETUP" in
         a1200) FAST_KB=0 ;;
+        a1200-4m) FAST_KB=4096 ;;
         a1200-030) CPU=68030 mmu=68030 frequency=50000000 data_cache=true ;;
         a1200-040) CPU=68040 mmu=68040 fpu=68040 frequency=25000000 exact=false data_cache=true ;;
         a1200-060) CPU=68060 mmu=68060 fpu=68060 frequency=50000000 exact=false data_cache=true ;;
       esac
       ;;
     *)
-      echo "Unknown AMIGA_SETUP '$AMIGA_SETUP'; use a500, a500-1.5m, a500+, a500-020, a500+-020, a3000, a3000-50, a1200, a1200-fast, a1200-030, a1200-040 or a1200-060" >&2
+      echo "Unknown AMIGA_SETUP '$AMIGA_SETUP'; use a500, a500-1.5m, a500+, a500-020, a500+-020, a3000, a3000-50, a1200, a1200-4m, a1200-fast, a1200-030, a1200-040 or a1200-060" >&2
       return 1 ;;
   esac
   export AMIGA_MODEL CPU CHIP_KB FAST_KB SLOW_KB KICKSTART
