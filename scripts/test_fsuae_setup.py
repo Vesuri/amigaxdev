@@ -68,16 +68,23 @@ fsuae_options || exit 1
             ("a1200-4m", "A1200", "68EC020", 2048, 4096, 0, 0, 0, 14187580),
             ("a1200-fast", "A1200", "68EC020", 2048, 8192, 0, 0, 0, 14187580),
             ("a1200-030", "A1200", "68030", 2048, 8192, 0, 68030, 0, 50000000),
-            ("a1200-040", "A1200", "68040", 2048, 8192, 0, 68040, 68040, 25000000),
+            ("a1200-040", "A1200", "68040", 2048, 0, 0, 68040, 68040, 25000000),
             ("a1200-060", "A1200", "68060", 2048, 8192, 0, 68060, 68060, 50000000),
         ]
         keys = ("amiga_model", "cpu", "chip_memory", "fast_memory", "slow_memory",
                 "uae_mmu_model", "uae_fpu_model", "uae_cpu_frequency")
+        exact_keys = ("uae_cpu_cycle_exact", "uae_cpu_memory_cycle_exact",
+                      "uae_blitter_cycle_exact")
         for case in cases:
             for mode in ("exec", "launch"):
                 with self.subTest(setup=case[0], mode=mode):
                     values = self.effective(self.run_launcher(case[0], mode))
                     self.assertEqual([values[k] for k in keys], list(map(str, case[1:])))
+                    # Every setup but the 060 is cycle-exact: CPU, memory and blitter.
+                    exact = "false" if case[0] == "a1200-060" else "true"
+                    self.assertEqual([values[k] for k in exact_keys], [exact] * 3)
+                    z3 = "32768" if case[0] == "a1200-040" else "0"
+                    self.assertEqual(values["zorro_iii_memory"], z3)
                     self.assertEqual(values["hard_drive_0"], "game drive")
                     self.assertEqual(values["jit_compiler"], "0")
                     self.assertEqual(values["uae_cachesize"], "0")  # JIT cache, not CPU cache
@@ -188,7 +195,7 @@ fsuae_options || exit 1
         self.assertEqual(values["ntsc_mode"], "1")
 
     def test_exports_and_cached_options(self):
-        before = '''/bin/bash -c 'test "$AMIGA_MODEL/$CPU/$CHIP_KB/$FAST_KB/$SLOW_KB" = A1200/68040/2048/8192/0' || exit 2
+        before = '''/bin/bash -c 'test "$AMIGA_MODEL/$CPU/$CHIP_KB/$FAST_KB/$SLOW_KB/$Z3_KB" = A1200/68040/2048/0/0/32768' || exit 2
 AMIGA_SETUP=typo
 '''
         result = self.run_launcher("a1200-040", before=before)

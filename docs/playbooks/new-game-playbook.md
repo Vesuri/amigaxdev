@@ -582,7 +582,8 @@ many small serial blits, not bandwidth.
 
 **68040/68060 in FS-UAE.** Use `CPU=68040-NOMMU` (likewise for the 060) with the cycle-exact
 68030 options and the frequency changed. With plain `68040` FS-UAE emulates the MMU, WHDLoad
-turns it on, and the MMU loop then ignores the frequency and the chip timing. The generic loop
+turns it on, and the MMU loop then ignores the frequency; it honours the chip timing only when
+cycle-exact, as on `a1200-040` ([headless FS-UAE](../reference/headless-fsuae.md)). The generic loop
 (`cycle_exact=false`, `cpu_compatible=false`) ignores them as well. Even the cycle-exact
 040/060 loop is close to an instruction count, about 14 million instructions per second at any
 configured clock ([measurement method §3](../reference/measurement-method.md#3-instruments)): equal

@@ -90,7 +90,7 @@ AMIGA_SETUP=a1200-040 DEBUG=1 amiga/run.sh
 | `a1200-4m` | A1200 / AGA | 68EC020 / 14 MHz | 2048 | 0 | 4096 | none | none |
 | `a1200-fast` | A1200 / AGA | 68EC020 / 14 MHz | 2048 | 0 | 8192 | none | none |
 | `a1200-030` | A1200 / AGA | 68030 / 50 MHz | 2048 | 0 | 8192 | 68030 | none |
-| `a1200-040` | A1200 / AGA | 68040 / 25 MHz | 2048 | 0 | 8192 | 68040 | 68040 |
+| `a1200-040` | A1200 / AGA | 68040 / 25 MHz | 2048 | 0 | 32768 (Zorro III) | 68040 | 68040 |
 | `a1200-060` | A1200 / AGA | 68060 / 50 MHz | 2048 | 0 | 8192 | 68060 | 68060 |
 
 `a500-1.5m` is the playbooks' A500-equivalent: most WHDLoad slaves need more than the 512 KB
@@ -98,7 +98,8 @@ trapdoor expansion of `a500` (an ExpMem of 800 KB or more is common).
 `a500-020` and `a500+-020` model a 68020 accelerator card (twice the stock clock, 8 MB Zorro II
 Fast RAM) on the stock OCS and ECS Chip RAM: 68020 software on pre-AGA chipsets.
 
-All presets disable JIT and extra Zorro III/motherboard RAM. They select Kickstart 3.1:
+All presets disable JIT and motherboard RAM. Their Fast RAM is Zorro II, except `a1200-040`'s
+32 MB of Zorro III, the 32-bit RAM of a 68040 card. They select Kickstart 3.1:
 `kick40063.A600` for the 68000 models and A3000, and `KICKSTART_A1200` (`kick40068.A1200`) for A1200.
 This preserves directory hard-drive boot support; these are not original factory ROM setups.
 `a3000-50` is `a1200-030` on ECS (same CPU, clock, caches and memory) for chipset A/B runs.
@@ -119,14 +120,17 @@ controls its cache registers; WHDLoad games need the game's `CACHE` option when 
 For a data-cache comparison, request the override through `EXTRA_ARGS` and verify the
 effective runtime setting as described below.
 
-The full 030 has its MMU; the 040 and 060 have their integrated MMU and FPU. The 040/060
-presets use the non-cycle-exact MMU core: their nominal clock is configured, but that core
-does not honour hardware timing. Use these for functional/MMU checks, not performance
-comparisons (playbook §8). These settings do not add WHDLoad's `MMU` option to a game's
+The full 030 has its MMU; the 040 and 060 have their integrated MMU and FPU. `a1200-040` is
+cycle-exact like the slower presets (CPU, memory and blitter): its MMU core sends every access
+the data cache does not serve through the 040 Chip-bus delays (`mmu_set_funcs`, `cpummu.cpp`).
+Its instruction timing is still not hardware's, so take performance figures from a `-NOMMU`
+core or a real accelerator (playbook §8). `a1200-060` uses the non-cycle-exact MMU core: its
+nominal clock is configured, but that core does not honour hardware timing. Use it for
+functional/MMU checks, not performance comparisons. These settings do not add WHDLoad's `MMU` option to a game's
 command line.
 
-`fsuae_options` sets and exports `AMIGA_MODEL`, `CPU`, `CHIP_KB`, `FAST_KB`, `SLOW_KB`
-and `KICKSTART`. `fsuae_launch` and `fsuae_exec` reapply the selection and put its arguments
+`fsuae_options` sets and exports `AMIGA_MODEL`, `CPU`, `CHIP_KB`, `FAST_KB`, `SLOW_KB`,
+`Z3_KB` and `KICKSTART`. `fsuae_launch` and `fsuae_exec` reapply the selection and put its arguments
 ahead of project machine arguments, including hardcoded models, RAM and MMU settings.
 An unknown nonempty name fails before launch. With `AMIGA_SETUP` unset or empty, existing
 behaviour is unchanged. A preset wins over individual machine variables; use `EXTRA_ARGS`

@@ -97,8 +97,10 @@ def main():
     cases = [
         ('a3000', '', (68030, 68882, 68030, 0), {'z3mem_size': '0', 'cpu_frequency': '25000000', 'cpu_data_cache': 'true'}),
         ('a3000', '--zorro_iii_memory=32768 --uae_z3mem_size=16', (68030, 68882, 68030, 0), {'z3mem_size': '32', 'cpu_frequency': '25000000', 'cpu_data_cache': 'true'}),
-        ('a1200-040', '', (68040, 68040, 68040, 0), {'z3mem_size': '0', 'cpu_data_cache': 'true'}),
-        ('a1200-040', '--cpu=68040-NOMMU --uae_z3mem_size=32 --uae_cpu_data_cache=false', (68040, 68040, 0, 0), {'z3mem_size': '32', 'cpu_data_cache': 'false'}),
+        # The MMU core is cycle-exact too: its accesses take the 040 Chip-bus delays.
+        ('a1200-040', '', (68040, 68040, 68040, 0), {'z3mem_size': '32', 'fastmem_size': '0', 'cpu_data_cache': 'true',
+         'cpu_cycle_exact': 'true', 'cpu_memory_cycle_exact': 'true', 'blitter_cycle_exact': 'true'}),
+        ('a1200-040', '--cpu=68040-NOMMU --uae_z3mem_size=32 --uae_cpu_data_cache=false', (68040, 68040, 0, 0), {'z3mem_size': '32', 'fastmem_size': '0', 'cpu_data_cache': 'false'}),
         # A 68030 without MMU, the explicit MMU in either order, and the native spelling.
         ('a1200-030', '--uae_mmu_model=0 --cpu=68030', (68030, 0, 0, 0), {'cpu_data_cache': 'true'}),
         ('a1200-030', '--cpu=68030 --uae_mmu_model=0', (68030, 0, 0, 0), {'cpu_data_cache': 'true'}),
@@ -112,7 +114,7 @@ def main():
             for key, value in expected.items():
                 assert values.get(key) == value, (mode, setup, key, values.get(key), value)
             assert values['chipmem_size'] == '4'
-            assert values['fastmem_size'] == '8'
+            assert values['fastmem_size'] == expected.get('fastmem_size', '8')
             assert values['cachesize'] == '0'
             print('PASS', mode, setup, extra or 'defaults')
     # The fixup check sees what debug.uae hides: the emulator turns data-cache emulation off

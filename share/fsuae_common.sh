@@ -200,6 +200,7 @@ fsuae_setup() {
   FSUAE_SETUP_ARGS=()
   [ -n "${AMIGA_SETUP:-}" ] || return 0
   local chipset mmu=0 fpu=0 frequency exact=true data_cache=false
+  Z3_KB=0
   local share="${AMIGA_SHARE:-${AMIGA_PREFIX:-$HOME/.local}/share/amiga}"
   case "$AMIGA_SETUP" in
     a500|a500-1.5m|a500+|a500-020|a500+-020)
@@ -233,7 +234,9 @@ fsuae_setup() {
         a1200) FAST_KB=0 ;;
         a1200-4m) FAST_KB=4096 ;;
         a1200-030) CPU=68030 mmu=68030 frequency=50000000 data_cache=true ;;
-        a1200-040) CPU=68040 mmu=68040 fpu=68040 frequency=25000000 exact=false data_cache=true ;;
+        # A 68040 card's 32-bit Fast RAM, as Zorro III; no Zorro II Fast RAM.
+        a1200-040) CPU=68040 mmu=68040 fpu=68040 frequency=25000000 data_cache=true
+          FAST_KB=0 Z3_KB=32768 ;;
         a1200-060) CPU=68060 mmu=68060 fpu=68060 frequency=50000000 exact=false data_cache=true ;;
       esac
       ;;
@@ -241,12 +244,12 @@ fsuae_setup() {
       echo "Unknown AMIGA_SETUP '$AMIGA_SETUP'; use a500, a500-1.5m, a500+, a500-020, a500+-020, a3000, a3000-50, a1200, a1200-4m, a1200-fast, a1200-030, a1200-040 or a1200-060" >&2
       return 1 ;;
   esac
-  export AMIGA_MODEL CPU CHIP_KB FAST_KB SLOW_KB KICKSTART
+  export AMIGA_MODEL CPU CHIP_KB FAST_KB SLOW_KB Z3_KB KICKSTART
   FSUAE_SETUP_ARGS=(
     --amiga_model="$AMIGA_MODEL" --uae_mmu_model="$mmu" --uae_fpu_model="$fpu"
     --cpu="$CPU" --kickstart_file="$KICKSTART"
     --chip_memory="$CHIP_KB" --fast_memory="$FAST_KB" --slow_memory="$SLOW_KB"
-    --zorro_iii_memory=0 --uae_mbresmem_size=0 --uae_a3000mem_size=0
+    --zorro_iii_memory="$Z3_KB" --uae_mbresmem_size=0 --uae_a3000mem_size=0
     --uae_chipset="$chipset"
     --jit_compiler=0 --uae_cachesize=0 --uae_cpu_speed=real
     --uae_cpu_multiplier=0 --uae_cpu_frequency="$frequency"
