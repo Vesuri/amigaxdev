@@ -45,14 +45,18 @@ Audit code that modifies instructions, including call stubs located in a **data 
 A flush performed by DOS LoadSeg or `resload_PatchSeg` does not cover writes made afterward.
 For an overlay manager, inspect both loading and unloading: one may replace BSRs with JMPs,
 while the other restores BSRs. Flush after each completed rewrite and before executing the
-modified stub. Verify the hook boundaries and incoming branches, and preserve the original
+modified stub. This includes the game's own setup routines that rewrite renderer
+instructions when a level, landscape or colour changes: on a 68020/030 the work after the
+rewrite usually evicts the 256-byte instruction cache and hides the bug, on a 68040/060 not.
+Verify the hook boundaries and incoming branches, and preserve the original
 register restore and return sequence.
 
 Use `resload_FlushCache` (or the existing official KickEmu `_flushcache` wrapper). Its
 contract preserves all registers, supports user and supervisor mode on every supported CPU,
 and flushes both data and instruction caches on 68040/68060. This matters when modified
 instructions are still in the data cache. The reference is the installed WHDLoad
-`Docs/autodoc.html#resload_FlushCache`; prefer that API to processor-specific cache opcodes.
+`Docs/autodoc.html#resload_FlushCache`; use that API, never processor-specific cache opcodes
+or `CACR` writes ([caches on fast CPUs](new-game-playbook.md#8-baseline-profile)).
 
 A hardware-confirmed example: an Aztec C overlay loader writes JMP stubs and later restores
 BSR stubs in place. A real A1200/68040 at 40 MHz, with MMU, 32 MB RAM and WHDLoad 19.2,
@@ -70,7 +74,10 @@ log that the MMU is enabled. Keep that correctness test separate from performanc
 the 68040/68060 MMU-loop timing limitations described in the main playbook still apply.
 
 A `NoCache` run can help isolate a cache-dependent failure; WHDLoad documents that it disables
-all CPU caches. Treat that as a diagnostic comparison. Confirm the candidate fix on the
+all CPU caches. Treat that as a diagnostic comparison. On a 68040/060, a run that is right
+with `NoCache` and wrong with only the data cache off points at stale instructions
+([self-modifying code](whdload-fast-cpus.md#wrong-drawing-only-with-the-instruction-cache-self-modifying-code)).
+Confirm the candidate fix on the
 failing hardware with caches and MMU enabled as in the original report. Then test the final
 production build, including feature-on and feature-off paths, and state precisely which
 variant was hardware-tested and which checks were emulated. Never infer hardware FPS from

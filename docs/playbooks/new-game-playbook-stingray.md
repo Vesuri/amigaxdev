@@ -56,6 +56,9 @@ Patches come after all of that.
   job per core. Every compiler, emulator and pool worker this session starts, in the
   background too, counts against it. Parallel emulator runs from one checkout each need their
   own run directory and debugger port ([headless FS-UAE](../reference/headless-fsuae.md)).
+- **Never use or stop the user's emulator.** The `default` instance belongs to the user's
+  `make run`; checks, harnesses and agents run in their own `INSTANCE` and stop only what they
+  started ([sharing the machine](../reference/headless-fsuae.md#sharing-the-machine)).
 - Commits: author **and** committer `Vesa Halttunen <vesuri@jormas.com>`; GitHub account
   **Vesuri**; no signing of commits, tags or pushes; `core.hooksPath=/dev/null`; no
   `Co-Authored-By` or assistant-attribution trailers. Nothing work-related in repository

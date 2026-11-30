@@ -27,8 +27,12 @@ search for the affected option, helper or symptom before reading surrounding tex
 | Window placement, sound or screenshots | [Window options](reference/headless-fsuae.md#sound-window-screenshots) |
 | Music loses notes or wobbles in tempo on a fast CPU; FS-UAE sounds right but hardware does not | [CPU-timed audio DMA waits](playbooks/new-game-playbook.md#8-baseline-profile), [Paula audio](reference/amiga-hardware.md#paula-audio), [FS-UAE's audio workaround](reference/headless-fsuae.md#sound-window-screenshots) |
 | Debugger RAM differs from CPU reads; stale flags | [Cache observer](reference/cache-observer.md), [register observer](reference/register-observer.md) |
+| A game misbehaves on a 68020+, with caches or Fast RAM: garbled blits, half-drawn frames, tearing, hangs, stale self-modified code, runs too fast | [Fixing an original for fast CPUs](playbooks/whdload-fast-cpus.md) |
+| Run a game's code, data or stack from ExpMem or Fast RAM; relocate a raw image; slow loading | [Moving a game into fast memory](playbooks/whdload-fast-memory.md) |
+| `CACR`, `resload_SetCPU`, `CACHE` or `DCACHE` in the icon, `ChipNoCache`, real 68060 Chip penalties | [Caches on fast CPUs](playbooks/new-game-playbook.md#8-baseline-profile) |
+| Carry a patch set to another version of the game or a sibling game | [Port a patch set](playbooks/new-game-playbook.md#port-a-patch-set-to-another-version-or-a-sibling-game) |
 | Hardware-only crash, black screen, executable cache publication | [WHDLoad hardware debugging](playbooks/new-game-playbook-hardware.md); [native port regressions](native-port-validation.md) for relocated or [self-modifying](native-port-validation.md#self-modifying-original-code) original code |
-| WHDLoad MMU faults or vector ownership | [MMU diagnosis](playbooks/whdload-mmu.md) |
+| WHDLoad MMU faults, vector ownership, or memory protection to find missed references | [MMU diagnosis](playbooks/whdload-mmu.md) |
 | WHDLoad exited with an exception, or a crash in a user's run left a CoreDump | `python3 -m amigaxdev.whdldump DIR` ([shared tools](environment.md#shared-tools)); [read the matching dump first](playbooks/new-game-playbook-hardware.md#read-the-matching-dump-first) |
 | Profile, compare performance or diagnose loading stalls | [Measurement method](reference/measurement-method.md), especially instruments, clock resolution and A/B discipline |
 | Instruction/call profiles or native service costs | [Profile reader](reference/measurement-method.md#shared-instruction-profile-reader), [native-service scopes](reference/measurement-method.md#explicit-native-service-scopes) |
@@ -36,6 +40,8 @@ search for the affected option, helper or symptom before reading surrounding tex
 | Which checks a change needs; scoping long test suites by dependency | [Gate a change by what it can affect](reference/validation-harness.md#gate-a-change-by-what-it-can-affect) |
 | Change simulation speed, timestep, input sampling or replay | [Fixed-time simulation](playbooks/fixed-time-simulation.md) |
 | Smooth rendering without advancing gameplay; projection or animation | [Simulation and presentation](playbooks/simulation-and-presentation.md) |
+| Interpolated frames between fixed ticks: alpha, snapshots, sound state, pacing, checks | [Draw interpolated frames between fixed ticks](playbooks/simulation-and-presentation.md#draw-interpolated-frames-between-fixed-ticks) |
+| An NTSC-paced game (music tempo, vsync waits) on PAL | [5/6 speed on PAL](playbooks/fixed-time-simulation.md#a-game-paced-for-ntsc-runs-at-56-speed-on-pal) |
 | Polygons near the camera fill the whole view, sky included | [Word overflow in native clippers](playbooks/simulation-and-presentation.md#new-camera-poses-expose-word-overflow-in-native-clippers) |
 | A cleared or faded-out area flashes in another pen for one field | [Plane-by-plane clears](reference/amiga-hardware.md#blitter) |
 | CPU instruction costs, C/assembly optimisation or copies | [m68k optimisation](reference/m68k-optimisation.md) |

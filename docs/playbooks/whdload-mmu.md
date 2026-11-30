@@ -21,6 +21,26 @@ A timeout or an emulator that merely remains running is not a pass. Treat this a
 functional test, not a fixed-frequency performance measurement; retain real-hardware
 confirmation separately and record the CPU, clock, MMU state and memory configuration.
 
+**gdb breakpoints can fail to fire while WHDLoad's MMU is on** (`Snoop`, or an MMU-enabled
+68040 such as `a1200-040`). The same breakpoint works on a CPU without the MMU; take
+breakpoint-driven traces there and keep the MMU run for the functional check.
+
+## Protecting memory to find missed references
+
+`resload_ProtectReadWrite` (and `ProtectRead`/`ProtectWrite`) makes any CPU access to a range
+fault with a CoreDump naming the accessor. Its use when relocating a game is in
+[moving a game into fast memory](whdload-fast-memory.md#2-move-a-raw-block-of-code-and-data-no-relocation-table).
+Its limits:
+
+- It needs WHDLoad's `MMU` option on a 68030 or later; prefer a 68030 for these runs. With
+  the 68040's 8 KB pages one protected game crawled through its title screen.
+- Protection is by whole page. Start at the first whole page of the range, and leave out
+  any page that holds code or data that must keep running: an interrupt handler cannot run
+  in a protected page.
+- Leave out DMA areas: the protection catches CPU accesses only, and a DMA buffer inside the
+  range is not a missed reference.
+- Keep it in a developer or verify build.
+
 ## WHDLoad owns the real vector table
 
 A native executable may use the OS's current VBR to install and restore a handler.

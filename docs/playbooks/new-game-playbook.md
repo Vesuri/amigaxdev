@@ -41,6 +41,9 @@ Patches come after all of that.
   job per core. Every compiler, emulator and pool worker this session starts, in the
   background too, counts against it. Parallel emulator runs from one checkout each need their
   own run directory and debugger port ([headless FS-UAE](../reference/headless-fsuae.md)).
+- **Never use or stop the user's emulator.** The `default` instance belongs to the user's
+  `make run`; checks, harnesses and agents run in their own `INSTANCE` and stop only what they
+  started ([sharing the machine](../reference/headless-fsuae.md#sharing-the-machine)).
 - Commits: use whatever author, signing, hooks and trailer conventions the user gives. In this
   repo that is `Vesa Halttunen <vesuri@jormas.com>`, unsigned, `core.hooksPath=/dev/null`, no
   Co-Authored-By lines, one commit per coherent feature. Ask if you're not told.
@@ -118,7 +121,12 @@ the ReadMe's history names everyone; credit them all.
 Without source, disassemble the slave: it is a normal hunk executable. **Reconstruct it so
 vasm rebuilds it byte-identically** (a small slave takes one session): disassemble each code region
 separately (data islands break the instruction alignment), turn PC-relative targets into
-labels, emit patch lists with the `PL_` macros, and assemble with `-no-opt`. Then compare. Traps:
+labels, emit patch lists with the `PL_` macros, and assemble with `-no-opt` (add `-m68020` for
+a slave using 68020 instructions). `-no-opt` keeps encodings such as `move.l #1,d0` that
+`-devpac`'s optimisations would shorten; try both and keep the one that matches. A slave
+whose installer source is encrypted (XPK) is reconstructed the same way. The whdload.de and
+Retroplay packs often carry the same slave under another name: compare by SHA-256 and
+reconstruct once. Then compare. Traps:
 absolute `$4`/`$bc` operands must be written `($4).w` or vasm picks `abs.l`; `PL_S`
 stores distance−2; `PL_P`/`PL_PS` store the destination relative to the list start
 (`python3 -m amigaxdev.patchlist SLAVE OFFSET` decodes a list). Keep the reconstruction as the reference
@@ -246,6 +254,7 @@ the ones this playbook uses):
 | `tools/profile_demo.sh`, `tools/ingame.py` | boot, poll, trace, dump | the "in gameplay" pixel test (a colour that only gameplay shows at a fixed pixel) |
 | `tools/fixed_window.sh` | calibrate-then-reboot, retained slave, `STATE_ONLY`/`SWAP_ONLY`/`SERVE_WAIT` | anchor offset and the state watched at the anchor (§6) |
 | `tools/state_fields.py`, `tools/state_writers.py` | per-field snapshots at the VBL entry; finding `d16(a4)` stores | what to snapshot: a compiled game's data hunk, or for an asm game whose variables sit at absolute addresses inside the code hunk, hunk 0. `d16(a4)` stores are the Aztec C form; an asm game needs an `abs.l` variant |
+| extra commands in `tools/game.py` | built on the server's `profile` trace and gdb | the address ranges; worth adding once the trace parser works: `cover` (accumulate executed PCs into a file, the seed for relocation and SMC scans), `calls` and `incl` (call counts; inclusive and own cycles per callee, own cycles by 64-byte block), `span A B N` (raster lines from PC A to PC B, from the beam at each stop), `keyspan CODE A B` (the same with a key held through a profile), `hits ADDR N EXPR...` (expressions at N breakpoint hits), `sm BUILD` (the slave's statistics read by symbol from that build's assembler listing) |
 | `tools/compare_state.py` | compares the whole data hunk; a longword pointing into the code or data hunk at the same offset in both runs counts as equal, so builds that load the game elsewhere still compare | hunk sizes, `a4` bias. **A comparator written for one game's variable table reports "identical" on any other game.** Before trusting any compare, check that two runs of the same build compare equal and two different scenes do not |
 
 Write `AGENTS.md`, and no `CLAUDE.md`, as in
@@ -616,6 +625,36 @@ with one, FS-UAE caches Chip RAM data, which no board allows
 Whether the slave manages caches is a per-game decision for the user: leave them to WHDLoad's
 options (with the ReadMe recommending `DCache`), or enable KickEmu's `CACHE`.
 
+- **Never write `CACR` from a slave or a game patch.** Change caches only through
+  `resload_SetCPU` and flush through `resload_FlushCache` (`howto.html`). Clearing the
+  instruction cache with a direct `CACR` write crashed every machine where WHDLoad moves the
+  VBR to Fast RAM; it ran only with `NoVBRMove` and no Fast RAM. WHDLoad never enables the
+  68030's data burst, and stops a slave that sets `CACR` bit 12 at its next resload call
+  ("Installed program has modified the CACR"). Write allocation off (`WCPUF_NWA`, `CACR`
+  `$0111` against `$2111`) measured no difference in one game.
+- **A slave that turns caches off because the game's loader does not flush can flush
+  instead.** Kick 1.3's `LoadSeg` does not flush, so some slaves make ExpMem non-cacheable
+  (`resload_SetCPU` with `WCPUF_Exp_NCS`); without an MMU WHDLoad then turns every cache off.
+  Keeping ExpMem copyback and calling `resload_FlushCache` right after each of the game's
+  `LoadSeg`s let one game show a new picture in 118 of 120 fields instead of 99 on a 68020.
+- **`DCache` pays only once the hot data is in Fast RAM.** Real boards never data-cache Chip
+  RAM, and a real 68060 cancels and restarts every rejected cacheable Chip access (WHDLoad's
+  `cache.html`: reads about 3 times, writes about 5 times slower); emulation does not show
+  that penalty. A Chip-bound game measured no change with `DCache`; FS-UAE with an MMU model
+  even data-caches Chip RAM and then reads data the blitter has since changed, so the game
+  diverges ([Chip RAM and the data cache](../reference/headless-fsuae.md#chip-ram-and-the-data-cache-under-mmu-emulation)).
+  For a game whose time is in Chip RAM, recommend `Cache` in the icon; consider `DCache`
+  once its buffers and stack are in Fast RAM ([moving a game into fast memory](whdload-fast-memory.md)).
+  `ChipNoCache` also stops the instruction cache for code in Chip RAM: do not set it for a
+  game that runs from Chip.
+- **The installed icon carries the cache choice** (`CACHE` or `DCACHE` beside the option's
+  `CUSTOMn`), set by the Install script ([§13](#13-release-archives)). Run the matrix's
+  minimal set with the icon's options too.
+
+Fixing a game that misbehaves on these machines (blitter waits, drawing into the shown
+buffer, swaps outside the vertical blank, self-modifying code, frame-rate timing):
+[fixing an original for fast CPUs](whdload-fast-cpus.md).
+
 **CPU-timed audio DMA waits.** Many music players and effect routines switch audio DMA off,
 set the channel registers, then wait with a CPU loop (`dbf` over a few hundred chip reads)
 before switching DMA on again. On a 68000 such a loop can last 10–20 raster lines; on a 68040
@@ -643,6 +682,12 @@ toward the time, and a 68000 keeps its original pace instead of getting slower. 
 stably: a long read of `VPOSR` is two word reads, so near line 256 the line number can tear.
 Read twice until the line bits agree. Before removing a delay, check what is on screen during
 it. One loader's pause before each file was also what kept a picture visible on a fast CPU.
+A screen can also be held only by computation: a title shown while the game builds its
+tables was gone after 12 fields on a 68030/50 against 166 on an A1200. Hold it until a
+reference machine's time (there the A1200's) has passed since its fade-in, so slower
+machines are unchanged. A loop that turns as fast as the CPU runs while a sequence beside it advances on
+a field timer (credits that change by the VBL while a scroll loop draws) gets out of step:
+give each turn at least the 68000's fields (5 in one intro), counted in the VBL.
 
 Record the cache state behind every figure from the hardware, not from the API. A VERIFY-only
 boot can log `CACR` right after the slave's `resload_SetCPU`; the API state
@@ -715,6 +760,13 @@ worthless if it also speeds the game up, and pointless if the simulation only mo
    `NTSC=1` passes both. GLib queue warnings appear in successful PAL and NTSC runs alike and are
    not a stall. Have the capture driver compare the mode it asked for with the measured field
    rate (the beam's highest line, or Exec's) and fail on a mismatch.
+
+**A game's own recorded replay is a game-time oracle.** An opening or attract sequence that
+replays recorded input (an autopilot flight, a demo the game plays itself and ignores the
+keys during) runs the same logic passes on every machine. Log the pose and the game clock at
+every pass on the A500 and a fast CPU: they must agree pass for pass, and so must every
+build that replaces the game's logic or timing. The fields per pass then measure each
+machine's speed on identical work.
 
 **Raising a tick-capped frame rate**: remove the main loop's tick wait, snapshot the
 published state (camera, car poses) at the simulation tick's common exit, and rewrite only the
@@ -792,9 +844,10 @@ in an interpreter before booting.
   absolute and relative spaced `OUT` paths, and compare the resulting release bytes against the
   ordinary-path build.
 - **First rebuild the unmodified slave** and confirm it boots and gives the same fixed-window
-  state as the shipped one. The bytes will differ (BASM date stamps, a vendored kickemu;
-  vasm writes `cmpi.w #imm,Dn` as `cmp.w` even with `-no-opt`, and pads with `nop` where ASM-One
-  left junk), so confirm by behaviour.
+  state as the shipped one. A direct slave or a reconstruction often rebuilds byte for byte
+  (§2); otherwise the bytes differ (BASM date stamps, a vendored kickemu; vasm writes
+  `cmpi.w #imm,Dn` as `cmp.w` even with `-no-opt`, and pads with `nop` where ASM-One left
+  junk), so confirm by behaviour.
 - Vendor the kickemu sources the slave includes into `whdload/whdload/`.
 - Gate every change behind a `CUSTOMn` bit and declare it in `slv_config`. With the bit off, the
   original bytes must be untouched. Write a checker that reads the local original file and
@@ -810,7 +863,19 @@ in an interpreter before booting.
   **`VERIFY` build only**. Normal builds must not contain them.
 - Audit hook boundaries: a `PL_PS`/`PL_PSS` must replace whole instructions, and nothing may
   branch into the replaced bytes (a hook audit script). One wrong return adjustment can land two
-  bytes early and crash much later; a sentinel unit test catches it.
+  bytes early and crash much later; a sentinel unit test catches it. Run the audit over every
+  patch, including imported ones (a large table of patches taken from another build): decode
+  the original's instruction boundaries and collect its branch targets by recursive
+  disassembly, and fail on any patch that starts or ends inside an instruction or covers a
+  target.
+- **Line-A for many 2-byte sites.** Where dozens of one-word instructions need the same fix
+  (`divs.w` that overflows once a renderer works at a higher internal resolution), replace
+  each with a Line-A word, `$A000 | n<<9 | z` for `divs.w Dz,Dn`, set `WHDLF_EmulLineA`
+  and install a handler at `$28` that decodes the registers from the word, does the
+  operation properly (divide in 32 bits, clamp the quotient so the code after it cannot wrap,
+  leave the remainder in the upper word as `divs.w` does) and returns past the word
+  ([vector ownership](whdload-mmu.md#whdload-owns-the-real-vector-table)). A `PL_W` per site
+  keeps the patch list short and the instruction boundaries intact.
 - Choose the patch type deliberately. Use `PL_P` (jump, no return) when the replacement
   re-executes the original body: a `PL_PS` twin returns into code that has already run and
   corrupts the stack.
@@ -834,6 +899,16 @@ in an interpreter before booting.
   that keeps the continuation in data, so drawing never writes code. Build generated code before the slave's final `resload_Patch` flush, or flush after
   it ([Hardware debugging](new-game-playbook-hardware.md)), and leave cache selection to
   WHDLoad's `CACHE`/`DCACHE` options.
+  Cheaper finds: compare a memory dump taken after play with the loaded image (code bytes that
+  changed), or count executed bytes the CPU also wrote over a long traced route; on a 68030+
+  with WHDLoad's MMU, `resload_ProtectSMC` stops at the first executed modified instruction.
+  The [symptom](whdload-fast-cpus.md#wrong-drawing-only-with-the-instruction-cache-self-modifying-code)
+  is right with `NoCache`, wrong with only the data cache off. Choose the fix by how often the
+  code is rewritten: a `resload_FlushCache` after a rewrite done once per level or colour
+  change is free, but a flush per span took about 23 of 49 fields of one drawing phase on a
+  68030, and a flush after a hot rewrite 3% of a 68020's time. Then rewrite it data-driven
+  (the choice in a register or variable, no code written). Precompiled variants picked
+  through a pointer were no faster in one game: the indirect jumps cost what the flush saved.
 - Reading `SR` is privileged on the 68010 and later. A hook that may run in user mode saves the
   condition codes with `MOVE CCR` there (it doesn't exist on the 68000).
 - **Give the game the entry registers its contract promises.** A loader that jumps into the
@@ -883,10 +958,13 @@ in an interpreter before booting.
   requirement even with the option off. Twin it as below, and also poison the staging areas the
   scene must not touch, guard both ends of every buffer, and compare raw registers before
   translating relocated pointers.
+- Moving the stack, code and data themselves to fast memory (raw-image relocation, `MEMF_CHIP`
+  hunks, hot-code copies, unpacker tables): [moving a game into fast memory](whdload-fast-memory.md).
 - **AGA fetch mode.** On AGA a slave can switch bitplane DMA to 64-bit fetch (`FMODE` = 3) when
   the game's bitplanes and modulos meet the 64-bit alignment, freeing chip-bus slots for the CPU
   and blitter ([the Chip bus](../reference/amiga-hardware.md#the-chip-bus)). JOTD's Fighter Bomber
-  and Killing Cloud slaves do it on AGA only, with a `DDFSTOP` of `$b8` for the wider fetch:
+  and Killing Cloud slaves do it on AGA only, with a `DDFSTOP` of `$b8` for the wider fetch (a game's window decides the
+  value: a 320-pixel lores window keeps every sprite at `$38`/`$b0`, [the Chip bus](../reference/amiga-hardware.md#the-chip-bus)):
   Fighter Bomber measured 4.53 → 4.98 fps, and Killing Cloud keeps an option to leave the fetch
   mode alone. Other games measure no gain or show a corrupted display. Treat it as
   an option-gated candidate: check the picture, and expect most from games with five or more
@@ -897,6 +975,19 @@ in an interpreter before booting.
   whole function: callers may enter partway with their own state (a dither phase). The stub
   ignores memory writes, so select fixtures at boot with `CUSTOMn`, never through gdb. A
   framebuffer twin cannot show a display-fetch problem: check those on screen.
+- **A build set for a presentation layer** (frames drawn between ticks from a recording of
+  the tick's drawing): `check` replays each tick's recording exactly and compares it with the
+  tick's own drawing, keeping the last mismatch's two screens in ExpMem; `verify` compares
+  frames drawn in bands with the same frame drawn whole; `timing` keeps per-stage colour
+  clocks and a ring log of the last 256 ticks in ExpMem; `direct` runs every tick the
+  original way with the hooks installed, as the speed baseline; and a build that boots into
+  a hard-to-reach state (a name entry). In check builds record and run each site with
+  `INTENA` off ([on-target checks](../reference/validation-harness.md#10-on-target-checks)).
+- **Fall back to the original drawing on late ticks, with hysteresis.** When the in-between
+  frames do not fit (more than half of the last ~16 ticks late), draw the tick the original
+  way until they fit again (a window of three ticks was too short). Measure the
+  fallback against never and always: on one stock A1200 never falling back gained 2 fps and
+  cost 5% of game speed.
 - **Check every replaced routine against a model of the original, in the emulator**: write a Python model of the original routine and check it
   against the original's own calls first; then, in the VERIFY build's fixed window, break at the
   replacement's entry and exit for N calls, dump inputs and outputs, and compare with the model.
@@ -919,6 +1010,31 @@ in an interpreter before booting.
   they can still hold the previous view's pixels (a pixel twin catches this). Make
   the pixel twin perturb the bits the game leaves undefined (an unused nibble), so a wrong merge
   can't hide.
+
+### Port a patch set to another version or a sibling game
+
+A patch set written for one version of a game (or a sibling built on the same engine) carries
+to another by mapping every offset with a tool, never by hand:
+
+- **Byte-signature mapping** (versions that differ by moved code): find each offset in the
+  other image by the bytes around it with relocated longs masked, or as the n-th of n equal
+  places, or from a neighbour with the same bytes between; data by the code that references
+  it. Generate the second patch list and segment table from the first version's sources,
+  and make `make check` map every site (one option: 691) and compare the bytes each patch
+  replaces, failing on any unmapped site.
+- **Instruction-aligned mapping** (the same code with data and variables moved): decode both
+  images (Capstone), tokenise each instruction as mnemonic and operand shape with addresses
+  and branch targets left out, anchor on unique identical runs, align between anchors
+  (difflib), then take variable addresses from the paired instructions' operands and code
+  addresses from branch-target votes. Use the target slave's own patch sites as checked
+  anchors, and confirm each site in a paired listing before patching: a linear sweep can lose
+  the instruction boundary after data.
+- Differences that are not offsets need hand patches; tables derived from the image
+  (relocation tables, translation tables) are regenerated from the target, not mapped. Keep
+  the donor's feature-bit numbers so transplanted code keeps its gates.
+- Porting reviews the donor too: a table of addresses that neither the donor's scan nor the
+  operand pairs saw (a gauge's line addresses, read through a pointer) was missed in both
+  games, and the donor's release had the bug.
 
 ### Allocate runtime buffers instead of embedding zeroes in the slave
 
@@ -972,6 +1088,8 @@ Physical-machine validation remains separate.
   its instructions' cycles before writing it. An fps window cannot even resolve the sign of a
   change under about 2%: bound such changes statically, and drop any step that
   measures under 2% on every CPU class once implemented.
+- **Keep scripted transitions (fade-ins, a demo's end) out of benchmark windows**
+  ([measurement method §5](../reference/measurement-method.md#5-ab-discipline-and-baseline-trajectories)).
 - Re-run the fast-CPU configurations. A change can help the A500 and do nothing on a chip-bus
   bound 68030, or the reverse. A renderer can hit a 25 fps chip-bus ceiling at any CPU speed.
 - **A faster CPU does not make chip RAM faster.** On AGA the CPU's 32-bit chip stores beat the
@@ -1030,7 +1148,9 @@ and any slave source the original ships, and repack to `dist/` (ignored).
   shipped is rewritten to build the shipped main source with the release flags against
   `$WHDLOAD`, `$NDK` and `$AMIGA_INCLUDE`, one target per shipped slave. Find the included set from the
   assembler's dependency list (`vasm -depend=list`) of the release build, and prove it by
-  assembling the extracted archive's source against the installed SDK.
+  assembling the extracted archive's source against the installed SDK. If the previous
+  release's source was encrypted (an XPK-encrypted archive), ship the reconstruction (§2)
+  in its place.
 
 - **Lhasa can't create archives.** Use LHa for UNIX (`LHA`, §1) with level-1 headers
   (`lha a1o5q2`, matching the originals). An alternative for a strict two-file update is a
@@ -1046,7 +1166,18 @@ and any slave source the original ships, and repack to `dist/` (ignored).
 - Force a fresh normal release build before packaging; a previous `VERIFY` build can occupy
   the same output filename. Check that VERIFY-only options and instruments are absent.
 - Put the new ReadMe entry above the previous author's, and update its requirements line (WHDLoad
-  version, memory) to match the slave header.
+  version, memory) to match the slave header. Write the entry in player terms: what changed
+  for the player, with no frame rates, internal names or version jargon.
+- **Out of `CUSTOMn` values?** Pack extra choices into bits of one `CUSTOMn`: a `ws_config`
+  entry of type `M` (`C5:M:Label:A,B,C,D:1-2`) is a cycle gadget on a bit range, beside type
+  `X` single bits of the same option. WHDLoad 20.1's splash window shows it; older versions
+  still take the value from the tooltype.
+- `make run` should pass the icon's `CUSTOMn` defaults so tests run what players run, but
+  not when `WHD_ARGS` already sets that option: WHDLoad refuses an option given twice.
+- A code path the pinned inputs cannot reach (a cracked disk's loader) is untested until
+  something exercises it. A synthetic image built from the original (the program stored
+  decrypted, as it lies in memory) tests the slave's path; say that the real variant's own
+  code remains untested.
 - Test archive integrity with `"$LHA" t`, then extract the result into a separate temporary
   directory. Require exactly the original member names, every extracted file equal to its
   staged copy, every replaced or added file equal to the current build or source, the member
@@ -1073,6 +1204,12 @@ renaming, manuals, quick references and icon choices. Keep the original credits 
 history; describe only user-visible changes in the new changelog. Match version and date
 across the built slaves, ReadMe and package metadata, and check intentional icon defaults
 against each variant's actual option semantics.
+
+**Icons without tooltypes.** When the shipped icons carry no tooltypes, the packager has
+nothing to edit. Set the new defaults in the Install script instead: in `P_MakeIcons`, after
+`P_SelectIcon`, a `(tooltype (dest (tackon #dest #icon_prefix)) (settooltype "CUSTOM1" "1")
+(settooltype "CACHE" ""))` for every icon the script can install. That changes the Install script, so declare it and
+run it under Installer before claiming it works.
 
 Stage into a fresh ignored directory. Handle an existing destination drawer and its `.info`
 explicitly; do not silently merge or overwrite a played installation and its saves. Quote
