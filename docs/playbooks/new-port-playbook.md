@@ -63,6 +63,9 @@ installed shared index, are in [a project's agent instructions](../environment.m
   job per core. Every compiler, emulator and pool worker this session starts, in the
   background too, counts against it. Parallel emulator runs from one checkout each need their
   own run directory and debugger port ([headless FS-UAE](../reference/headless-fsuae.md)).
+- **Never use or stop the user's emulator.** The `default` instance belongs to the user's
+  `make run`; checks, harnesses and agents run in their own `INSTANCE` and stop only what they
+  started ([sharing the machine](../reference/headless-fsuae.md#sharing-the-machine)).
 - **No local paths in the repo** (no home directories, usernames, `/tmp`, paths into other
   projects). Shared files come from the variables of the shared `env.sh` (§1); scratch output
   goes to ignored `tmp/`.
@@ -196,7 +199,19 @@ generated manifest records the extraction tool's version and the input hashes.
 | BBC DFS `.ssd` | a project tool that composes the load image | the composed image is a reconstruction until the reference dump agrees (§4) |
 | Atari `.xex` | a project tool that reads the segment table | |
 | EPROM set | a project tool (`make roms SRC=…`) | verify each chip's hash, then unpack |
-| GameMaker `data.win` | UndertaleModTool CLI, pinned in a bootstrap script | VM assembly and resource metadata outrank decompiled GML |
+| GameMaker `data.win` | UndertaleModTool CLI, pinned in a bootstrap script | VM assembly and resource metadata outrank decompiled GML; formats below |
+
+**GameMaker `data.win` on the target** (an installer-run converter cannot use UndertaleModTool):
+- `TXTR` texture pages need not be PNG. One game's pages are `2zoq` blobs: bzip2 (`BZh9`)
+  around GameMaker's early-draft QOI (magic `fioq`), whose DIFF fields are two's complement.
+  A decoder with those rules reproduced UndertaleModTool's exported PNGs on every pixel. So the
+  converter needs bzip2, not zlib, on a small machine with a small-memory inverse BWT (20-bit
+  entries, about 2.5 bytes per block byte).
+- An Ogg sound's length is the last page's granule position (equal to ffprobe's
+  `duration_ts` for every effect checked).
+- Decode Vorbis on a 68020 with Tremor and libogg (integer): 11 effects in 3.9 minutes and
+  171 KB of work memory on a cycle-exact A1200, every output equal to the host's.
+  stb_vorbis with soft float took 83 minutes and its output differed.
 
 A packed executable is not trusted until its post-unpack image and entry state have been captured
 from the reference and reproduced independently from the file and the unpacker's semantics
@@ -559,6 +574,13 @@ Read [Amiga hardware](../reference/amiga-hardware.md) first. The rules every por
   motion rule, checked at every tracker exit; validate shown planes + decoded sprite words
   against the reference frame, and the emulator's real video too: decoded words can pass while
   the fetch window has taken the sprites' DMA slots.
+- **An allocation moved to `MEMF_PUBLIC` lands in Fast RAM when there is some: check what
+  tested its placement.** A routine that declined any mask outside Chip (to blit it) before
+  it looked for its Chip copy silently fell back to a scalar CPU path once the masks'
+  catalogue moved to Fast, about 74 ms at one update on an A1200 with Fast RAM. Find every
+  `TypeOfMem`/address-range test and every DMA consumer of the moved data, and run the
+  Chip-only and the Fast machine ([what may move](../reference/amiga-hardware.md#memory);
+  the [WHDLoad-side audit](new-game-playbook.md#10-building-and-gating-patches)).
 - A `__chip` static initialiser is silently discarded (`.MEMF_CHIP` is a BSS hunk): fill chip
   data at runtime.
 - Simulation timing that must survive a faster renderer: [fixed-time simulation](fixed-time-simulation.md)
@@ -672,8 +694,19 @@ assembled with `-I.` and the project's `whdload/smoke_name.i`) tests the harness
   `--uae_cpu_24bit_addressing=false` when the CPU is not a preset's).
 - The user supplies the original data; the installer copies and validates it (exact size and
   SHA-256 per file, or a bundled helper extracting an allowlist from the user's archive) into a
-  staging drawer, and replaces `data/` only on success. Reuse/replace and save preservation:
+  staging drawer, and replaces `data/` only on success. On failure it shows the helper's own
+  message (its output captured in an `ENV:` variable) and changes nothing. Reuse/replace and
+  save preservation:
   [native port validation](../native-port-validation.md).
+- **Keep data derived from the user's files out of the executable**: the converter writes one
+  installed file, and the program reads it whole at startup and binds each table by tag. A
+  layout that works: a magic, a directory of `{tag, offset, bytes}`, 4-byte-aligned big-endian
+  sections in the target compiler's struct layout (checked with `static_assert`), and
+  pointers stored as offsets and relocated once at bind. A generator can turn each generated
+  header into a section plus an Amiga-only header in which each table is an inline pointer of
+  the same name, so consumer code does not change (only `sizeof` and range-for need a count).
+  One port's `.rodata` went from 321 KB to 48 KB, and the release block scan became easy to
+  pass: an executable that links derived tables can hold a block of the original.
 - A configuration file the original installer writes may be one of the data files under
   another name (an options file equal byte for byte to an installed preset). Find its
   source and copy it from the user's installed data, rather than embedding its bytes in the

@@ -217,3 +217,12 @@ concrete release policy (symbol patterns, required guards) in the port. Host
 fixture tests cover both modes and reject altered executable/guard evidence. Any
 startup-speed claim needs matched workloads and measurement; removing diagnostics
 alone is not a measured result.
+
+**Test every startup refusal from both the Shell and an icon**
+([what a refusal does](reference/port-toolchain.md#startup-runtime-and-the-framework)): a too-small
+stack (the game must run, result 0), a missing, short or wrong-header data file, too little
+Chip RAM, and a CPU below the target. Each case must match its message, reach the Shell's
+output or open the requester, and return 20; afterwards only Workbench's own windows remain.
+Answer the Workbench requester with Left-Amiga+B while GDB continues to a breakpoint on the
+return (GDB `continue`, not a monitor step command: during a monitor step the breakpoint is
+not planted and the program runs past it).

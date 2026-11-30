@@ -28,6 +28,8 @@ release archive, and how they keep a host (SDL) build beside it. Paths and varia
 and gdb, `elf2hunk`, `vasmm68k_mot` and the gdb-stub FS-UAE. They are matched builds (DWARF,
 gdb and stub agree), which is what makes source-level debugging work. Don't install per-repo
 copies.
+- **There is no `g++` driver.** `m68k-amiga-elf-gcc` compiles C++ itself (by suffix, or with
+  `-x c++`); point a Makefile's `CXX` at it.
 
 - Every build sources `amiga/env.sh` **in the same shell command**; it puts the toolchain on
   `PATH`. Makefiles default each tool with `?=` so they also work without it.
@@ -88,6 +90,14 @@ backtraces.
 on the hot unit before adopting it ([measurement method](measurement-method.md)).
 `#pragma GCC unroll 1` does not stop the pattern recogniser: it runs before unrolling. Validate
 a narrowed level range in the Makefile (for example reject anything but `-O2`, `-O3`, `-Os`).
+
+**When memory, not time, is the limit, build at `-Os` and compile only the hot per-update
+objects at `-O2`.** GCC records the level per function, so a hot object keeps `-O2` through an
+`-Os` LTO link. One 68000 port, fields for a fixed stretch of play and stripped executable:
+`-O3` everywhere 200 fields / 1.52 MB, `-Os` with a hot set at `-O2` 227 / 1.14 MB, `-Os`
+everywhere 261 / 0.93 MB. `-Os` lowers many more struct value-initialisations to `memset`
+calls, so replace the byte-loop `memset` first ([memory helpers](#memory-helpers)): before that,
+`memset` was 11.4 ms of a 38 ms update at `-Os`.
 
 ## Assembler
 
@@ -164,6 +174,20 @@ $(OUT).exe: $(OUT).elf ; elf2hunk $< $@ -s
   compile time (`-D_start=gameUnusedSharedStart`).
   The replacement must be the first byte of the first code hunk, where DOS enters: link its
   object first and fail the build unless `objdump -t` shows `_start` at 0 in `.text`.
+- **A start that refuses says why, then returns 20.** From the Shell, write the reason to
+  `Output()`; from Workbench (no output) show it in an `EasyRequest` (intuition V36), and still
+  reply the WBStartup message ([OS lifecycle](amiga-hardware.md#files-whdload-and-the-os-lifecycle)).
+  Open the libraries the refusal needs in the refusal routine itself, so it works before the
+  platform layer exists and after it is gone. Name what is missing: the CPU, the Kickstart
+  version, Chip and total memory, or the data file.
+  - **Don't refuse a small stack; replace it.** Below the size `main` needs (a Shell's default
+    4 KiB, an icon's setting), allocate a stack and run `main` on it with exec's `StackSwap`
+    (Kickstart 2.0 and later), then swap back. The swap moves the stack pointer under the
+    compiler, so the call that brackets it is assembly.
+  - **Check every data file's size before loading any**, with `Lock` and `Examine`, and a
+    container's header as it loads: "Cannot read data/X: reinstall" or "data/X is not the
+    file this build needs: reinstall". Keep each file name in one header.
+  - Testing each refusal: [native port validation](../native-port-validation.md#installation-verification-and-normal-startup).
 - Ports can build on the **C++ framework** in `share/framework` (`AmigaHardware`, `Bitmap`,
   `CopperList`, `Sprite`; installed as `$AMIGA_FRAMEWORK`), vendored per project under
   `src/platform/amiga/framework/` ([framework](../../share/framework/README.md)). The points
@@ -226,7 +250,7 @@ regression is then caught when it is introduced, not found in a profile months l
 |---|---|---|
 | mul/div | `__mulsi3`, `__(u)divsi3`, `__(u)modsi3` | the 68000 has no 32-bit multiply or divide: each call is ~200–600 cycles. Use 16-bit helpers ([m68k optimisation](m68k-optimisation.md)) |
 | 64-bit helpers | `__(ashl\|ashr\|lshr\|mul\|udiv\|div\|umod\|mod)di3` | unexpected 64-bit arithmetic |
-| post-68000 instructions | `bf*`, `divsl`/`divul`, `extb`, `cas`, `chk2`, `move16`, `movec`, `rtd`, ... in the disassembly | a 68000 target must not contain them |
+| post-68000 instructions | `bf*`, `divsl`/`divul`, `extb`, `cas`, `chk2`, `move16`, `movec`, `rtd`, ... in the disassembly | a 68000 target must not contain them; a 68020 target checks its start object (below) |
 | soft float | any `__*sf*`/`__*df*` helper symbol | no FPU code and no soft-float library in the runtime |
 | alignment | `O .data/.bss` objects of 4+ even bytes at an address not divisible by 4 | GCC aligns 32-bit data to 2; a misaligned longword costs a second 68020 bus cycle, and unrelated edits move neighbours (removing a few globals slowed cold startup 8%). Declare them `__attribute__((aligned(4)))`, not `alignas(4)`: host tests that compile the same source with clang on 64-bit reject an `alignas` below a pointer's natural 8, while the attribute only ever raises alignment |
 | probe symbols | a `PROBE_SYMS` name that is not a data symbol | `--gc-sections` drops unused counters and gdb then prints code bytes. Make each a GC root with `-Wl,--undefined=SYM` |
@@ -236,6 +260,15 @@ regression is then caught when it is introduced, not found in a profile months l
 
 Grep the symbol table (`objdump -t`), including undefined references, rather than the
 disassembly text where you can; the instruction audit is the exception.
+
+**The instruction audit can silently never fail.** `objdump -d` decodes as 68000 by default
+and prints every 68020 opcode as `.short`, so no mnemonic pattern matches; and
+`--no-show-raw-insn` removes the raw-bytes column a pattern may expect after the address.
+Decode with `objdump -m m68k:68020 -d --no-show-raw-insn` and match `^\s*ADDR:\s+MNEMONIC`.
+Prove the audit fails on a 68020 build (one such build had 1,172 matches). A 68020 target
+audits its start object instead, which must stay 68000 code so it can refuse a 68000 with a
+message ([startup](#startup-runtime-and-the-framework)): build it outside LTO and check that
+it calls nothing built for the 68020.
 
 ## Rebuilds and flags
 
@@ -343,6 +376,19 @@ Each port keeps a host build of the same core sources: Clang, GNU Make, SDL2 fro
   `make endian-lint` target greps for it, with an explicit marker for the legitimate exceptions.
 - Code that only the Amiga build compiles has no host oracle; it needs its own proofs (a
   `make hostproof` target).
+- **Compile each shared source once per flag set, not once per test program.** A wrapper that
+  takes the usual one-step compile-and-link line can compile each source into an object cache
+  keyed by a digest of its flags (`build/obj/<digest>/`), rebuild an object only when a file in
+  its own `-MMD` list is newer, and build each object under a per-object `flock`, renaming it
+  into place, so parallel recipes share it. One port's serial test suite went from about
+  35 to 11 minutes; run it within `$AMIGA_JOBS`.
+- **Hold the emulator lock for the whole recipe** when a host target cleans or rebuilds the
+  Amiga tree or runs the emulator: one shell command that keeps a `flock`ed descriptor open
+  ([pitfalls](headless-fsuae.md#pitfalls)). Call the sub-make there through a simply expanded
+  copy (`AMIGA_MAKE := $(MAKE)`): make runs a line that names `$(MAKE)` even under `make -n`,
+  so the copy keeps `make -n` printing instead of running the whole joined recipe.
+- **One rule per output under `-j`.** A recipe that writes two files from one generator, listed
+  as two targets, can run the generator twice at once; split it so each rule writes one file.
 
 ## Analysis tools
 

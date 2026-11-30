@@ -2,8 +2,9 @@
 
 What ports have measured about making 68k code fast. Read it before optimising a hot function,
 writing an assembly twin or writing a code generator. Numbers are tagged with the CPU they were
-measured on: **[000]** a 7 MHz A500 (68000, no Fast RAM), **[020]** an A1200-class 68020;
-untagged rules hold on both. Cycle figures do not transfer between them.
+measured on: **[000]** a 7 MHz A500 (68000, no Fast RAM), **[020]** an A1200-class 68020,
+**[030]** a 50 MHz 68030 with Fast RAM and its data cache on (FS-UAE); untagged rules hold on
+all of them. Cycle figures do not transfer between them.
 
 How to get a number you can trust and decide on it: [measurement method](measurement-method.md).
 How to prove a faster twin still matches: [validation harness](validation-harness.md).
@@ -80,11 +81,39 @@ on hardware. Record exact operands, binary hashes and loop sizes with such probe
 Some code must stay 68000-compatible while one routine wants 68020 modes: assemble only that
 routine for the 68020. A game that is itself 68020 code needs no 68000 plan.
 
+### 68030 pixel loops and the 256-byte caches
+
+The 68030 has a 256-byte data cache beside the 256-byte instruction cache. Code and data in
+Fast RAM; one renderer's pixel loops [030]:
+
+- **Unroll eight pixels a pass at constant displacements** (`k*STRIDE(a3)` down a column) and
+  enter the pass Duff-style at the pixel that leaves whole passes, the entry and lines back
+  taken from tables ([§8](#8-hand-written-assembly) dispatch). No `adda` or `dbf` a pixel:
+  bitmap columns 25.8 → 19.9 clocks a pixel; wall strips executed a fifth fewer instructions
+  but took only 8–12% less time, since each pixel still reads a texel and a pen and writes one.
+- **Keep each pass inside the instruction cache.** A loop with two stepping cases (a
+  `dbcs`/`dbcc` pair choosing the step by a carry) becomes two interleaved unrolled tracks of
+  four pixels, one per step, where a pixel's carry branches to the other track's next pixel:
+  one branch a pixel, the mask in a register, 212 bytes. Gouraud spans 28.2 → 24.9 clocks a
+  pixel.
+- **Store with `move.b (a1,d0.w),(a3)+`**, not a store and an `addq` after it. A byte store costs
+  the same as a word store, so writing one-byte pens in place of colour words saves only the
+  conversion that followed.
+- **A strip loop between per-column set-ups evicts the set-up's data.** The 256 bytes a strip
+  touches replace the set-up's variables, so its absolute loads miss at 10–17 clocks each:
+  about half of a 207-clock column set-up was misses. When registers are exhausted, compute
+  all of a wall's column parameters before drawing its strips (estimated at most 80 clocks a
+  column, about 1 ms a frame, in one renderer; not built).
+
 ### Sharing optimized routines across 020/030/040/060
 
 Audit instruction forms, not just mnemonic names. The 060 does not implement the
 32-by-32 multiply form producing a 64-bit result in two registers; a routine that uses it
-needs a division path there. Keep MOVE16 and other CPU-specific instructions behind
+needs a division path there. **Select such a path only for the CPUs exec reports**
+(`AttnFlags`): a 68060 without `68060.library` reports as a 68040
+([targets](amiga-hardware.md#targets)), so a `mulu.l` 32×32→64 path chosen for a reported
+68020 or 68030, with the portable code for everything else, never runs on an 060. Keep
+MOVE16 and other CPU-specific instructions behind
 appropriate CPU checks. Distinguish a full FPU-equipped CPU from LC/EC parts, and test how
 native replacements combine with FPSP patch lists. Unsupported FPU instructions must actually
 trap in an emulator test intended to exercise FPSP; permissive emulation can hide the missing
@@ -233,6 +262,14 @@ eleven callee-saved ones.
   inline-asm 16-bit helpers (plain C on the host) and an objdump audit that fails the link on
   `__(u?div|u?mod|mul)si3`; the audits are in [port toolchain](port-toolchain.md). Check the
   operand ranges before using a helper.
+- **GCC emits `mulu.w` only when both operands are visibly 16-bit.** Base-65536 limbs held in
+  `uint32_t` still call `__mulsi3` (about 99 cycles each on an A1200) though every product
+  fits; hold them as `uint16_t` and multiply through `mulu16`/`muls16` helpers (16-bit
+  parameters, 32-bit product): one `mulu.w`, bit-identical results. Where the bound depends
+  on what callers pass rather than on the line, test it at run time (`fitsS16`/`fitsU16`)
+  and keep the 32-bit operation otherwise, so the line stays exact for every input. One
+  68000 build had 305 libgcc multiply/divide calls; narrowing them took about 10 ms off an
+  80–90 ms update.
 - When a value looks 32-bit: fold constant factors with `⌊n/(ab)⌋ = ⌊⌊n/a⌋/b⌋`; reduce with
   `(ab) mod m = ((a mod m)(b mod m)) mod m`; replace a small-modulus wrap with compare-subtract;
   clamp an input so `2x` stays below 2¹⁶.
@@ -288,7 +325,9 @@ in-process differential against its C version ([validation harness](validation-h
   variable-length scans.
 - **Specialise per colour, not per pixel rule**: with one foreground on black a plane is the glyph
   or zero, so eight unrolled routines made a glyph line one fetch and three stores. Any even
-  address takes a longword on the 68000.
+  address takes a longword on the 68000. **Batch adjacent glyphs of one colour into long
+  stores**: in each plane a colour only sets or only clears bits, so the glyphs' masks combine
+  (up to four bytes from the first glyph's even address).
 
 ISA traps that assemble cleanly and disassemble to exactly what you meant, so only running on
 the target finds them:
@@ -349,6 +388,12 @@ The largest wins were work skipped, not faster loops.
 - **Skip unchanged work** with per-writer dirty flags or dirty ranges keyed on inputs.
   Shadow-compare scans are themselves full scans, a 68000 no-go. Narrowing a dirty signal needs a
   survey of every reader.
+- **Index once, not per consumer.** A search that walks every object for each zone drawn
+  becomes zone lists built once a frame, then insertion of each zone's few objects: 3.0 →
+  0.5 ms a frame [030].
+- **Move per-pixel decoding to load time.** Textures in several packings (shift and mask a
+  texel) unpacked once at level load into a byte a texel let one loop serve every packing:
+  21.5 → 17.8 clocks a pixel [030], for 221 KB of memory.
 - **A check-before-doing scheme re-reads the byte the check avoids**: it recovers only the
   bookkeeping.
 - Retention schemes can cost more bookkeeping than the redraws they save (point and sprite
