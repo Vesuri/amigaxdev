@@ -93,6 +93,11 @@ AMIGA_SETUP=a1200-040 DEBUG=1 amiga/run.sh
 | `a1200-040` | A1200 / AGA | 68040 / 25 MHz | 2048 | 0 | 32768 (Zorro III) | 68040 | 68040 |
 | `a1200-060` | A1200 / AGA | 68060 / 50 MHz | 2048 | 0 | 8192 | 68060 | 68060 |
 
+**Start every target run from a named setup.** A launcher that passes only a bare
+`--cpu=68030` gets FS-UAE's default model instead: an A600 ROM, no data cache and no
+cycle-exact timing, so profiles and timings measure the wrong machine. Change a preset
+through `EXTRA_ARGS` on top of `AMIGA_SETUP`, never in its place.
+
 `a500-1.5m` is the playbooks' A500-equivalent: most WHDLoad slaves need more than the 512 KB
 trapdoor expansion of `a500` (an ExpMem of 800 KB or more is common).
 `a500-020` and `a500+-020` model a 68020 accelerator card (twice the stock clock, 8 MB Zorro II

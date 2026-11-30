@@ -47,7 +47,11 @@ installed shared index, are in [a project's agent instructions](../environment.m
   is not evidence that a path is safe.
 - **Tests settle correctness, not confidence.** A timeout or an unreached probe is never a pass;
   every check needs a positive completion signal, and a negative observation needs a positive
-  control proving the path ran.
+  control proving the path ran. A smoke check of an image that keeps playing needs a
+  positive pass condition (a probe at a named state), not only the absence of a stop.
+- **Bound runs by CPU time or emulated time.** A wall-clock limit only catches a stuck run:
+  under load from other projects it fails good checks. Count the CPU time of the run's
+  process group, emulators included.
 - **No performance claim without a measurement** from the right instrument on matched
   workloads ([measurement method](../reference/measurement-method.md)).
 - **Never `pkill fs-uae` or `pkill gdb`** (nor MAME, DOSBox, jsbeeb): projects share the host.
@@ -122,7 +126,9 @@ Record before writing code (in `docs/source-inventory.md` and the README's check
 
 - exact files, sizes and SHA-256 of what the user supplied, and which version or release it is
   (variants differ: a console cartridge and a computer release of the same game are different
-  programs; adopt the other version's fixes, not its behaviour);
+  programs; adopt the other version's fixes, not its behaviour). The version may appear on
+  no screen: read it from the files' strings and dates, and record it as INFERRED when
+  nothing names it;
 - the original CPU, machine and OS/firmware services the program uses;
 - the packer or loader between the file and the running program (a DOS executable packer, a
   self-relocating loader with a second unpack, a Mac far-model CODE 0/CODE 1 loader);
@@ -489,7 +495,12 @@ right. The guardrails against that:
 - **Self-modifying regions**: lower them as a run-time cell walk, then cache matched cells with
   exact invalidation on code stores, segment loads that reach the region, and runtime writes.
   Range-check every indirect transfer that can land in such a region: an unresolved `call dx`
-  into the walk crashes.
+  into the walk crashes. Cheaper forms where they are proved: a written operand only
+  (an immediate, a displacement, a jump offset) is read live from guest RAM at its use,
+  its live bytes proved by re-decoding the image with probe bytes in them; a region with a
+  few known forms is decoded behind an entry guard comparing guest RAM with the form, the
+  other forms run out of line, and anything else stops. A code generator that emits a
+  fixed set of instructions into a buffer becomes an exact cell walk over that set.
 - When a full translator is out of scope, recover each routine into native C/C++ or
   hand-written 68020 assembly, each one checked against the original x86 code under an
   independent oracle.

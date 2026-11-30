@@ -23,7 +23,7 @@ memory contract:
 - A 16-bit real-mode contract (guest registers in 68k data registers with **upper words
   undefined**, segment bases recomputed on segment writes) holds for 8086 and 80186 code.
   32-bit registers or a DOS extender (protected mode, flat 32-bit segments) break it and
-  change the translator, not only its decoder.
+  change the translator, not only its decoder ([below](#386-code-and-dos-extenders)).
 - **A "16-bit" program can still run 386 code**: a runtime library can probe the CPU and take
   an optional 386 path (operand-size prefixes, `pushad`, `pushfd`, FS/GS). The classic
   probe is PUSHF: on a 286 in real mode bits 12–15 read 0, on an 8086 1, and a 386 can set
@@ -32,6 +32,44 @@ memory contract:
 - **A linear sweep invents instructions from ASCII**: one overlay's sweep gave 126 `outsw`,
   105 `outsb`, 104 `insb`, 42 `bound` and 30 `daa`. Count only code reached from proved
   entries.
+
+## 386 code and DOS extenders
+
+What changed when a game turned out to be 32-bit protected-mode code behind its own DOS
+extender (a GDT, a 256-gate IDT, thunks and a real-mode reflector), MEASURED in one port.
+A real-mode translator's decoder raises on every 0Fh and 66h/67h form, so none of its
+generated code survives; write the 386 front end and back end, and keep the donor's
+harness, reference loop and runtime services.
+
+- **The contract changes**: EAX, ECX, EDX, EBX, ESP and EBP held whole in d0–d5, ESI and
+  EDI in a4/a5, no SP/BP mirror, high bytes through bit fields; **little-endian guest RAM**
+  at a6 + linear, words and dwords swapped in registers. A byte-reversed flat address
+  `K − (base + index × scale + disp)` does not fit 68k addressing modes, which decides it.
+  Guest memory is flat: 1 MiB, the HMA and the extender's XMS block.
+- **Decode by the code segment's size** (16 or 32): 66h/67h, FS/GS, SIB with 32-bit
+  displacements, jcc rel32, setcc, movzx/movsx, shld, pushfd/popfd/iretd, lgdt/lidt and
+  mov to and from CR0, each as the static map holds them; unused 386 forms raise. Check
+  every decoded start against Capstone.
+- **The stack's size is SS's B bit**, an input of the lifting, not of the instruction: an
+  extender can run its 16-bit code on both 16- and 32-bit stacks, so such code is generated
+  twice and chosen at the entry.
+- **Segment loads read the GDT** in guest memory with CR0.PE set, check present, type and
+  DPL, and trap on anything the game never reaches (paging, task switches, virtual-8086
+  mode, privilege changes, LDT selectors). DOSBox-X never sets a descriptor's accessed bit
+  (the 386 does): follow the reference, and excuse Unicorn's write only at the descriptor
+  the load read. Segment limits are checked by neither emulator.
+- **Undefined flags follow the reference's normal core**: logic AF 0; shifts AF 1; SHL and
+  SHLD OF from the operand's and result's top bits at any count; SHR OF only at count 1;
+  MUL ZF and PF of the product; DIV and IDIV CF, ZF and PF from the remainder and quotient.
+  Flags neither defines (the BCD forms') raise when read.
+- Unicorn's x86-32 engine is the differential oracle under the game's own GDT; its
+  deviations are counted by name, not compared. A software `int 6` ends a Unicorn run.
+- **Program-wide facts can simplify the lowering when proved**: a game with no `std` runs
+  string operations forward with no DF test, fails the build on a `std` and traps a POPF
+  or IRET image that sets DF.
+- Self-modified code in such a game was 433 instructions with exactly one written field
+  each (a disp32, an imm8, a far jump's offset), read live from guest RAM by the lowering,
+  with no cell walk; the build fails on any other code write.
 
 ## Flags and the 68k CCR
 
@@ -99,7 +137,10 @@ FLAGS: CF 0, PF 2, AF 4, ZF 6, SF 7, TF 8, IF 9, DF 10, OF 11.
 
 - A near CALL pushes IP; a far CALL pushes CS then IP; `retf n` pops IP and CS, then adds n.
   `push cs; call near` calls a far routine in the same segment (treat it as a far call);
-  `push seg; push off; retf` is a far jump.
+  `push seg; push off; retf` is a far jump: list such sites and lower them as jumps, and
+  give a far routine reached under two CS:IP aliases a dispatch row for each.
+  In 32-bit code, `push imm32; jmp` with a code address pushed is a call (hundreds of sites
+  in an unrolled renderer), and a call followed by inline data returns past it.
 - Code can pop or rewrite its return address (inline parameters, dispatch, an overlay
   manager redirecting returns): the reason for the runtime's
   [return-site check](dos-runtime.md#calls-and-returns).
@@ -122,7 +163,8 @@ FLAGS: CF 0, PF 2, AF 4, ZF 6, SF 7, TF 8, IF 9, DF 10, OF 11.
   A handler that reaches STI before its EOI can be re-entered by a tick posted meanwhile.
 - Ports: PIC 20h/21h (`out 20h,20h` is EOI); PIT 40h–43h (1,193,182 Hz input, latch then
   read low and high from 40h); keyboard 60h/61h (set-1 codes, break = make | 80h, `E0`
-  prefix); joystick 201h; VGA 3C0h attribute (flip-flop reset by reading 3DAh), 3C4h/3C5h
+  prefix); joystick 201h (write starts four one-shots, bits 0–3 drop after a time set by
+  each axis, bits 4–7 the buttons, active low); VGA 3C0h attribute (flip-flop reset by reading 3DAh), 3C4h/3C5h
   sequencer (02h map mask, 04h memory mode), 3C7h–3C9h DAC (6-bit, auto-increment),
   3CEh/3CFh graphics controller, 3D4h/3D5h CRTC (0Ch/0Dh start address), 3DAh status
   (bit 3 vertical retrace); AdLib OPL 388h/389h; Sound Blaster at its base (220h).
@@ -132,6 +174,10 @@ FLAGS: CF 0, PF 2, AF 4, ZF 6, SF 7, TF 8, IF 9, DF 10, OF 11.
   y × 320 + x. Clearing chain-4 and setting CRTC 14h/17h gives an unchained planar layout
   (four planes, several pages) whose inner loops program the sequencer and graphics
   controller: treat it as its own display model.
+- The mode number does not give the geometry: an unchained 256-colour screen can run on
+  mode 12h's 480-line timing with CRTC 09h scan doubling for 240 rows. Read the rows from
+  the CRTC's vertical display end (12h with 07h's overflow bits) and 09h's scan doubling,
+  the stride from 13h ([devices and the display](dos-runtime.md#devices-and-the-display)).
 
 ## MZ executables
 

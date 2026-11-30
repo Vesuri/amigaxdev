@@ -42,8 +42,8 @@ search for the affected option, helper or symptom before reading surrounding tex
 | Chip bus, copper, blitter, Paula (including re-hosting PSG and OPL/AdLib sound), DMA, interrupts, mouse, joystick and keyboard, or OS handback | [Amiga hardware](reference/amiga-hardware.md) |
 | Macintosh pointer truncation above 16 MB | [Logical and native addresses](native-port-validation.md#macintosh-logical-addresses-and-native-high-pointers) |
 | Run a DOS original as the reference: DOSBox-X build, patches, installer scripts, input, determinism, milestones | [The DOS reference](reference/dos-reference.md) |
-| x86 real-mode semantics, the CPU-mode census, MZ executables, Unicorn x86-16 oracle quirks | [x86 real mode](reference/x86-real-mode.md) |
-| DOS services, EMS and XMS, overlay managers, loaded drivers or interrupt delivery under translated code | [The runtime under translated DOS code](reference/dos-runtime.md) |
+| x86 real-mode semantics, the CPU-mode census, 386 code and DOS extenders, MZ executables, Unicorn oracle quirks | [x86 real mode](reference/x86-real-mode.md) |
+| DOS services, EMS and XMS, overlay managers, loaded drivers, interrupt delivery and poll points, the VGA, gameport and Sound Blaster models under translated code | [The runtime under translated DOS code](reference/dos-runtime.md) |
 | Estimate a port's frame rate before choosing the target CPU | [Price the target](playbooks/new-port-playbook.md#price-the-target) |
 | Start a port from a sibling port's translator and runtime | [Starting from a sibling port](playbooks/new-port-playbook.md#starting-from-a-sibling-port) |
 | Compiler flags, linking, HUNK conversion or release builds | [Port toolchain](reference/port-toolchain.md) |

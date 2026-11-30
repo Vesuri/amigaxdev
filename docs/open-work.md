@@ -9,8 +9,11 @@ acceptance check. Keep implementation contracts in their canonical reference.
 
 1. **A shared scripted DOSBox-X for DOS references.**
    Reproduction: every DOS port carries its own copy of the same build script, tree check and
-   generic patch set ([the DOS reference](reference/dos-reference.md#the-patch-set)), differing
-   only in the environment-variable prefix, and each new port copies them again.
+   generic patch set ([the DOS reference](reference/dos-reference.md#the-patch-set)) at the
+   same DOSBox-X commit, and builds it again. With the prefix normalised, the copies differ
+   by 2–39 lines per patch of up to 1,080 (headers, and changes made in one
+   copy and not the others). The game-specific patches (overlay events, module mapping,
+   port-read replay, snapshot additions, a game's own bypass) stay in each port.
    Component: `manifest/` (the DOSBox-X commit and patch hashes), `share/` (the patches with a
    prefix-free variable scheme, the build script, the tree check), the `amigaxdev` package (a
    run driver with pid recording, deadlines and the exit statuses).

@@ -16,6 +16,21 @@ semantics, MZ executables and the oracles' quirks in [x86 real mode](x86-real-mo
   holds only translated code.
 - INT 33h takes the reference's mickey ratios, not a real mouse's
   ([input](dos-reference.md#input)).
+- What the guest can see of DOSBox-X's DOS and BIOS, each measured in a port:
+  - INT 21h saves the caller's registers below SP and the PSP's SS:SP, and returns
+    through a frame at SP−6 holding the final flags;
+  - a close returns the SFT reference count before it in AL;
+  - a print (AH=09h) leaves the console's BIOS frame (IP DA62h, CS F000h, the caller's
+    FLAGS at SP−12) on the caller's stack;
+  - the exit to DOS sets mode 3 (with the BIOS data area and INT 43h of that mode) before
+    AH=4Ch; a host harness takes the exit from the snapshot's own bytes and passes only
+    on the 4Ch with the console's last string equal to the reference's.
+- Files the guest writes (saves, rosters) are compared with the reference run's copies at
+  each milestone, beside RAM.
+- The EMS driver can be opened as the device `EMMXXXX0` with INT 21h open and IOCTL calls
+  before INT 67h; answer them as the reference does.
+- Before the game installs its own keyboard vector, IRQ1 reaches the BIOS's INT 09h:
+  model it with DOSBox-X's sequence into the BIOS data area's flags and buffer.
 
 ## Calls and returns
 
@@ -32,7 +47,15 @@ semantics, MZ executables and the oracles' quirks in [x86 real mode](x86-real-mo
   store page itself, and copy in only at DS/SS loads of the frame (one port cut its copies to
   one milestone from 82 MB to 5.7 MB). A page mapped at two frame pages is one memory. At
   least use long-word copies with an exact identical-remap skip.
-- No port has needed XMS yet; check for INT 2Fh AX=4300h/4310h before assuming the same.
+- **Measure the game's mapping pattern before adopting a donor's EMS layout**: a layout
+  built for consecutive frame pages did not fit a game that remaps non-consecutive ones.
+  A title screen can call AX=5000h (map multiple) hundreds of thousands of times a minute.
+- **XMS**: a game (or its own DOS extender) can probe XMS without using it, so count the
+  calls before modelling it. One that does use it: INT 2Fh AX=4300h/4310h, A20 on,
+  allocate the largest block (3,008 KB on a 4 MB machine), lock it for its linear address,
+  and at exit unlock (0Dh), free (0Ah) and locally disable A20 (06h). Return what
+  DOSBox-X's `xms.cpp` returns; the machine's memory size decides whether the game runs
+  at all (one exited on 3 MB). Guest RAM is then 1 MiB, the HMA and the block, flat.
 
 ## Overlays and loaded modules
 
@@ -55,15 +78,23 @@ semantics, MZ executables and the oracles' quirks in [x86 real mode](x86-real-mo
   way. Map them by their ports and callers, never by file name or strings: a plan that named
   two drawing drivers sound drivers was wrong. A driver loaded at the same paragraph in every
   trace can be translated at a static segment with a residency check.
+- **AIL-style `.ADV` drivers** (layout INFERRED from the name, confirmed by traced calls in
+  one port): word 0 of the file is the offset of a function table of (function, offset)
+  word pairs ending at FFFFh; the game loads the file whole, finds the offset in its own
+  dispatcher and enters with `push dx; push ax; retf`. The drivers made no callbacks; their
+  interrupt-time entries were called from the game's own IRQ0 handler, so they share its
+  footprint proof. They can contain cells executed in two forms (a hidden `iret`).
 - Modules loaded with INT 21h AX=4B03 are read by the emulator, not through a guest DOS read:
   the reference maps them at the call ([module mapping](dos-reference.md#the-patch-set)).
 
 ## Interrupt delivery
 
-The guest's timer handler runs asynchronously from the Amiga timer interrupt, justified by a
-footprint proof (the playbook's
+The default is that the guest's timer handler runs asynchronously from the Amiga timer
+interrupt, justified by a footprint proof (the playbook's
 [rule for translators](../playbooks/new-port-playbook.md#rules-for-any-generator-or-translator-transpiled-6502-translated-x86)).
-For DOS:
+The alternative, an owner decision, takes interrupts only at the harness's frozen poll
+points in every build, as the reference was recorded; the Amiga timer then only posts the
+request, and asynchronous delivery is priced later. For DOS:
 
 - Drive the Amiga timer from the PIT divisor the guest programs (a CIA-B timer latch scaled
   to the E-clock), not from the beam.
@@ -73,7 +104,54 @@ For DOS:
   intercept called from the BIOS INT 09h model, a Sound Blaster IRQ timed by block length
   over rate.
 - The test harness's sync set keeps loop heads; fix it before recording long references
-  ([determinism](dos-reference.md#determinism)).
+  ([determinism](dos-reference.md#determinism)). A handler or path that only a late
+  milestone reaches (a real-mode IRQ1 handler, code in a rarely flown mode) changes the
+  set and re-records every reference: run the map over a wide route set before freezing.
+- **With IF clear a poll point asks nothing**: it returns before reading the clock, and
+  STI, POPF and IRET raise the pending flag when they set IF, as the PIC raises a held
+  request then. Asking at every poll point of a CLI stretch cost a CIA read each, and a
+  delay loop run from the IRQ0 handler with IF clear then outlasted the PIT period: held
+  periods grew without end and the image froze.
+- **A poll point keeps only its own live flags**: an interrupt there pushes stale dead
+  flags, which the handler's `iret` restores dead. Prove that no handler reads its frame
+  (they only push, pop and `iret`, or write every status flag before PUSHF), and let the
+  snapshot comparison excuse exactly the recorded FLAGS images. Flag spills at compares
+  fell by three quarters in one port.
+- Timer periods that end while one is held are counted, one delivery each.
+- A guarded self-modified region whose reference took IRQ0 inside it polls before its
+  guard.
+- The PIC model keeps IRR, ISR, the mask, fixed priority and both EOI forms: one game's
+  IRQ0 handler sent a specific EOI (60h), its IRQ 7 handler a non-specific one.
+
+## Devices and the display
+
+- **Read the display's geometry from the CRTC**, not the mode number: a game ran 320×240
+  in 256 colours, unchained, from mode 12h timing with CRTC 09h = 41h (scan doubling)
+  and an 82-byte stride, and its Amiga display showed 200 rows until that was read.
+- **The VGA model** (unchained): keep the planes interleaved as DOSBox-X's VRAM (plane p
+  of offset a at byte 4a + p), so a row converts as longs in pixel order and host
+  lockstep compares the planes with the snapshot's `vram.bin` directly. Apply write mode 0
+  to the four plane bytes of an offset as one long, with the register-derived longs set
+  where the registers are written. Mark changed 8-offset groups on every plane write and
+  present only those (32-pixel rectangles). Store a single-plane `movsb`/`stosb` inline in
+  generated code when the write logic is a plain store; everything else goes through the
+  model. On one game the last two steps took a cycle-exact 68030 from 49 to 77–80 3D
+frames per 520 fields.
+  DOSBox-X's default S3 card decodes the sequencer index as `& 3Fh` and locks its
+  extension registers unless sequencer 08h = 06h: model that, since games write them.
+- A game that renders to system memory and copies the frame to VGA hands c2p a frame:
+  replace the copy, not the drawing.
+- **Present at the return of the game's own per-frame call** (its copy, flip or graphics
+  driver call, listed in an annotation), and stand any timer-driven presents down for a
+  while after one. Do not hold the game's polls to one per field: a frame cap on its mouse
+  polls cost a fifth of the frame rate (38–39 against 49 frames per 520 fields).
+- **The gameport**: a game counting its reads of 201h with IF clear sees a position as a
+  count of reads, so the model answers by counting reads (one port: 17 + (p + 1000) × 942
+  / 2000 at position p in thousandths, the reference's counts at any Amiga speed), FFh
+  with no joystick connected. Take 201h from the reference in sync builds, like 60h.
+- **A Sound Blaster** DSP, DMA and IRQ 7 model answers each port with the time-dependent
+  bits named (DSP busy and ready, PIT channel 2's count, port 61h's refresh bit) and checks
+  the rest in sync builds; each reference IRQ 7 needs a block playing in the model.
 
 ## Guest state that legitimately differs
 

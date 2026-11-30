@@ -71,8 +71,17 @@ Patches added when a game needs them:
 - `turbo` removes only the real-time throttle; runs stay deterministic.
 - Memory, EMS and XMS as the game's minimum machine asks; the machine shape also decides
   which sound driver the game loads.
-- `nosound=true` mutes the host but still emulates the devices. **Never `-silent`**: it also
-  sets the Sound Blaster type to none. `quit warning = false` avoids a macOS dialog.
+- **Keep the mixer running** and silence the host with `SDL_AUDIODRIVER=dummy`.
+  `mixer nosound=true` keeps the devices but a Sound Blaster's digitized output then never
+  completes: a game waiting for its DMA block's end hangs (an introduction stayed on its
+  first picture for 400,000 polls). **Never `-silent`**: it sets the Sound Blaster type to
+  none and also forces `nosound` and turns off the PC speaker, the GUS and MIDI. Check that
+  the sound driver detects the card and plays before recording any long reference: a
+  silent card changes the trajectory, and every reference made without it is re-recorded.
+- With a Sound Blaster, DOSBox-X adds `BLASTER` to the environment, and the longer
+  environment moves the program's load segment (822h to 824h on one game). Read the load
+  segment from each run, and keep the machine's devices fixed across references.
+- `quit warning = false` avoids a macOS dialog.
 - Headless: `SDL_VIDEODRIVER=dummy`, `SDL_AUDIODRIVER=dummy`, `-nogui -nomenu -fastlaunch
   -time-limit`.
 - **DOSBox-X ignores SIGTERM.** Record its pid in the run directory and stop only that pid
@@ -110,7 +119,10 @@ Patches added when a game needs them:
   emulator callbacks). Never an emulator linear address.
 - Snapshots hold `ram.bin` (1 MiB, with the EMS frame read through its mapped pages),
   `vram.bin`, `dac.bin`, the registers, residency, and `writes.csv` (the last CPU writer of
-  every module-owned byte since its load). DOSBox-X stores chained mode-13h byte `a` at
+  every module-owned byte since its load). The trace's code-write capture records stores
+  into paragraphs that have already executed, so code a routine plants before a region
+  first runs (a `ret` placed at a run-time width) shows only in `writes.csv`: check every
+  executed byte's last writer too. DOSBox-X stores chained mode-13h byte `a` at
   `vram[((a & ~3) << 2) | (a & 3)]`.
 - Event logs grow fast: a mouse polled in a busy loop can be 200,000 calls an emulated
   second. Compress the event log as it is written.
@@ -122,7 +134,11 @@ Patches added when a game needs them:
   or its once-per-frame call. Hold keys for a fixed number of instructions. Snapshots use
   the same `name@MODULE+HEX#N` form. Alias the poll sites by name (`menu`, `frame`).
 - Menus that poll every few fields drop short presses; a key held past the emulated
-  keyboard's typematic delay repeats.
+  keyboard's typematic delay repeats. While a Sound Blaster plays, a press held for 10
+  polls was often lost: one game needed 100–300 polls held and about 80 between actions.
+- A gameport position reaches a game as the count of its reads of 201h before a one-shot
+  drops, which DOSBox-X times in emulated time: script joystick input by position and
+  record the one-shots the reference saw.
 - DOSBox-X's mouse does not count like a real one: in mode 13h horizontal mickeys count
   double, and vertical motion has its own ratio. Measure the ratio from a snapshot, and give
   the port's INT 33h the reference's semantics.
@@ -135,6 +151,11 @@ Patches added when a game needs them:
   both with the run.
 - **The run name's length reaches the guest** (the path is in its environment): compare
   only runs whose names have equal length; references keep a fixed prefix.
+- **Mount C: by a relative path** from the run directory. An absolute host path left a
+  path-dependent byte of shell residue in guest RAM, so pins taken in one checkout failed
+  in another.
+- A game that calibrates a delay loop at start-up measures the emulated CPU: find the
+  calibration before choosing the cycle setting, and keep the setting fixed.
 - Without a sync gate, where interrupts land varies with host scheduling while the state at
   a milestone does not: trigger milestones on guest-handler entry counts or code visits,
   and report instruction counts without comparing them. With the gate (hardware interrupts
@@ -166,6 +187,11 @@ Patches added when a game needs them:
   (MZ load image and relocations, overlays, drivers). Every byte must equal the model, or
   have a CPU writer since its load, or be the byte the last DOS read put there. Until it
   holds, every address derived from the files is provisional.
+- **Check the scene at every route's last snapshot** (the player alive, the pose or view
+  expected): a long scripted route can lose the player's health and still reach its
+  visit counts. Shorten or re-route rather than drop the milestone silently.
+- Choose gameplay milestones by coverage: each new one should run code no earlier
+  milestone ran, measured from the traces' executed bitmaps.
 - Pin in one invocation and reproduce in a second. Exclude text-mode VRAM: DOSBox-X's own
   messages name the run directory.
 - Before the release, exit to DOS, saving and loading, and every input device the port

@@ -73,7 +73,7 @@ each need a different one.
 | Frame counter that the program samples: `FPS = 50 × frames / vbi`, with gdb reading the counters only at the end | The standing baseline | Quantised to `50/N`. Under-reads a win the frame pad absorbs; over-reads a cross-run win when the workload has shifted |
 | Whole-update work timer in the normal build: raster stamps around step, HUD, audio and C2P, excluding the sync wait | Progress, the work distribution, frames over budget | Needs a deterministic fixed-clock benchmark; it must refuse a stale executable and print a final-state hash |
 | Phase brackets (beam stamps) with an emulated-field window | Shares within one run; a field-bounded A/B can resolve 0.03 ms on a 197 ms frame | Brackets cost real time; include nested callees; bill an ISR to the phase it preempts |
-| CIA-B timer PC sampler with a jittered period, recording PC and SR from the exception frame | Shares by routine, about 12% uniform overhead | Shares only. **Never sample through gdb interrupts:** FS-UAE services them only at vsync. That has doubled C2P's share and hidden physics, and filed an autovector stub as "Kickstart 8%" |
+| CIA-B timer PC sampler with a jittered period, recording PC and SR from the exception frame | Shares by routine, about 12% uniform overhead | Shares only. When the port already uses both CIA-B timers (an emulated timer and an audio block timer), none is free under the OS: share one (run the block timer continuously and time the block's end in software, in profiling images only). **Never sample through gdb interrupts:** FS-UAE services them only at vsync. That has doubled C2P's share and hidden physics, and filed an autovector stub as "Kickstart 8%" |
 | VBL-counted phase marker: scopes publish a phase word, and the VBL handler counts it once per field | Statistical attribution without per-scope clock reads | Aliases with repeated work; a short phase can get no samples |
 | FS-UAE instruction profile (Barto format, `monitor profile`) | Exact cycles per PC over whole fields; call stacks can be rebuilt from `jsr`/`bsr` and SP (shared as `amigaxdev.callprofile`, which also chains 100-field chunks: back to back they leave no field untraced on a build with `gapless-profile`, but a register read between two leaves one). It keeps one stack for both CPU modes, interrupts nested under the code they interrupt; when the user stack lies below the supervisor stack no interrupt frame ever pops, so check SP by mode and use one stack per mode there (its docstring) | Code must be in the first hunk. No breakpoints in the window. The first and last frames are partial. A profiled field runs slightly differently from an unprofiled one on the 68020 core, so compare only captures that profiled the same fields ([headless FS-UAE](headless-fsuae.md#harness-commands-native-builds)). A blitter stall can carry its cycles into the next field. Moving code changes attribution. Records no instruction on the 68030 MMU core or on the non-cycle-exact 040 path (fields with cycles and no records): profile a 68030 with `--uae_mmu_model=0` |
 | aprof FS-UAE, installed by AmigaXDev (`FSUAE_APROF`, `monitor aprof start/stop`) | Every instruction's cycle units, wait states included, per PC; timing for every CPU Chip-bus access; a call tree that includes Line-A traps | Cycle-exact 68020–68060 without an MMU model; refuses MMU and fast mode. PCs outside 24-bit space are kept only in the 16 MB Zorro III window at `0x40000000`. The emulator's memory model, not hardware proof; on 040/060 it is an instruction count (below) |
@@ -174,6 +174,12 @@ A first reading proves nothing until the instrument has failed on purpose. The r
 each replaced a habit that had already cost time.
 
 **Accounting and controls**
+
+- **Validate a microbenchmark's time base before reading it**: time a stepping-only
+  baseline of known cycle cost first. Against the CIA-A time-of-day counter, a 50 MHz
+  68030 model's `add` loop took 2.3 ns per `add` (under one cycle), and a 68060 model's
+  75 ns (several): neither model's CPU runs at its nominal speed against that clock, so
+  no pair measured with it was evidence.
 
 - **Print a total-accounting check on every run**, for example "bracketed/elapsed must be
   about 100%" and "body ticks per field must be about 1". At 1.4 FPS, a profile that lost

@@ -117,6 +117,11 @@ VASMFLAGS = -m68020 -Felf -quiet -x -no-opt -nowarn=62     # 68020 targets
   - An out-of-range `(d16,An)` becomes `(bd.l,An)` for `move`, `add`, `cmp`, `and`, `tst`
     and `chk`, but `mulu`/`muls`/`divu` fail with error 2030 ("displacement out of range").
     Keep their displacements within 16 bits, including under test plants that shift them.
+  - One section can be too long to converge at all: a 650,000-line section failed, 612,000
+    assembled. Split a long generated module into code sections of at most 400,000 lines,
+    each starting at a label after an unconditional transfer; the linker keeps them
+    adjacent (`.text.*` after `.text` in one object) and range-checks every branch that
+    crosses, so a truncated displacement fails the link.
 - `-x` makes undefined symbols errors rather than externals.
 
 ## Linking and elf2hunk

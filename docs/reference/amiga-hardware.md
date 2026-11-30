@@ -155,7 +155,11 @@ re-inserts the system copper list after every `WaitTOF`.
 - **Prove the return with readable state**: `ActiView`, the vector, `DMACONR`, `INTENAR`
   (`COP1LC` is write-only), with a restore-check make target.
 - **Leave sprite DMA off unless sprites are used**; if used, point idle channels at an empty
-  sprite every frame.
+  sprite every frame. The OS turns sprite DMA on inside an I/O window (`DMACONR` 038Fh
+  before one, 03FFh after, measured on an A1200 68030 model), so taking back only disk and
+  blitter DMA leaves the sprites fetching from wherever the OS left their pointers:
+  clear sprite DMA when retaking the machine, and load all eight `SPRxPT` with a cleared
+  Chip sprite in every copper list.
 - **For disk I/O, hand back interrupts, not the display**: restore the VERTB vector, saved
   `INTENA`, `DISK|BLITTER` DMA and the keyboard ICR, then `Permit`; keep `LoadView(NULL)` and your
   copper/raster DMA, and reverse on return. `WaitTOF` works in this window and a loading panel
