@@ -217,9 +217,8 @@ The shared APROF reader keeps the unassigned stop remainder separate from
 function costs. Its alignment is `gcd(cpucycleunit, CYCLE_UNIT)`: CPU units
 need not divide the Chip clock. At requested 50 MHz, units 36 and 512 allow
 an 80-unit remainder (`512 - 12*36`) after Chip-boundary synchronization.
-The former CPU-unit-only check incorrectly rejected such corrected-clock
-captures. The one-colour-clock bound (too tight on a 14 MHz 68020: [below](#shared-instruction-profile-reader)),
-exact PC/tree accounting and return-pairing requirements remain unchanged; synthetic tests reject negative, misaligned and
+Its size bound, exact PC/tree accounting and the return-pairing requirements are
+[below](#shared-instruction-profile-reader); synthetic tests reject negative, misaligned and
 oversized remainders.
 
 **Builds**
@@ -514,15 +513,13 @@ is reusable, and say plainly that it did not ship.
 `call_tree` supplies child lists, traversal order and inclusive totals. Consumers
 retain their own symbols, buckets and workload denominators. The parser requires
 flat-PC time plus gap/high time to equal node self-time. Elapsed time may exceed
-that accounting by an aligned tail of at most one `CYCLE_UNIT`: profiler stop
-prints the current clock without charging the last gap to an instruction. The
-reader reports `header['tail']` separately; it never assigns it to a function.
-The one-`CYCLE_UNIT` bound does not hold on every CPU: a stop can land inside a long
-instruction, whose cycles are not charged yet. On a 14 MHz 68020 that tail reached 6.5
-colour clocks, and `parse_profile` rejects such a capture with `UNBOUNDED PROFILE TAIL`.
-Until the reader allows it, check the PC/tree accounting yourself, accept a tail of a few
-colour clocks (under 16 has served), and report it.
-`python3 scripts/test_aprof.py` tests zero, partial and full-clock stop tails,
+that accounting by an aligned tail: profiler stop prints the current clock without
+charging the last gap to an instruction. The stop is an emulator event that can fall
+inside an instruction, so the tail is that instruction's elapsed time so far (6.5 colour
+clocks on a 14 MHz 68020). The reader reports `header['tail']` separately, never assigns it
+to a function, and rejects a tail over one raster line (`max_tail_clocks`, default 228
+colour clocks) with `UNBOUNDED PROFILE TAIL`: past that, the profile has lost accounting.
+`python3 scripts/test_aprof.py` tests zero, partial, mid-instruction and over-line stop tails,
 accounting corruption, overflow and malformed trees.
 
 A structurally valid tree is not proof of correct dynamic return pairing.

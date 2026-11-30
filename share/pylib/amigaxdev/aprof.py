@@ -13,10 +13,15 @@ def require(ok, why):
         raise ValueError('APROF / ' + why)
 
 
-def parse_profile(text):
+# Colour clocks in the longest raster line (NTSC alternates 227 and 228).
+LINE_CLOCKS = 228
+
+
+def parse_profile(text, max_tail_clocks=LINE_CLOCKS):
     """(header, pcs, nodes): pcs[pc]=(units, executions, chip_units, chip_accesses),
     nodes[id]=(parent, target, kind, self_units, calls); kind 0 is JSR/BSR, otherwise
-    the exception vector; Line-A targets are 0xA0000000 | trap word."""
+    the exception vector; Line-A targets are 0xA0000000 | trap word. header['tail'] is
+    the unattributed stop remainder in units, at most max_tail_clocks colour clocks."""
     header, pcs, nodes = {}, {}, {}
     lines = text.splitlines()
     require(lines and lines[0] == 'APROF 1', 'not an APROF 1 profile')
@@ -36,14 +41,18 @@ def parse_profile(text):
     accounted = sum(v[3] for v in nodes.values())
     require(sum(v[0] for v in pcs.values()) + header['gap'] + header.get('high', 0) == accounted, 'PC/TREE ACCOUNTING')
     # aprof_stop prints the current clock without flushing aprof_last. Keep
-    # that final sub-clock remainder explicit, never charge it to a function.
+    # that remainder explicit, never charge it to a function. The stop is an
+    # emulator event, which can fall inside an instruction (a 14 MHz 68020
+    # left 6.5 colour clocks of one), so the remainder is the running
+    # instruction's elapsed time, Chip-bus waits included: bounded by one
+    # raster line, beyond which the profile has lost accounting.
     tail = header['units'] - accounted
     # CPU units need not divide the Chip clock (50 MHz uses 36 versus 512).
     # sync_cycles rounds to a Chip boundary, so differences are aligned to
     # their greatest common divisor, not necessarily to a whole CPU unit.
     require(header['cycleunit'] > 0 and header['CYCLE_UNIT'] > 0, 'INVALID CLOCK UNITS')
     quantum = math.gcd(header['cycleunit'], header['CYCLE_UNIT'])
-    require(0 <= tail <= header['CYCLE_UNIT'] and tail % quantum == 0, 'UNBOUNDED PROFILE TAIL')
+    require(0 <= tail <= max_tail_clocks * header['CYCLE_UNIT'] and tail % quantum == 0, 'UNBOUNDED PROFILE TAIL')
     header['tail'] = tail
     return header, pcs, nodes
 
