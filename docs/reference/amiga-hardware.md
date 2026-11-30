@@ -616,6 +616,11 @@ re-inserts the system copper list after every `WaitTOF`.
   right = b1); fire is CIA-A PRA bit 7 (port 1) / bit 6 (port 0); button 2 is `POTINP` bit 14.
   Sample once per VBI. CD32 pads are a bit-banged read with interrupts off, detected over several
   spaced samples at boot.
+- **An empty joystick port reads pressed on real hardware.** With nothing in port 2, its fire
+  and button-2 lines (and directions) are undriven: a real A1200 read them as held (every timed
+  wait of an original ended at once, clicks and keys were lost; a joystick plugged in cured it),
+  while FS-UAE reads them released. Read a port only for a controller the player asked for, never
+  merge its buttons into the mouse's by default.
 - **Mouse**: left = CIA-A PRA bit 6; right/middle = `POTINP` bits 10/8 after `POTGO = 0`, or they
   read held on real hardware (FS-UAE does not model this). `JOY0DAT` counters are 8-bit and wrap:
   take the delta every field (in a VERTB server, summed into 16-bit totals when the game reads
