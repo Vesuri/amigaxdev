@@ -53,11 +53,25 @@ AmigaXDev installs these ([environment](../environment.md)):
   KickEmu reports `$13` and with it `$1F` (one port's HIRES pointer was halved without it). Some
   Kickstarts expose only the internal MLISA flag (`$13` measured on an A1200): require
   both `GFXF_AA_ALICE` and `GFXF_AA_LISA`, or fall back to the chip IDs (Lisa `$F8` in `LISAID`
-  `$DFF07C`, Alice in `VPOSR`), never the CPU type. Keep an ECS path if the port supports it.
+  `$DFF07C`, Alice in `VPOSR`), never the CPU type. A WHDLoad slave tests `LISAID` directly:
+  the chip-revision bits WHDLoad passes on can lack the AA ones. Keep an ECS path if the port
+  supports it.
+- **Read PAL/NTSC from the line count with `VPOSR` V8..V0 only.** A long read of
+  `VPOSR`/`VHPOSR` shifted right by 8 and masked with `$1FFFF` includes `VPOSR` bit 8, the
+  lowest chip-ID bit: 0 on OCS/ECS, 1 on AGA (`$23` PAL, `$33` NTSC), so every AGA machine
+  looks PAL (one game ran 20% fast on an NTSC A1200). Mask with `$1FF`.
+- **A 68060 without `68060.library` reports as a 68040 in `AttnFlags`**, and it traps the
+  instructions the 68060 does not implement (`movep`, 64-bit `mulu.l`/`divu.l`), which the
+  support library emulates slowly. Gate on the instruction forms as well as the CPU
+  ([sharing routines](m68k-optimisation.md#sharing-optimized-routines-across-020030040060)).
+  FS-UAE's 68060 executes them unless `--uae_cpu_no_unimplemented=true`.
 - Code that must stay correct on accelerated machines must not rely on 24-bit addresses: code
   that tags the top byte of pointers (`and.l #$00FFFFFF`) breaks when a buffer lands
   in 32-bit Fast RAM at `$01000000` or above. Keep such buffers in Chip RAM, or separate flags
-  from pointers.
+  from pointers. Address arithmetic that relies on the 24-bit wrap breaks there too: an
+  `lsr.l` of a sign-extended negative offset gives an address that wraps into place only
+  on a 24-bit bus (use `asr.l`). Test such code with its data in Zorro III RAM
+  (`a1200-040`, [named machine setups](headless-fsuae.md#named-machine-setups)).
 - Re-run beam-deadline checks on a fast CPU (`--cpu=68040`): a slow CPU publishes late and hides
   early writes ([Copper](#copper)).
 
@@ -96,12 +110,21 @@ AmigaXDev installs these ([environment](../environment.md)):
     palette](#aga-display-and-palette));
   - coarser hardware scrolling: at 64-bit fetch a smooth horizontal scroll needs the extra AGA
     scroll bits in `BPLCON1` and a fetch window that starts earlier;
-  - an OCS/ECS path that writes FMODE 0 (detect AGA as in [Targets](#targets)).
+  - an OCS/ECS path that writes FMODE 0 (detect AGA as in [Targets](#targets));
+  - when an original's screens move to an 8-byte boundary, every reference to them moves
+    too, data tables of line addresses included (a gauge marker drawn from such a table
+    landed 6 bytes off unnoticed). Verify by per-line frame hashes against an FMODE 0 build.
 
   FMODE bits 2–3 set the sprite fetch width separately; writing 3 leaves sprites at 16 bits.
   Write FMODE with the rest of the mode, on both paths, never inherit it: nothing guarantees what
   the last OS screen left there.
 - CPU reads of blitter targets wait for pending blits ([Blitter](#blitter)).
+- **Count the hidden Chip accesses.** `movea.l 4.w,a6` reads ExecBase from Chip RAM every
+  time (one game did it 57 times a frame); keep ExecBase in a local or a register. A stack in
+  Chip RAM makes every `jsr`, `rts` and `movem` wait for the bus on a CPU without a data cache
+  over it: in one A500 trace the stack took 128,000 of 722,000 CPU data accesses to Chip, the
+  most of any data outside the screens and custom chips. Put the stack in Fast RAM when there
+  is some.
 
 ## Memory
 
@@ -177,7 +200,8 @@ re-inserts the system copper list after every `WaitTOF`.
 - **Leave PORTS (level 2) on Exec's chain; hook the keyboard through `ciaa.resource`.** Starving
   FS-UAE's host-filesystem trap server resets the emulated machine; leaving it costs ~0.3%
   [000].
-- **Mask `INTF_BLIT` during takeover** unless you use an interrupt-driven blitter queue: each
+- **Mask `INTF_BLIT` during takeover** unless you use an interrupt-driven blitter queue
+  ([Blitter](#blitter)): each
   blit-done was a useless graphics.library dispatch, ~6 × 52 µs per render iteration [000].
   Restore `INTENA` verbatim; the OS needs it for QBlit.
 - **Treat BLIT masking as scoped ownership, not a one-time boot setting.** Trace writes
@@ -206,6 +230,14 @@ re-inserts the system copper list after every `WaitTOF`.
   `VPOSR` agree; a read just after line 0 that looks backwards is zero elapsed. BIOS ticks:
   accumulate 1193182 per VBI and tick every 65536 × 50 (exact at the 15625 Hz line rate)
   Game timing in general: [fixed-time simulation](../playbooks/fixed-time-simulation.md).
+- **Never poll `INTREQR` for VERTB while a level-3 handler runs.** A handler that
+  acknowledges VERTB as soon as it is taken clears the bit before a poll
+  (`btst #5,$dff01f`) can see it, except by timing: on a fast CPU the poll never sees it and
+  hangs (a black screen). Wait on the beam for the next field's line 0 (V8 set, then clear)
+  or on a counter the handler increments.
+- **Count fields with a VERTB server above graphics.library's** (`AddIntServer` with
+  `ln_Pri` 20 works), so a task that `WaitTOF` wakes already sees the new count. CIA-A's TOD is not a field counter: FS-UAE ticks it a little after the vblank
+  (a wait on it took two fields), and some machines clock it from the mains.
 - Main-loop/interrupt shared state goes under nested `Disable`/`Enable`; no interrupt handler
   allocates.
 - Under WHDLoad the VBR is moved and the real vector table belongs to WHDLoad; never assume
@@ -249,10 +281,27 @@ re-inserts the system copper list after every `WaitTOF`.
 - **Alternative handoff**: write `COP1LC` without `COPJMP1` from the main thread at safe lines,
   and retire the old buffer at the next VBI; a late interrupt can then never restart a list
   mid-screen.
+- **When the CPU swaps lists through `COP1LC`, jump inside lists through `COP2LC`/`COPJMP2`.**
+  A list that jumps by a `MOVE` to `COP1LC` then `COPJMP1` can be sent into data if the CPU's
+  `COP1LC` write lands between the two: the copper then runs from a mixed address every field.
+  It shows only rarely (minutes of play); with `COP2LC` for internal jumps `COP1LC` only ever
+  holds a list head.
+- **A list whose `BPLxPT` the VBlank interrupt swaps starts with a `WAIT` for an early line**
+  (line 8, before the display window). Without it the copper loads the pointers at the top
+  of the field before the interrupt has swapped them: the new frame shows a field late, and a
+  copy into the other buffer tears.
+- **Point the copper at a blank list before freeing or reusing memory it displays**, also
+  for in-game exits, not only at the return to the OS: until the next field the old list
+  still fetches it (a field of garbage).
 - Install a list built during a frame at the end of that render, never partway through.
 - Bitmap height equals the number of lines the copper gives its region.
 - **Hardware scrolling by pointer**: a circular bitplane whose pointers advance each line scrolls
   vertically with no copying; refill hidden lookahead rows in blocks.
+- **Screen shake is a display scroll, not a repaint.** Shift right with the `BPLCON1` delay;
+  shift left by fetching one word further on (`BPLxPT` + 2) and delaying by the rest; move the
+  hardware sprites by the same amount. Clip retained content a few pixels wider than the
+  window so the exposed edge columns hold real pixels. One game saved about 39 ms of
+  blitter-bound repaint per shaken update.
 
 ## Sprites
 
@@ -323,8 +372,15 @@ re-inserts the system copper list after every `WaitTOF`.
   interleaved 320-byte rows, `BPL1MOD`/`BPL2MOD` 280, `DIWSTRT` `$3881`, `DIWSTOP` `$00c1`,
   `DIWHIGH` `$2100`. The framework's AGA data-fetch branch is otherwise unverified.
 - **`DIWHIGH` is always written, never inherited**; DIW is in lores, non-interlaced units.
-- **Clear `BPLCON4` (`$10C`) on AGA**: an inherited bitplane XOR value remaps every pen
-  (write 0 in the list).
+- **The PAL displayable lines are `$1D`–`$137`** (29–311, Hardware Reference Manual table
+  3-13): `DIWSTRT` vertical `$1D` or later, `DIWSTOP` `$138` at most. Rows above `$1D` fall in
+  vertical blanking.
+- **An own copper list writes `BPLCON4`, `BPLCON1`, `BPLCON2` and `DIWHIGH`.** FS-UAE starts
+  them at 0, so only real hardware shows inherited values (one picture was garbage on a real
+  A1200). In `BPLCON4` (`$10C`) write the bitplane XOR bits 15–8 as 0 (an inherited value
+  remaps every pen) and the sprite bank bits 7–0 as the sprites need: the system's `$0011`
+  puts sprites at COLOR16–31 ([Sprites](#sprites)); `BPLCON4` 0 moves them to COLOR00–15. The
+  system's `BPLCON2` is `$0024` ([Write-only registers](#write-only-registers)).
 - **Interleave the bitmap so chunky and planar share the row offset** (`y * 320`): one multiply
   serves both.
 - **A 24-bit colour is two MOVEs**: high nibbles, then `BPLCON3` LOCT (`$0200`) low nibbles, with
@@ -333,14 +389,37 @@ re-inserts the system copper list after every `WaitTOF`.
   table can replace a fitted gamma.
 - **Record each colour MOVE's slot once and patch words in place** for palette changes; rebuild a
   list only after waiting for display blank, and apply queued palette changes at publication time
-  (a mid-frame change splits one frame).
+  (a mid-frame change splits one frame). If the colour MOVEs sit in the list's first lines,
+  the CPU patches them only after the copper has read them (wait for line `$20`, not vblank
+  or line 0): a CPU trailing the copper makes it read the old high and the new LOCT low
+  nibbles, off by 16 for a field wherever a fade step carries.
 - Keep sprite palette setup from overwriting the 256 game colours.
+- **To give few-bit source colours (12-bit, say) 256 pens, take a colour census first**:
+  capture the frames of every level (one game had 491 distinct colours over 14,551 frames),
+  then take the most popular colours of a pixel-weighted histogram plus the colours farthest
+  from them in CIELAB (200 + 40 showed 99.3% of pixels exactly). That beat Wu's quantiser,
+  dithering and a colour cube; per-level palettes were not worth it. Build the palette and
+  remap the shade tables once at start-up.
 
 ## Chunky-to-planar, buffering and frame pacing
 
 - **Full rows: Kalms `c2p1x1_8_c5_bm`** (width a multiple of 32, x a multiple of 8); it reads 32
   bytes past the source, so allocate +32. For dirty rows, call a row converter through a C ABI
   wrapper (the shared [Kalms adapter](../../share/kalms-c2p/README.md)). Record the pinned upstream revision.
+- **Know the c2p's reference speed before optimising it.** Kalms gives `c2p1x1_8_c5_030_2`
+  1.22 frames for 320×256 with all DMA off on a 50 MHz Blizzard 1230-IV, about 20.6 ms at
+  288×240; FS-UAE measured 20.0 ms with the display on (about 36 clocks per Chip store on
+  the 68030). At that speed only fewer bytes to Chip help. Convert contiguous rows in one
+  call (per-row calls cost 12–15% in set-up), which may need rows as wide as the view:
+  a 288-pixel row is 36 bytes, a multiple of 32 bits but not 64, so FMODE 1. That is a
+  per-CPU trade-off: on a Chip-bound 68040 FMODE 1's extra display slots made the c2p 13.1 →
+  17.5 ms, so from the 68040 on keep padded rows at FMODE 3.
+- **A copper-chunky renderer writes a Chip word per pixel** (colour MOVEs as pixels): move
+  its copper lists to Fast RAM first, then show them through a c2p. With the lists in Fast,
+  walls and floors on a 68030 went from 29.3 to 20.3 ms a frame (67 to 60 on a 14 MHz 68020).
+  Then have the writers store pen bytes straight into the linear buffers the c2p reads, which
+  removes the colour-to-pen pass (17–22% less work a frame); check pens against a
+  colour-word build in still frames.
 - **Dirty rectangles**: 16-pixel aligned, merged on overlap, bounded; overflow unions, never
   drops. Combine a frame's bounds *before* C2P alignment, so separately aligned strips
   don't overlap. Compute bounds from what was drawn, never from shadow
@@ -356,6 +435,17 @@ re-inserts the system copper list after every `WaitTOF`.
   33–48 to 46–50 updates/s, no visible tearing).
 - **Pace completed frames, never drawing calls**: one wait and one publication per completed
   frame.
+- **On a fast CPU, wait until the VBlank has taken the last handed-over buffer before drawing
+  the next**, or the CPU draws into the screen on display (half-drawn frames, flickering
+  objects); put work that does not draw before that wait. The wait costs rate (one 68040
+  29.8 → 24.6 fps); a queue of finished frames recovers it: draw into extra screens in free
+  Chip RAM and let the VBlank show one per field, writing `BPLxPT` before the display starts.
+  Place the screens so that the original's low-word offset arithmetic stays inside one 64 KB
+  bank. Swap only inside the vblank: skip a swap that would be late rather than waiting for
+  it mid-field.
+- **Redraw only changed bands**: give each 8-row band of each screen a signature of the
+  drawing operations in it, clear and redraw only bands whose signature changed, and
+  invalidate the signatures on any draw that bypasses the record.
 - **Game time comes from a real-time clock in the original's units**, not a fixed credit per
   drawn frame, which runs slow motion when an update spans two frames. On fast CPUs cap
   source-defined animation loops at one step per field. See
@@ -368,8 +458,19 @@ re-inserts the system copper list after every `WaitTOF`.
 - **The blitter is a measured candidate, not free.** On an A500 it shares the bus with the CPU: a
   whole-row blitter paint was byte-exact and 2× slower; only blits that replace CPU work (a
   D-only clear) paid [000]. On faster CPUs it can become the bottleneck.
+- **Read `DMACONR` once before polling BBUSY.** Agnus sets BBUSY a cycle after the `BLTSIZE`
+  write, so a fast CPU's first `btst #6,dmaconr` can read it clear and then load the next blit
+  over the running one or draw under it. Do a dummy read first (`tst.b dmaconr`), as
+  WHDLoad's `BLITWAIT` macro does. A start that the code itself waits for before its next
+  blit, with no memory access between, needs only that one read, not a full wait (one game
+  went from 15.8 to 19.1 fps on a 68020 by dropping such waits).
 - **Drain before CPU access**: CPU reads of blit targets wait, and CPU writes, cache eviction,
-  free and teardown all need the blitter idle.
+  free and teardown all need the blitter idle. Code written for a 68000 often skips this by
+  accident: with `BLTPRI` set and the code in Chip RAM the 68000 is held until the blit ends,
+  so it never reads BBUSY set after a `BLTSIZE` write (0 of 4032 reads in one game), while a
+  68020+ running from its cache runs beside the blit (6208 of 6208 read set on a 68040).
+  Wait for the last blit before CPU drawing into its area and before a buffer swap or a
+  frame-ready flag.
   Audit library calls as well as direct register writes: an asynchronous `BltClear` must
   finish before the CPU reuses its buffer. In one slave the clear raced LZW dictionary use on
   68040; waiting for completion fixed corruption with full MMU and CACHE enabled. Check
@@ -391,6 +492,26 @@ re-inserts the system copper list after every `WaitTOF`.
   the opacity mask on A and the pen pattern on B; with opacity on B, unaligned edges stay
   unmasked. Cover the whole fetch span with the edge masks, including a zero mask for a spill
   word.
+- **An interrupt-driven blitter queue**: the blit-done (`INTF_BLIT`) handler acknowledges,
+  waits for the blitter, then starts the next queued blit. The CPU waits for the whole queue
+  to drain, not only the current blit, before rewriting the queue (a 68060 crashed
+  otherwise); it masks `INTF_BLIT` while it edits or drains the queue, enables it only while
+  blits wait, and drains before handing the vector back to the OS for I/O
+  ([OS takeover](#os-takeover-and-return)). Measure first: time each blit's busy span, the
+  idle time with blits queued and the CPU's drain waits. Chaining from the interrupt instead
+  of starting queued blits at the CPU's next poll cut idle-with-blits-queued from 9.6–29.3 ms
+  to 0.1–0.3 ms per update in one port. Leave `BLTPRI` clear on that path so the CPU keeps
+  rendering.
+- **Overlap the CPU with the blitter only when the CPU runs from real Fast RAM.** Give the
+  CPU part of a D-only fill queue (two planes) while the blitter runs the rest, or share a
+  clear: the CPU from the front, the blitter taking 512-byte chunks from the back whenever
+  idle, until they meet. One game's queue wait fell from 14.1% to 2.3% of the time. On a
+  stock A1200 a WHDLoad ExpMem is Chip RAM, and the CPU's accesses during the blits slowed
+  them (37–42 against 41–43 fps): there let the CPU work alone. FMODE 3 hardly speeds a
+  D-only fill.
+- **`BLTPRI` holds the CPU's Chip accesses, its own screen writes included.** It helps when
+  the CPU only polls the blitter ([measuring an improvement](../playbooks/new-game-playbook.md#11-measuring-an-improvement)), and
+  gives nothing on a 68020+ that writes Chip RAM during the blits.
 
 ## Paula audio
 
@@ -399,9 +520,21 @@ re-inserts the system copper list after every `WaitTOF`.
 - **Period = 3546895 / Hz (PAL)**, clamp 124..65535; for higher rates use half- or quarter-rate
   loops prepared at load, with hysteresis.
 - Convert samples once at load into Chip RAM as signed 8-bit with the original's gain. Volume is
-  linear 0..64: map relative levels, not RMS.
+  linear 0..64: map relative levels, not RMS. Offset or unsigned data played as signed sits
+  on a DC level (`+35 × volume` for data centred on 35) and pops at each start and end:
+  convert it through a 256-byte table that centres it on 0, and mark converted headers so a
+  cached sample is not converted twice.
 - **Paula has no one-shot mode**: start the sample, and one VBI later point the reload registers
-  at a two-byte silent loop; expire by VBI counters.
+  at a two-byte silent loop; expire by VBI counters. The silent loop is a cleared word in
+  **Chip** RAM: zero words in Fast RAM are not what DMA reads, and the loop pops.
+- **A stopped channel holds its last byte as a DC level** at its volume until the next sound
+  jumps from it (a pop). After switching a channel's DMA off, write 0 to `AUDxDAT`. A driver
+  that stops on the audio interrupt raised as Paula takes the silent loop stops one too
+  early: count one more interrupt so the channel reaches the loop. Before an
+  `audio.device` `CMD_FLUSH` cuts a note mid-loop, ramp `AUDxVOL` to 0 over about 2 ms (32
+  lines); `ADCMD_FINISH` with `ADIOF_SYNCCYCLE` does not help, since `audio.device` stops when
+  Paula already plays the next loop's first word. A loop whose ends do not meet can be patched
+  in a few bytes at each end, chosen by a least-squares linear predictor fitted to the sample.
 - **Keep DMA control in blanking**: stop in one VBI, program and start in the next. DMA control
   during display coincided with one-refresh horizontal strips in static scenery (20–40 ms
   latency). If a restart must wait inline, wait at least two sample periods of the largest
@@ -428,11 +561,18 @@ re-inserts the system copper list after every `WaitTOF`.
   600-field Barto capture returned only 100 fields in this backend. Use bounded chunks and
   do not assume register continuity across their boundaries.
 - **Or leave all DMA on and silence with volume 0**: period and volume changes are then plain
-  pokes and only a waveform change restarts.
+  pokes and only a waveform change restarts. A mixer with no audio interrupts works this way:
+  all four channels idle on an 8-byte silent Chip loop; a start writes the registers for
+  Paula to latch, and the next VBlank points a one-shot's reload back at silence (loops keep
+  theirs); a cut turns the channel's DMA off for one VBlank. The main loop passes the field's
+  channel commands to the VBlank through a mailbox under `Disable()`. Steal a free channel on
+  the side opposite the last start first.
 - `AUDxLEN` counts words; pointer and length latch only at a loop wrap. Odd loops need an aligned
   copy; no header bytes inside a loop. Clear the pending audio interrupt before writing `AUDxDAT`
   for direct output.
 - **The LED filter is on at boot** (~5 kHz low-pass); turn it off when the original had none.
+  The A500 also has a fixed ~4.4 kHz RC output filter, separate from the LED filter, which an
+  A1200 and an unfiltered emulator lack: preview sound both with and without it.
 - **Re-host synthesised sound chips as chip state driving Paula loops**, not per-note rendered
   banks: square waves at computed periods; noise from a rendered LFSR or evolving buffers
   refreshed in slices. Envelopes clocked at 50 Hz quantise 100 Hz steps in pairs; a CIA
@@ -478,7 +618,9 @@ re-inserts the system copper list after every `WaitTOF`.
   spaced samples at boot.
 - **Mouse**: left = CIA-A PRA bit 6; right/middle = `POTINP` bits 10/8 after `POTGO = 0`, or they
   read held on real hardware (FS-UAE does not model this). `JOY0DAT` counters are 8-bit and wrap:
-  take the delta every frame and confirm the sign with a real mouse.
+  take the delta every field (in a VERTB server, summed into 16-bit totals when the game reads
+  less often) and confirm the sign with a real mouse. Clamp a delta passed in a byte to
+  −127..127: a game that negates −128 gets −128 back (fast moves left went right).
 - **Proportional joystick**: start `POTGO` once per field and read `POT1DAT` in the next. On
   a real stick X came from the high byte (pin 9) and Y from the low byte (pin 5), the
   reverse of the Hardware Reference Manual's names (user report). The jitter the manual
