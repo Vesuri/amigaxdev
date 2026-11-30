@@ -114,6 +114,16 @@ a user-supplied A3000 ROM to override its ROM selection.
 `NTSC` remains a separate setting, retaining the project's default. Stock clocks follow it
 (PAL: 7,093,790 / 14,187,580 Hz; NTSC: 7,159,090 / 14,318,180 Hz).
 
+**WHDLoad's `NTSC` option needs `ntsc.monitor`.** With `NTSC` in the WHDLoad arguments,
+WHDLoad opens an NTSC screen; on Kickstart 2+ booted with Workbench, the startup-sequence must
+run `AddMonitor NUM=1 NAME=ntsc.monitor` (from the Workbench disk's `System`) before WHDLoad,
+as Workbench's `MonitorStore/NTSC` would. Without it WHDLoad cannot open its screen and the
+startup-sequence loops on the error. A run script should add that line whenever the WHDLoad
+arguments contain `NTSC`. A PAL machine running WHDLoad's `NTSC` is its own measurement
+cell, not the NTSC machine (`NTSC=1`): the machine keeps its PAL clocks while WHDLoad's
+screen is NTSC. Measure and report the two separately; one game's frame pacing differed
+between them (100 new pictures in 120 fields with 9 late steps, against 99 with 10).
+
 All 68020-and-faster presets enable instruction-cache emulation through the compatible
 CPU core. The 68030/040/060 presets also enable data-cache emulation
 (`uae_cpu_data_cache=true`) and use `uae_uaeboard=full+indirect`, required to retain data
@@ -131,7 +141,10 @@ the data cache does not serve through the 040 Chip-bus delays (`mmu_set_funcs`, 
 Its instruction timing is still not hardware's, so take performance figures from a `-NOMMU`
 core or a real accelerator (playbook §8). `a1200-060` uses the non-cycle-exact MMU core: its
 nominal clock is configured, but that core does not honour hardware timing. Use it for
-functional/MMU checks, not performance comparisons. These settings do not add WHDLoad's `MMU` option to a game's
+functional/MMU checks, not performance comparisons. It finishes each blit at once (a
+`DMACONR` poll never reads BBUSY set after a `BLTSIZE` write), so it hides blitter races, and
+its frame rates do not follow WHDLoad's cache options: one game took the same fields with
+every cache setting. These settings do not add WHDLoad's `MMU` option to a game's
 command line.
 
 `fsuae_options` sets and exports `AMIGA_MODEL`, `CPU`, `CHIP_KB`, `FAST_KB`, `SLOW_KB`,
@@ -158,9 +171,13 @@ Examples: `EXTRA_ARGS='--cpu=68040-NOMMU --uae_cpu_data_cache=false'` disables t
 and data cache without changing the preset's clock. `EXTRA_ARGS='--zorro_iii_memory=32768'`
 (or `--uae_z3mem_size=32`) adds 32 MB Zorro III RAM while retaining other preset settings.
 The presets skip the 28 MHz 68020 of common A1200 accelerators, between the `a1200`'s
-14 MHz 68EC020 and the 50 MHz 68030: `EXTRA_ARGS='--cpu=68020 --uae_cpu_frequency=28375160'`,
-plus `--fast_memory=0 --zorro_iii_memory=32768` to put the Fast memory above 16 MB. A
-timing-dependent bug can show only there.
+14 MHz 68EC020 and the 50 MHz 68030: `AMIGA_SETUP=a1200-fast EXTRA_ARGS='--uae_cpu_frequency=28375160'`
+(add `--cpu=68020` and `--fast_memory=0 --zorro_iii_memory=32768` to put the Fast memory
+above 16 MB). A timing-dependent bug can show only there. To test code and data above 16 MB on
+a 68030, use `a1200-030` with `EXTRA_ARGS='--fast_memory=0 --zorro_iii_memory=32768'`.
+For aprof, which refuses an MMU model, a 50 MHz 68030 is `a1200-fast` with
+`EXTRA_ARGS='--cpu=68EC030 --uae_cpu_frequency=50000000 --uae_cpu_data_cache=true'`
+(or `a1200-030` with `--uae_mmu_model=0`).
 High-level RAM values use FS-UAE's units; raw `*_size` options use UAE's units.
 
 Check `Cache/Logs/debug.uae` and the final `CPU=..., MMU=..., JIT=...` runtime report
@@ -233,6 +250,11 @@ The port pattern: `dh0` is a boot volume whose `s/startup-sequence` is
 `C:SetPatch QUIET` (AGA only), `cd dh1:`, then the program name; `dh1` holds a copy of the
 executable. gdb reads the `.elf` from `out/`.
 
+- **A timing boot runs `SetPatch QUIET` as Workbench does, on every 68030.** Kickstart 3.1
+  turns on only the instruction cache; SetPatch turns on the 68030's data cache
+  (`CacheControl(0,0)` reads `$2001` before and `$2111` after). Without it one program took
+  10.9 minutes on `a1200-030` instead of 7.9. The 68020 has no data cache and is unchanged.
+  Print the cache state from the timing build.
 - **Keep `cd dh1:` and the bare name on separate lines.** `--remote_debugger_trigger=NAME`
   matches the name the shell runs. A single `dh1:Game` line stops the trigger matching: gdb
   resolves symbols at base `$7500` and no breakpoint ever hits. A `$7500` base means the trigger
@@ -245,6 +267,10 @@ executable. gdb reads the `.elf` from `out/`.
   run. A diag run can leave a state saved while the CPU sat halted on a grey first frame;
   resuming it makes any build look frozen and sends bisection down false leads.
 - AGA programs need the user's `SetPatch` (`$SETPATCH`) copied onto the boot volume.
+- **A reused drive keeps files another layout left there.** A program that searches
+  `PROGDIR:data/` before `PROGDIR:` read a stale `data/` drawer from an installed-layout run
+  instead of the development files copied beside it, and refused a table as the wrong size.
+  Run scripts delete such drawers before copying.
 
 ### WHDLoad startup memory and saved-file completion
 
@@ -408,7 +434,24 @@ after `make setup` rebuilds it.
 - Connect to `127.0.0.1`, not `localhost` (IPv6). The stub accepts one client: wait for the
   port with `lsof -nP -iTCP:$DEBUG_PORT -sTCP:LISTEN`, never by connecting to it.
 - Run gdb with `-q -l 10`, `HOME` and `XDG_CACHE_HOME` pointing into `.run/`, and a preamble of
-  `set pagination off`, `set confirm off`, `set remotetimeout 90`, `target remote`.
+  `set pagination off`, `set confirm off`, `set remotetimeout 90`, `target remote`. Pass the
+  timeout once on the command line (`-iex "set remotetimeout 90"`) rather than in every script:
+  on a loaded host gdb's default 2 s expired during the handshake (`'vMustReplyEmpty': timeout`)
+  in every script that lacked it.
+- **A program that does not fit never starts, and gdb only times out.** When the hunks and BSS
+  exceed the machine's free Fast and public memory (a verification build with 2.6 MB of BSS on
+  `a1200-4m`), AmigaDOS does not load it, `--remote_debugger_trigger` never fires, and the
+  script waits silently. Run large verification builds on a bigger preset (`a1200-fast`) and
+  say so; that is not the shipping footprint.
+- **During WHDLoad disk loads the stub reads Chip RAM as `$FFFFFFFF`** and the guest's field
+  counter stops. A wait on a memory value must reject that pattern, not take it for the value.
+  The stub also reads a slave's own memory as `$FF`: read a register at a breakpoint in the
+  slave instead.
+- **Keep the emulator stopped across one logical step.** A tool whose commands resume the CPU
+  when they return lets an unknown number of fields pass between two calls (many in warp): a
+  mouse button held across a run of such commands, each sending one `monitor` call, repeated
+  in a menu. Put the sequence in
+  one command that stops first and stays stopped, or end each command stopped.
 - **Emulated time stops while gdb holds the CPU**, so stops cost no emulated time but a stop
   inside a timed window distorts host-side pacing. Quote timings only from scripts with no stop
   in the window.
@@ -441,7 +484,10 @@ after `make setup` rebuilds it.
   clients' connections are refused, `quit` included (macOS). A script whose client timed out
   therefore leaves the server running behind it. Use `continue` only where the CPU
   is sure to arrive, bound other waits with `monitor fields N` polls, and after a timeout check
-  for the server's process before booting the same instance again.
+  for the server's process before booting the same instance again. Give every server command
+  a limit: a wait on a value runs field by field and reports `timeout` after MAX fields
+  (`monitor fields` ignores breakpoints); a run to a breakpoint gets a wall-time limit, after
+  which the tool SIGINTs gdb. Report which happened and the fields that passed.
 - The stub stops on CPU exceptions: an address error or illegal instruction stops with a usable
   backtrace. It also accepts hardware watchpoints, but one has
   failed to fire: prove a watchpoint on a known write before trusting its silence.
@@ -566,6 +612,15 @@ the server's socket as usual.
   `lsof -p PID | grep -ic CoreAudio` (3 normally, 0 with dummy).
 - Audio capture: `SDL_AUDIODRIVER=disk SDL_DISKAUDIOFILE=/absolute/path` with
   `--audio_driver=sdl` (raw 16-bit stereo at the logged `sound_frequency`, 44.1 kHz by default).
+- **The disk capture drops whole 60 ms buffers; the emulated Amiga does not.** It records in
+  host real time, so it drifts slightly and loses buffers, at times one every 2–3 s on a
+  lightly loaded host (25 in a 94 s run). One global alignment cannot fit those steps. To
+  compare a capture with a host render of the expected sound: anchor the start by normalised
+  correlation, then align sound by sound, each searched near the previous one's offset;
+  report a missing, short or quiet sound next to an offset step as capture loss, not a
+  fault; still fail sound in the render's silence when it sounds under both neighbouring
+  offsets (a stuck voice does); and fail the recording when more than about 3% was lost.
+  Record again and require each excused sound to match in another run.
 - **FS-UAE hides too-short audio DMA waits.** On a 68020 or faster (or any CPU not at cycle
   speed) it restarts a channel itself when DMA comes back on while the channel is still playing
   (UAE `audio.cpp`, `audio_state_channel2`), logging `Audio N DMA wait hack ENABLED` (the
@@ -610,6 +665,12 @@ the server's socket as usual.
 - `DETERMINISTIC=1` and `RECORD=FILE` (which implies it) give repeatable runs for replay,
   on every preset including the data-cache ones ([what deterministic mode covers](#harness-commands-native-builds)
   and `scripts/test_fsuae_repeat.py`).
+- **A serial-link (two-player) check runs two instances joined by pseudo-terminals.** FS-UAE
+  opens `--serial_port=PATH` as a file: give each instance (its own `INSTANCE`) one side of a
+  host pseudo-terminal pair, with a small relay copying bytes between the two and counting
+  them each way. Script each machine's menu into its role (master or slave), play both at
+  once, and fail when either draws no frame or no byte crosses. The two emulators run free of
+  each other, so their frame rates there are not the game's.
 
 ## Sharing the machine
 
@@ -633,6 +694,22 @@ Several projects run emulators at once.
   killed run is not a slow run: discard its timing.
 - One capture at a time per checkout: two parallel captures broke both debugger sessions.
   One run directory has one owner.
+- **The default instance is the user's.** A project's interactive `run.sh`/`make run` runs in
+  its own instance (`default`, with its own drives, state, pidfile and gdb port). Checks,
+  harnesses and agents always set their own `INSTANCE` (a fixed name per tool, never
+  `default`) and stop only an emulator they started in that run; a pidfile in a shared run
+  directory is not proof of ownership. Several instances run within `$AMIGA_JOBS`.
+- **Start instances a few seconds apart.** Several launched in the same second failed to boot
+  (their builds raced). Bound the boot wait (minutes on a loaded host), and give up as soon
+  as the emulator or server process exits.
+- **An interactive run plays a snapshot of the build.** Checks that clean and rebuild the
+  output in their own configuration hold a build lock; `run.sh` copies the output into its
+  instance only when it can take that lock without waiting, and otherwise runs its previous
+  snapshot and says so. Then a check never kills the user's game, and the user never boots a
+  verification build.
+- **A project's machine variable defers to `AMIGA_SETUP`.** When the project's own `MACHINE`
+  (or equivalent) is unset, pass a nonempty `AMIGA_SETUP` to the shared presets unchanged; an
+  explicit `MACHINE` still wins.
 - Close every emulator you start.
 
 ## Pitfalls
@@ -656,6 +733,13 @@ Several projects run emulators at once.
   in a C++ frame (`syntax error ... &rt_pointer`), even after `set language c`; a script that
   stops in C code works, the same line at a C++ breakpoint fails and leaves gdb waiting on
   stdin with FS-UAE alive. Export an address under a unique name for scripts.
+- **Set gdb's language to C++ on the command line for C++ probes** (`-iex "set language
+  c++"`). gdb picks the language from the frame it attaches in; attached in C start code,
+  the C parser rejects a `ns::` cast with only "syntax error", the convenience variable stays
+  void, and every later read fails. Treat "syntax error" in the output as a failed check.
+- **Breakpoints can stay silent with WHDLoad's MMU on** (`SNOOP`, `a1200-040`): take
+  breakpoint-driven traces on a CPU without it
+  ([WHDLoad MMU](../playbooks/whdload-mmu.md#keep-timing-and-compatibility-checks-separate)).
 
 
 ### Cached 040/060 MMU write attributes
@@ -704,6 +788,13 @@ Check both live metadata and independently observed cycle/field counts.
 A widened-only fix (unit 290 at requested 50 MHz) uses the wrong units. Default-clock
 profiles are unaffected. Calibrate with stock against explicit 020 settings: they must
 produce identical complete DMA rows, cycles per field and game state across 1,000 fields.
+
+**Take the field length from each capture's cycle unit.** A trace's cycles are in the CPU's
+cycle unit: 256 on the 68000, 128 on the 14 MHz 68020, so a PAL field is 142,102 cycles on
+an A500 and 284,204 on an A1200. A tool that assumes the 68000's figure reads every A1200
+report at twice its real time. Derive the field length from the capture header, require
+every field to match it, refuse to combine captures of different clocks, and record the
+length in the summary.
 
 ## Project debugger extensions and memory discovery
 

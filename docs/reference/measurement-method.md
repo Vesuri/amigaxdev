@@ -61,7 +61,8 @@ For short waits or startup stalls, see [clock resolution](#clock-resolution-and-
 | An absolute figure belongs to (build × window × workload) | One binary read 24.88 FPS over fields 1900–4900 and 23.57 over 4900–7900 |
 | Don't add gains measured in different scenes or transfer them across CPU presets | Each gain is relative to its own scene and CPU |
 | Time saving is `1 − new/old`; FPS gain is `old/new − 1`; say which | The two differ for the same change |
-| Cycles in a trace are emulated CPU clocks (142 102 per PAL field for a 68000) | Not colour clocks or host time |
+| Cycles in a trace are emulated CPU clocks (142 102 per PAL field for a 68000) | Not colour clocks or host time; the field length follows the capture's CPU cycle unit ([headless FS-UAE](headless-fsuae.md#verify-explicit-cpu-frequency-scaling)) |
+| Compare a pixel loop in clocks per pixel: its aprof cycles ÷ the pixels it drew | When the game's timing follows the frame rate, two runs of one build play different scenes: one gave 96.2 and 99.8 ms a frame of work while each loop's clocks per pixel held within about 1%. Record the build and `uae_cpu_frequency` in each capture |
 
 ## 3. Instruments
 
@@ -91,7 +92,8 @@ instructions that advanced nothing. The emulated CPU therefore runs about 14 mil
 instructions per second whatever frequency is configured: 040/25 and 060/50 came within 1 FPS
 of each other in one game. aprof books those charges as `gap`; it equals the zero-time
 executions × CYCLE_UNIT/4. Price emulated 040/060 work by instruction count plus Chip time,
-and confirm hardware frame rates on a real accelerator.
+and confirm hardware frame rates on a real accelerator. A pure memory-layout change there
+(a stride across cache sets, alignment of Fast RAM data) measures nothing by construction.
 
 Instrument rules:
 
@@ -216,8 +218,8 @@ function costs. Its alignment is `gcd(cpucycleunit, CYCLE_UNIT)`: CPU units
 need not divide the Chip clock. At requested 50 MHz, units 36 and 512 allow
 an 80-unit remainder (`512 - 12*36`) after Chip-boundary synchronization.
 The former CPU-unit-only check incorrectly rejected such corrected-clock
-captures. The one-colour-clock bound, exact PC/tree accounting and return-pairing
-requirements remain unchanged; synthetic tests reject negative, misaligned and
+captures. The one-colour-clock bound (too tight on a 14 MHz 68020: [below](#shared-instruction-profile-reader)),
+exact PC/tree accounting and return-pairing requirements remain unchanged; synthetic tests reject negative, misaligned and
 oversized remainders.
 
 **Builds**
@@ -292,6 +294,15 @@ oversized remainders.
   simulated the same game time.
 - **When the simulation steps once per painted frame, a faster arm simulates further** inside
   the same fields. For a change under about 2 ms, add a frame-matched control.
+- **Keep scripted transitions out of a benchmark window.** Start after a fade-in, on a field
+  boundary, and end with the last stretch of the measured work (a demo's end). A 1250-field
+  window that held a demo's fade-in and, on fast machines, its end capped every machine at
+  47.6 fps while they drew 50; the cap hid every difference between them.
+- **Measure an enhancement's speed in the game's own units.** Count fields per game tick (the
+  game's speed) and frames drawn per tick, against a build that draws every tick directly as
+  the game-speed invariant. Quote ranges and means over many windows of 150–250 fields from
+  the same start, the stock A1200 included: one enhanced game kept its speed (3.26 fields a
+  tick against 3.22 drawn directly) while showing 23.5 frames a second against 15.6.
 - **Built-in controls must not move.** Phases the change cannot touch should agree to about
   0.05 ms. When an untouched row moves, suspect the ISR landing elsewhere: quote neighbouring
   rows combined.
@@ -379,6 +390,15 @@ for setup to delete installed shared files or another task's output.
   for one saving.
 - **Read what the worst case is made of before tightening its loop.** The largest wins were
   work not done.
+- **Census a blitter path before choosing its optimisation.** Count blits by kind and size,
+  and time each one's busy, idle-with-blits-queued and CPU drain spans
+  ([blitter](amiga-hardware.md#blitter)). In one port merging per-plane twins into
+  interleaved blits would have saved 0.4–0.6 ms an update, while the blitter sat idle with
+  blits queued for 9.6–29.3 ms: the queue's start policy, not the blit count, was the prize.
+- **Audit Chip-bus time per routine before moving data to Fast RAM.** aprof records each PC's
+  Chip accesses: list every routine that still touches Chip outside the display path. In one
+  slave only the music player's Paula writes and the game's reads of ExecBase at `$4`
+  remained (0.8 ms a frame).
 - **Lever order:** do less work (skip unchanged work, fewer items), then change the
   representation, then code shape and assembly last.
 - **Clean up the C before proposing assembly.** Read the target instructions and measure the
@@ -452,6 +472,10 @@ is reusable, and say plainly that it did not ship.
   it still carry trajectory noise.
 - **Memory:** measure, don't reserve. Report Chip separately from the rest, and check before
   adding tables (675 KB in use with about 170 KB of it Chip-mandatory still needs 1 MB).
+  For a budget by owner, break on Exec `AllocMem` and `FreeMem` along a route, attribute each
+  block to the program function that asked (for `operator new`, its caller), and print the
+  live set at the route's Chip and public-memory peaks. Cross-check it with the free-memory
+  low-water mark ([Amiga hardware](amiga-hardware.md#memory)); one port's agreed to 8 bytes.
 - **Game speed against frame rate:** when the original's speed depends on its frame rate,
   decouple it. Then the worst-case frame time stops being a ship blocker (33–48 updates/s
   can become 46–50). See
@@ -493,6 +517,11 @@ flat-PC time plus gap/high time to equal node self-time. Elapsed time may exceed
 that accounting by an aligned tail of at most one `CYCLE_UNIT`: profiler stop
 prints the current clock without charging the last gap to an instruction. The
 reader reports `header['tail']` separately; it never assigns it to a function.
+The one-`CYCLE_UNIT` bound does not hold on every CPU: a stop can land inside a long
+instruction, whose cycles are not charged yet. On a 14 MHz 68020 that tail reached 6.5
+colour clocks, and `parse_profile` rejects such a capture with `UNBOUNDED PROFILE TAIL`.
+Until the reader allows it, check the PC/tree accounting yourself, accept a tail of a few
+colour clocks (under 16 has served), and report it.
 `python3 scripts/test_aprof.py` tests zero, partial and full-clock stop tails,
 accounting corruption, overflow and malformed trees.
 
