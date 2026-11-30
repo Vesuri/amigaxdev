@@ -33,7 +33,8 @@
 #                           FSUAE_ARGS, log to $FSUAE_RUN/fsuae.log, track it, print its pid.
 #                           The launcher removes lower-priority duplicates, so EXTRA_ARGS
 #                           beats AMIGA_SETUP, then the script's ARGS, then fsuae_options
-#   fsuae_exec ARGS...      the same in the foreground (exec), for interactive scripts
+#   fsuae_exec ARGS...      the same in the foreground (exec), for interactive scripts;
+#                           prints "fs-uae pid N" to stderr (the emulator keeps this shell's pid)
 # Variables (all optional; a script sets its own defaults before calling fsuae_options):
 #   FSUAE (fs-uae on PATH), FSUAE_RUN (work dir, .run), DEBUG_PORT (pins the stub port)
 #   AMIGA_MODEL, CPU, CHIP_KB, FAST_KB, SLOW_KB, KICKSTART, WARP=1
@@ -521,5 +522,7 @@ fsuae_launch() {
 fsuae_exec() {
   fsuae_command "$@" || return 1
   fsuae_track_self
+  # fsuae_start execs, so the emulator keeps this shell's pid.
+  echo "fs-uae pid $FSUAE_PID" >&2
   fsuae_start "${FSUAE_EFFECTIVE_ARGS[@]}"
 }

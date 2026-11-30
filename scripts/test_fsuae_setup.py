@@ -78,7 +78,10 @@ fsuae_options || exit 1
         for case in cases:
             for mode in ("exec", "launch"):
                 with self.subTest(setup=case[0], mode=mode):
-                    values = self.effective(self.run_launcher(case[0], mode))
+                    result = self.run_launcher(case[0], mode)
+                    values = self.effective(result)
+                    if mode == "exec":  # the pid to renice: exec keeps the shell's
+                        self.assertRegex(result.stderr, r"(?m)^fs-uae pid \d+$")
                     self.assertEqual([values[k] for k in keys], list(map(str, case[1:])))
                     # Every setup but the 060 is cycle-exact: CPU, memory and blitter.
                     exact = "false" if case[0] == "a1200-060" else "true"
