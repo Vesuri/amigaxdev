@@ -96,6 +96,49 @@ setting is beyond the machine, keep the debt, skip rendering while behind, servi
 audio between bounded batches of ticks, and report the supported CPU and speed envelope.
 Do not claim that catch-up always holds nominal speed.
 
+## One loop pass per fixed tick
+
+A game that steps its world once per rendered frame can get a fixed tick without changing
+the simulation: every main-loop pass is one tick, due every P fields by a field counter (a
+VBL hook, or the game's own).
+
+- A pass that is early waits. A pass whose next tick is already due leaves out the drawing,
+  the swap and the clear request, at most 3 in a row so the picture still moves; anything
+  the renderer resets (a radar list) it resets too. Leave out only pure drawing:
+  [the renderer can hold simulation](simulation-and-presentation.md#preserve-side-effects-of-display-work-being-removed).
+- Bound the debt and count dropped time
+  ([acceptance for game speed](new-game-playbook.md#9-understand-game-time-before-optimising-anything)).
+  Restart the clock at the loop's entry, at the end of a pause and after other screens.
+- **Every other loop counted in passes needs the same pacing.** A death sequence or an attract
+  screen that runs its own passes outside the main loop otherwise runs at the frame rate. In one game a light scene ran a 51-pass death sequence at up to
+  50 fps: particles too fast, the next life too soon.
+- Leave a link-play mode, where each pass waits for the other machine's data, on the original
+  loop.
+
+Measure ticks and drawn frames against fields on every CPU: one game held 100% of the rate on
+a 68020, and on an A500+ 91% at 25 Hz, 97% at 16.7 Hz and 100% at 12.5 Hz.
+
+## A game paced for NTSC runs at 5/6 speed on PAL
+
+A game that takes one step per frame padded to n vsyncs, and counts a game second as 60
+vsyncs, runs at 5/6 speed on PAL, ball motion and clocks included. Give it a fixed world
+rate (one step owed every 60/rate NTSC fields, charged at the measured field rate: a step in
+3 of every 5 PAL fields at 30 Hz) and convert every other vblank clock separately:
+
+- Music stepped by a tempo divisor per vblank: scale the divisor by 50/60 (150 to 125, so
+  each step grows by 6/5).
+- Effects stepped once a field: run the step six times per five fields.
+- The game's waits of n vsyncs: wait n × field rate / 60 fields, with the remainder carried
+  to the next wait.
+
+Gate the conversion on the measured field rate
+([PAL and NTSC](new-game-playbook.md#9-understand-game-time-before-optimising-anything)),
+and check that an NTSC run is byte-identical to one without the option. Count fields with a
+VERTB server rather than CIA-A's TOD counter: TOD ticks a little after the vblank, so a task
+woken by `WaitTOF` saw the old count and a menu advanced only every second field.
+Compare mode durations in seconds: one game's 60-second practice race took 73.16 s on PAL
+and 60.94 s with the conversion (60.97 s on NTSC).
+
 ## A variable step measured per frame: average it when intervals count frames
 
 Some games keep a variable step and set countdowns as multiples of it, counted down once per

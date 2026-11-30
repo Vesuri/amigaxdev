@@ -48,6 +48,19 @@ Do not assume the normal colour is black. Check effect activation and expiry, bo
 modal handoffs and screen rebuilds; preserve active effects rather than resetting them at
 every swap.
 
+**The renderer can hold simulation; a pass or tick that does not draw must still run it.**
+Leaving the drawing out of a pass (catch-up, or ticks that draw nothing while frames are
+drawn between them) is the same removal. Renderers seen doing simulation work: a road
+projection that sets the off-road flag and camera shake that acceleration and steering read;
+the engine sound's pitch; score and pass-counted timers in the screen update; a terrain
+collision test done by the object drawer on every projected vertex; RNG draws and smoke
+spawns. Leave out only pure drawing. Find what must stay by building the skip and diffing
+per-pass state against the original, or by replaying each main-loop call in Unicorn from a
+Chip RAM dump: list each call's writes, then split-test passes that simulate only against
+whole passes (in one game 8 passes with every other one undrawn ended as 8 whole passes
+did, but for a list only the renderer reset).
+Keep the replaced work checked against the native one on every drawn pass.
+
 ## Preserve recorded-demo ownership when changing live controls
 
 An attract demo can use a tick-indexed input tape and a separate any-key exit decoder.
@@ -84,6 +97,68 @@ published displacement, and its next pose depends on unread input and different 
 
 Extrapolation removes interpolation's deliberate presentation delay; it does not increase
 input sampling or simulation frequency. Describe those limits separately from frame rate.
+
+**Measure a prediction before you build on it.** Where a pose's rate changes every tick
+(thrust and drag on a ship), `current + velocity × alpha` is wrong on nearly every tick: one
+game's predicted camera missed the next tick's on 99 of 99 demo ticks, by 1 to 17 units, so
+the whole landscape would step back at every tick. Interpolate between the last two ticks
+there instead.
+
+## Draw interpolated frames between fixed ticks
+
+With the world on a fixed tick (16.7 Hz, say) and the ticks drawing nothing, a frame between
+two ticks loads the previous tick's snapshot, moves it alpha of the way to the latest, draws,
+and loads the latest back. The game state must come out as the tick left it.
+
+- **Clamp alpha to [0, 1].** Alpha from a clock goes negative after a tick that ran early
+  and past 1 after a late one. Outside the range a step scaled by alpha becomes huge: in one
+  racing game the camera jumped to the finish line and the depth sort ran off its list into
+  code (Line-F and illegal-instruction exceptions).
+- **A sort order kept from the previous tick is invalid for mixed positions.** An object the
+  camera passes during the tick can lie behind the mixed camera, with a negative distance
+  ahead. A native walk that assumes positive distances then runs below its list and
+  overwrites the variables after it. Leave such objects out of the frame; leave the tick's
+  own sort unchanged.
+- **Re-run, rather than mix, a routine that integrates by the step.** A routine that
+  integrates lateral position, steering and its ring buffers by the step length gives the
+  right pose when re-run from the previous tick's state with alpha × step. Mix separately
+  what the tick sets after that routine (a camera turn set by the main loop) and what the
+  routine integrates once a pass whatever the step (pitch, bounce, shake): a re-run adds a
+  whole pass of those. Write a mixed value back where later code reads it again (a road
+  slope that rereads the pitch); otherwise that part of the picture moves a tick at a time
+  while the rest glides.
+- **Keep sound interrupt state out of the snapshot.** Snapshot only what the drawing reads,
+  and trace each region's writers rather than its neighbours. One snapshot held an engine
+  sample change that takes two AUD0 interrupts; restoring it put back the first step's
+  state, and the engine played one sample at the other's period, an octave off.
+- **A frame must not write simulation outputs.** While a frame runs, skip writes to sound
+  triggers, pitch targets (a frame wrote the engine pitch from the previous tick's revs),
+  clock gates and score. Hold back the sounds and spawns the renderer starts (warnings,
+  smoke), and save and restore the RNG it draws on. Conversely a tick leaves out what only the
+  frames draw (HUD, map marker), and nothing draws into the screen on display.
+- **Pace frames from the last swap, not from a new field.** Start the next frame right
+  after the swap, so its part that does not touch the screen (the projection) overlaps the
+  wait for the VBL to take the last frame. Compute alpha for the field the frame will be
+  shown in, run the next tick first if it is due by then, and force a frame at alpha 1 after
+  3 ticks without one. Waiting for the field to change before each frame left 28.8% of a
+  68040 idle.
+- **Switch interpolation off where a frame takes a tick or more.** A frame costs a tick's
+  drawing plus the re-run. With a split screen, one game drew 8.8 frames a second
+  interpolated against 15.7 when the ticks drew. Count frames over a window (8 ticks); when
+  they fall short, go back to the ticks' drawing for a period (64 ticks) that doubles after
+  each failed try in a row (up to 1024), and try again after a run of fast ticks.
+
+Checks:
+
+- A build that draws at alpha 0 repeats the last tick's frame pixel for pixel.
+- Game state at the same tick is byte-identical with the feature on and off, in the demo and
+  in play. Build a check variant (`NOBLEND`) that draws every frame unblended with the
+  release's allocations, and compare data-hunk dumps after the same input. A build without
+  the feature allocates less and moves the game's later allocations, so it does not compare
+  ([control memory layout](#control-memory-layout-in-state-comparisons)).
+- A test knob that draws n frames a tick at fixed alphas (0, 1/n, ...), or leaves the drawing
+  out of n of every n+1 passes, whatever the time, makes per-pass state comparable with the
+  A500's ([one loop pass per fixed tick](fixed-time-simulation.md#one-loop-pass-per-fixed-tick)).
 
 ## Keep fractional precision through projection
 
@@ -276,6 +351,15 @@ scene that does not natively rotate them. Do not erase native controls still own
 next mode, and do not confuse prediction reset with draining a pending display handoff.
 Validate an early skip during motion and a second entry, not just a completed first pass.
 
+**A draw pass can use up lists its step leaves.** When the draw marks each entry it uses
+(occluding scenery pieces, texture dots, a broken object's shards), a second draw of the same
+state finds them empty: every other picture lost the wall masking, half the dots, and the
+shards. Save the lists at the step's draw and put them back before each draw-only job. At a
+blended position, pick occluders again with the game's own routine for that position, and
+blend shards by their image, since they change list entries between steps. Draw an object
+whose image changed since the last step unblended, but moved by the blended scroll, so it
+stays on the playfield.
+
 ## Pair recorded draw calls by identity, not by position
 
 A game too tangled to interpolate at the state level can be interpolated at its drawing
@@ -289,6 +373,21 @@ tick's recording. A wrong pair shows as an object lerping against a different ob
   return address) plus values that stay constant through the object's life, such as a spawn
   velocity or an accumulated step that the native update adds to. Tell duplicate keys within one
   tick apart by occurrence order. Draw an op with no partner at its current position.
+- A swap-remove compaction (the last record copied into the freed slot and handled at once)
+  can be tracked exactly: note each removal's move, and a slot's entry is the record that had
+  the slot at the end of the last tick, except in the iteration right after a removal. Confirm
+  that nothing else moves records, in a replay of the main loop from a memory dump.
+- Blend positions word by word. Blend a matrix word by word unless a word jumps past a
+  threshold (16384 where 1.0 is `$7FFE`): that is a change of matrix, not a turn, so take
+  the nearer tick's. Take discrete fields (colour, model, depth bucket) from the nearer tick.
+  Draw unpaired entries on the frames nearer their tick: new ones from alpha ½, vanished ones
+  below it.
+- Code that writes the screen itself, not through the recorded primitives, can be recorded
+  as a *site*. Hook it, record its registers (screen-relative ones as offsets) and the words
+  it reads, and at replay run it again from the hook to its `rts` with them put back. Each
+  site declares its rows (or a routine that works them out from the registers), its input
+  registers, and a fixup for what it does besides drawing when it is not run. Copy the drawing
+  loop of a site that also advances state (an animation step, a scroll) instead of re-running it.
 - Each op type writes only some fields of the op. When the recorder clears only part of an op,
   a pairing test that reads a field this type never writes sees stale data. The first run can
   pass while a later one fails. No test
