@@ -1,0 +1,71 @@
+Opens the poll-point gate during DOS's idle HLT in INT 28h, or a console read stalls every interrupt.
+diff --git a/include/dosref_trace.h b/include/dosref_trace.h
+index bd7a632..f49ab64 100644
+--- a/include/dosref_trace.h
++++ b/include/dosref_trace.h
+@@ -28,6 +28,8 @@ void DOSREF_Irq0Refill(void);
+ void DOSREF_Irq0Check(void);
+ /* Before an instruction: true if a hardware interrupt was taken instead. */
+ bool DOSREF_IrqPoint(uint32_t linear);
++/* In PIC_runIRQs while gated: the interrupts DOS's idle wait takes (HLT in INT 28h). */
++void DOSREF_IdleIrq(void);
+ 
+ void DOSREF_Instruction(uint32_t linear);
+ void DOSREF_TimeLimit();
+diff --git a/src/hardware/pic.cpp b/src/hardware/pic.cpp
+index 8c3f5cf..47c8fe0 100644
+--- a/src/hardware/pic.cpp
++++ b/src/hardware/pic.cpp
+@@ -568,7 +568,10 @@ void DOSREF_Irq0Check(void) {
+ }
+ 
+ void PIC_runIRQs(void) {
+-    if (dosref_irq_gate && !dosref_irq_open) return; /* DOSREF_POLLS: poll points only */
++    if (dosref_irq_gate && !dosref_irq_open) { /* DOSREF_POLLS: poll points only, */
++        DOSREF_IdleIrq();                       /* and DOS's idle wait */
++        return;
++    }
+     if (!GETFLAG(IF)) return;
+     if (GCC_UNLIKELY(!PIC_IRQCheck)) return;
+     if (GCC_UNLIKELY(cpudecoder==CPU_Core_Normal_Trap_Run)) return; // FIXME: Why?
+diff --git a/src/misc/dosref_trace.cpp b/src/misc/dosref_trace.cpp
+index 70514ca..9e12fd0 100644
+--- a/src/misc/dosref_trace.cpp
++++ b/src/misc/dosref_trace.cpp
+@@ -952,6 +952,36 @@ bool DOSREF_IrqPoint(const uint32_t linear) {
+ 	return true;
+ }
+ 
++bool CPU_IsHLTed(void);
++
++/* DOS's idle wait: the CON read polls INT 16h and calls INT 28h, whose
++ * stub halts with IF set until an interrupt (dev_con.h, "dos idle api"). The
++ * poll gate opens there as at a poll point, so the run takes its interrupts
++ * while DOS waits for a key, as the PC does. The irq row is at the halt's
++ * linear address (module -, hits 0) with SS:SP and the six words there (the
++ * INT 28h frame, then the INT 21h one). */
++void DOSREF_IdleIrq(void) {
++	if (!dosref_active || !GETFLAG(IF) || !CPU_IsHLTed()) return;
++	const uint32_t stub = ((uint32_t)mem_readw(0x28 * 4 + 2) << 4) + mem_readw(0x28 * 4);
++	const uint32_t at = ((uint32_t)cpu.hlt.cs << 4) + (uint32_t)cpu.hlt.eip;
++	if (at < stub || at >= stub + 8) return;
++	DOSREF_Irq0Check();
++	if (!PIC_IRQCheck && !dosref_irq0_backlog) return;
++	DOSREF_Irq0Refill();
++	if (!PIC_IRQCheck) return;
++	const uint16_t stack_seg = SegValue(ss), stack_sp = reg_sp;
++	uint16_t w[6];
++	for (unsigned i = 0; i < 6; i++) w[i] = mem_readw(SegPhys(ss) + (uint16_t)(stack_sp + 2 * i));
++	irq_vector = -1;
++	dosref_irq_open = true;
++	PIC_runIRQs();
++	dosref_irq_open = false;
++	if (irq_vector >= 0 && events)
++		fprintf(events, "%llu,irq,-,0x%05x,%02x svc=%llu hits=0 stack=%04x:%04x"
++		        " %04x %04x %04x %04x %04x %04x\n", (unsigned long long)icount, at, irq_vector,
++		        (unsigned long long)service_events, stack_seg, stack_sp, w[0], w[1], w[2], w[3], w[4], w[5]);
++}
++
+ void DOSREF_Interrupt(const unsigned num, const unsigned type, const uint32_t oldeip) {
+ 	if (!dosref_active || cpu.pmode) return;
+ 	if (dosref_irq_open && (type & CPU_INT_SOFTWARE) == 0) irq_vector = (int)num;

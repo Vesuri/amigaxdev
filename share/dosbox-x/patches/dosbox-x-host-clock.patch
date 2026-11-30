@@ -1,0 +1,125 @@
+DOSREF_FIXED_FILE_CLOCK=1: files the guest writes get DOSREF_DATE, 12:00, as their host modification time.
+diff --git a/include/dos_system.h b/include/dos_system.h
+index 46c52d1..0249285 100644
+--- a/include/dos_system.h
++++ b/include/dos_system.h
+@@ -193,6 +193,7 @@ public:
+ 	FILE * fhandle;
+ private:
+ 	bool read_only_medium = false;
++	bool dosref_host_written = false;
+ 	enum { NONE,READ,WRITE } last_action;
+ };
+ 
+diff --git a/src/dos/drive_local.cpp b/src/dos/drive_local.cpp
+index 291160a..0755e6e 100644
+--- a/src/dos/drive_local.cpp
++++ b/src/dos/drive_local.cpp
+@@ -41,8 +41,12 @@
+ #endif
+ #include <fcntl.h>
+ #include <sys/stat.h>
++#ifndef WIN32
++#include <sys/time.h>
++#endif
+ 
+ #include "dosbox.h"
++#include "dosref_trace.h"
+ #include "dos_inc.h"
+ #include "drives.h"
+ #include "logging.h"
+@@ -1343,6 +1347,35 @@ void drivezRegister(std::string const& path, std::string const& target_dir, bool
+     dos.loaded_codepage = cp;
+ }
+ 
++/* Reference-only external host clock. DOS-managed timestamps still use
++ * UpdateLocalDateTime; only host filesystem modification times are pinned. */
++static bool dosref_fixed_file_clock() {
++    const char *v = getenv("DOSREF_FIXED_FILE_CLOCK");
++    return v && strcmp(v, "1") == 0;
++}
++
++static void dosref_stamp_host(FILE *file) {
++    if (!dosref_fixed_file_clock()) return;
++    unsigned year, month, day;
++    if (!DOSREF_Date(year, month, day))
++        E_Exit("DOSREF: DOSREF_FIXED_FILE_CLOCK needs DOSREF_DATE=YYYY-MM-DD");
++    struct tm fixed = {};
++    fixed.tm_year = (int)year - 1900;
++    fixed.tm_mon = (int)month - 1;
++    fixed.tm_mday = (int)day;
++    fixed.tm_hour = 12;
++    fixed.tm_isdst = -1;
++    const time_t stamp = mktime(&fixed);
++#ifdef WIN32
++    struct _utimbuf times = {stamp, stamp};
++    const int result = _futime(_fileno(file), &times);
++#else
++    struct timeval times[2] = {{stamp, 0}, {stamp, 0}};
++    const int result = futimes(fileno(file), times);
++#endif
++    if (result) E_Exit("DOSREF: cannot pin host file clock");
++}
++
+ bool localDrive::FileCreate(DOS_File * * file,const char * name,uint16_t attributes) {
+     if (nocachedir) EmptyCache();
+ 
+@@ -1464,6 +1497,7 @@ bool localDrive::FileCreate(DOS_File * * file,const char * name,uint16_t attribu
+ 		dirCache.AddEntry(newname, true);
+ 	}
+ 
++	dosref_stamp_host(hand);
+ 	/* Make the 16 bit device information */
+ 	*file=new LocalFile(name,hand);
+ 	(*file)->flags=OPEN_READWRITE;
+@@ -2828,6 +2862,7 @@ bool LocalFile::Read(uint8_t * data,uint16_t * size) {
+ 			if (pos>-1) lseek(fileno(fhandle),pos,SEEK_SET);
+ 		} else
+ 			fseek(fhandle,ftell(fhandle),SEEK_SET);
++        if (dosref_host_written) dosref_stamp_host(fhandle);
+         if (!newtime) UpdateLocalDateTime();
+     }
+ 	last_action=READ;
+@@ -2884,9 +2919,15 @@ bool LocalFile::Write(const uint8_t * data,uint16_t * size) {
+ 	last_action=WRITE;
+ 	if (*size==0){
+ 		uint32_t pos=file_access_tries>0?lseek(fileno(fhandle),0,SEEK_CUR):ftell(fhandle);
+-		return !ftruncate(fileno(fhandle),pos);
++        const bool ok = !ftruncate(fileno(fhandle),pos);
++        if (ok && dosref_fixed_file_clock()) {
++            dosref_host_written = true;
++            dosref_stamp_host(fhandle);
++        }
++        return ok;
+ 	} else {
+ 		*size=file_access_tries>0?(uint16_t)write(fileno(fhandle),data,*size):(uint16_t)fwrite(data,1,*size,fhandle);
++        if (*size && dosref_fixed_file_clock()) dosref_host_written = true;
+ 		return true;
+ 	}
+ }
+@@ -3047,12 +3088,17 @@ bool LocalFile::Seek(uint32_t * pos,uint32_t type) {
+ 	*pos=*fake_pos;
+ #endif
+ 	*pos=file_access_tries>0?(uint32_t)lseek(fileno(fhandle),0,SEEK_CUR):(uint32_t)ftell(fhandle);
++    if (dosref_host_written) dosref_stamp_host(fhandle);
+ 	last_action=NONE;
+ 	return true;
+ }
+ 
+ bool LocalFile::Close() {
+     if (!newtime && fhandle && last_action == WRITE) UpdateLocalDateTime();
++    if (!newtime && fhandle && dosref_host_written) {
++        if (fflush(fhandle)) E_Exit("DOSREF: cannot flush host-clock file");
++        dosref_stamp_host(fhandle);
++    }
+     if (newtime && fhandle) {
+         // force STDIO to flush buffers on this file handle, or else fclose() will write buffered data
+         // and cause mtime to reset back to current time.
+@@ -3207,6 +3253,7 @@ void LocalFile::Flush(void) {
+ 			fflush(fhandle);
+ 		}
+ 		last_action=NONE;
++        if (dosref_host_written) dosref_stamp_host(fhandle);
+         if (!newtime) UpdateLocalDateTime();
+ 	}
+ }

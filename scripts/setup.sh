@@ -219,6 +219,32 @@ c_unicorn() {
   log "installed $dest"
 }
 
+c_dosbox_x() {
+  # The scripted DOSBox-X for DOS references: the shared series (share/dosbox-x/patches) on the
+  # pinned commit, built in $BUILD/dosbox-x and installed in $AMIGA_SHARE/dosbox-x-ref.
+  # Projects with game-specific patches build their own tree with share/dosbox-x/build.sh.
+  local key src="$BUILD/dosbox-x" dest="$AMIGA_SHARE/dosbox-x-ref" commit base py
+  local check="$REPO/share/pylib/amigaxdev/dos/dosbox_x.py"
+  py="$AMIGA_SHARE/python/bin/python3"
+  commit=$(rows git.tsv | awk -F'\t' '$1 == "dosbox-x" {print $2}')
+  base=$(grep -v '^#' "$REPO/share/dosbox-x/patches/BASE" | cut -f2)
+  [ "$commit" = "$base" ] || die "dosbox-x: manifest/git.tsv pins $commit, share/dosbox-x/patches/BASE $base"
+  key="$commit $(python3 -I "$check" digest)"
+  installed dosbox-x "$key" "$dest/bin/dosbox-x" "$dest/source-revision.txt" && return 0
+  case "$src$dest" in *' '*) die "dosbox-x: build and install paths must not contain spaces (set BUILD=...)" ;; esac
+  log "building the scripted DOSBox-X (10 minutes or more; log in $BUILD/dosbox-x.log)"
+  mkdir -p "$BUILD"
+  "$REPO/share/dosbox-x/build.sh" --reset --prefix "$dest" "$src" >"$BUILD/dosbox-x.log" 2>&1 \
+    || die "dosbox-x: build failed, see $BUILD/dosbox-x.log"
+  "$py" -I "$REPO/scripts/test_dosbox_x.py" "$src/src/dosbox-x" --source "$src" \
+    || die "dosbox-x: the new build fails scripts/test_dosbox_x.py"
+  [ -e "$dest" ] && set_aside "$dest"
+  make -C "$src" install >>"$BUILD/dosbox-x.log" 2>&1 || die "dosbox-x: install failed, see $BUILD/dosbox-x.log"
+  python3 -I "$check" revision "$dest/bin/dosbox-x" > "$dest/source-revision.txt"
+  stamp dosbox-x "$key"
+  log "installed $dest"
+}
+
 # --- licensed inputs -------------------------------------------------------------------------
 
 need_source() { # VAR WHAT

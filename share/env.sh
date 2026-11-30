@@ -24,6 +24,11 @@ export FSUAE_APROF="${FSUAE_APROF:-$AMIGA_SHARE/fs-uae-aprof/fs-uae}"
 # Unicorn 2.1.4 with the arm64 constant-subtract fix (lib/libunicorn.2.dylib, include/), for
 # projects that opt in; Homebrew's unicorn dies with SIGILL there (patches/, README.md).
 export AMIGA_UNICORN="${AMIGA_UNICORN:-$AMIGA_SHARE/unicorn}"
+# The scripted DOSBox-X for DOS references: the shared patch series on the pinned commit
+# (docs/reference/dos-reference.md). A project with game-specific patches builds its own tree
+# with $AMIGA_DOSBOX_X_BUILD instead.
+export AMIGA_DOSBOX_X="${AMIGA_DOSBOX_X:-$AMIGA_SHARE/dosbox-x-ref/bin/dosbox-x}"
+export AMIGA_DOSBOX_X_BUILD="${AMIGA_DOSBOX_X_BUILD:-$AMIGA_SHARE/dosbox-x/build.sh}"
 
 # Kickstarts: the host ROMs, and the images (with .RTB) that WHDLoad's KickEmu slaves boot.
 export KICKSTART="${KICKSTART:-$AMIGA_SHARE/Kickstarts/kick40063.A600}"

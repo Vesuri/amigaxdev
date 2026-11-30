@@ -1,0 +1,66 @@
+DOSREF_RETRACE=1: the guest's reads of 3DAh as runs of one value per service interval (retrace.csv).
+diff --git a/src/misc/dosref_trace.cpp b/src/misc/dosref_trace.cpp
+index a3583e3..be5c4ce 100644
+--- a/src/misc/dosref_trace.cpp
++++ b/src/misc/dosref_trace.cpp
+@@ -146,6 +146,21 @@ void FlushJoystickPorts() {
+         E_Exit("DOSREF: cannot write joystick.csv");
+     joystick_run.count = 0;
+ }
++/* Retrace log (DOSREF_RETRACE=1): every read of the VGA input status port 3DAh by
++ * module code, as runs of one value within one service-event interval (the host
++ * run replays them). */
++FILE *retrace_ports = nullptr;
++struct RetraceRun {
++    uint64_t service = 0, count = 0;
++    uint32_t value = 0;
++} retrace_run;
++void FlushRetrace() {
++    if (!retrace_ports || !retrace_run.count) return;
++    if (fprintf(retrace_ports, "%llu,%u,%llu\n", (unsigned long long)retrace_run.service,
++                (unsigned)retrace_run.value, (unsigned long long)retrace_run.count) < 0)
++        E_Exit("DOSREF: cannot write retrace.csv");
++    retrace_run.count = 0;
++}
+ /* OPL log (DOSREF_OPL=1): every AdLib register write (index at 388h, data at
+  * 389h) with the emulated time in ms. */
+ FILE *opl = nullptr;
+@@ -393,6 +408,9 @@ void WriteOutputs() {
+     FlushJoystickPorts();
+     if (joystick_ports && fclose(joystick_ports)) E_Exit("DOSREF: cannot flush joystick.csv");
+     joystick_ports = nullptr;
++    FlushRetrace();
++    if (retrace_ports && fclose(retrace_ports)) E_Exit("DOSREF: cannot flush retrace.csv");
++    retrace_ports = nullptr;
+ 	if (rep_chunks) fclose(rep_chunks);
+ 	rep_chunks = nullptr;
+ 	if (events && pclose(events)) LOG_MSG("DOSREF: events.csv.gz pipe failed");
+@@ -518,6 +536,12 @@ void Configure() {
+         joystick_ports = fopen(Path("joystick.csv").c_str(), "w");
+         if (!joystick_ports) E_Exit("DOSREF: cannot open joystick.csv");
+         fputs("service,write,width,value,repeat\n", joystick_ports);
++    }
++    if (const char *v = getenv("DOSREF_RETRACE")) {
++        if (strcmp(v, "1")) E_Exit("DOSREF: DOSREF_RETRACE must be 1 when set");
++        retrace_ports = fopen(Path("retrace.csv").c_str(), "w");
++        if (!retrace_ports) E_Exit("DOSREF: cannot open retrace.csv");
++        fputs("service,value,repeat\n", retrace_ports);
+     }
+ 	for (const auto &spec : Split(getenv("DOSREF_KEYS"), ',')) {
+ 		Trigger t;
+@@ -846,6 +870,15 @@ void DOSREF_Port(const bool write, const uint8_t width, const unsigned port, con
+             joystick_run.value = value;
+         }
+         ++joystick_run.count;
++    }
++    if (retrace_ports && !write && port == 0x3da && CurrentLocation().module) {
++        if (retrace_run.count && (retrace_run.service != service_events || retrace_run.value != value))
++            FlushRetrace();
++        if (!retrace_run.count) {
++            retrace_run.service = service_events;
++            retrace_run.value = value;
++        }
++        ++retrace_run.count;
+     }
+ 	if (opl && write && width == 1) {
+ 		if (port == 0x388) opl_index = (uint8_t)value;

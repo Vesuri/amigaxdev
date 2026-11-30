@@ -7,19 +7,14 @@ each project's own backlog.
 Add new shared work with a concrete reproduction, the affected component and an
 acceptance check. Keep implementation contracts in their canonical reference.
 
-1. **A shared scripted DOSBox-X for DOS references.**
-   Reproduction: every DOS port carries its own copy of the same build script, tree check and
-   generic patch set ([the DOS reference](reference/dos-reference.md#the-patch-set)) at the
-   same DOSBox-X commit, and builds it again. With the prefix normalised, the copies differ
-   by 2–39 lines per patch of up to 1,080 (headers, and changes made in one
-   copy and not the others). The game-specific patches (overlay events, module mapping,
-   port-read replay, snapshot additions, a game's own bypass) stay in each port.
-   Component: `manifest/` (the DOSBox-X commit and patch hashes), `share/` (the patches with a
-   prefix-free variable scheme, the build script, the tree check), the `amigaxdev` package (a
-   run driver with pid recording, deadlines and the exit statuses).
-   Acceptance: setup builds the patched DOSBox-X under `~/.local/src` from the pinned commit and
-   verifies the tree; a port that switches to it reproduces its pinned milestone hashes
-   unchanged; a planted edit to a patched file fails the tree check.
+1. **A shared run driver for DOS references.**
+   Reproduction: every DOS port writes its own run wrapper around the shared scripted
+   DOSBox-X ([the DOS reference](reference/dos-reference.md#runs)): a fresh run directory and
+   installation copy, the `DOSREF_` settings, a recorded pid stopped through
+   `fsuae_kill_recorded`, a host deadline and the exit statuses.
+   Component: the `amigaxdev` package (`amigaxdev.dos`).
+   Acceptance: a port's milestone runs through the shared driver reproduce their pins; a run
+   past its host deadline is stopped by its recorded pid and reports status 4.
 2. **A shared OPL2→Paula re-hoster and its host oracle.**
    Reproduction: the re-hoster ([Paula audio](reference/amiga-hardware.md#paula-audio)) is plain
    C with no Amiga headers, and its Nuked OPL checker and renderer are host C++, yet each DOS

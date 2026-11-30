@@ -1,0 +1,3 @@
+# DOSBox-X commit the shared patch series (share/dosbox-x/patches) applies to: tag, commit, url.
+# manifest/git.tsv pins the same commit (scripts/test_dosbox_x.py checks that they agree).
+dosbox-x-v2026.08.31	4f19017c5f565dc40d01fede0f1382892e7243d7	https://github.com/joncampbell123/dosbox-x.git

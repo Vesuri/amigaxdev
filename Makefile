@@ -15,7 +15,7 @@ SETUP = scripts/setup.sh
 
 # Order matters: python provides xdftool for os; brew provides unar, uv and the build tools.
 CORE   = host brew python toolchain elf2hunk-fixed whdload ndk installer rtb kalms lha roms os devcd aga-guide share
-EXTRAS = brew-extras fsuae-arm fsuae-aprof unicorn
+EXTRAS = brew-extras fsuae-arm fsuae-aprof unicorn dosbox-x
 
 .PHONY: help setup core extras check pull-shared $(CORE) $(EXTRAS)
 
@@ -125,6 +125,10 @@ test-release:
 
 test-whdldump:
 	python3 scripts/test_whdldump.py
+
+.PHONY: test-dosbox-x
+test-dosbox-x:
+	$(AMIGA_SHARE)/python/bin/python3 -I scripts/test_dosbox_x.py $(AMIGA_SHARE)/dosbox-x-ref/bin/dosbox-x
 
 test-strip-address:
 	@mkdir -p tmp/tests

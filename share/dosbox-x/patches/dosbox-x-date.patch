@@ -1,0 +1,68 @@
+Pins the DOS date at arming to DOSREF_DATE (required with DOSREF_TRACE).
+diff --git a/include/dosref_trace.h b/include/dosref_trace.h
+index 2e76ae7..0ddce5a 100644
+--- a/include/dosref_trace.h
++++ b/include/dosref_trace.h
+@@ -4,6 +4,16 @@
+ #define DOSBOX_DOSREF_TRACE_H
+ 
+ #include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++
++/* DOSREF_DATE=YYYY-MM-DD: the DOS date at arming and the pinned host file clock. */
++static inline bool DOSREF_Date(unsigned &year, unsigned &month, unsigned &day) {
++	const char *v = getenv("DOSREF_DATE");
++	char end = 0;
++	if (!v || sscanf(v, "%4u-%2u-%2u%c", &year, &month, &day, &end) != 3) return false;
++	return year >= 1980 && year <= 2099 && month >= 1 && month <= 12 && day >= 1 && day <= 31;
++}
+ 
+ extern bool dosref_active;
+ /* DOSREF_POLLS: hardware interrupts only through DOSREF_IrqPoint (pic.cpp gate). */
+diff --git a/src/misc/dosref_trace.cpp b/src/misc/dosref_trace.cpp
+index c721d02..abb0f17 100644
+--- a/src/misc/dosref_trace.cpp
++++ b/src/misc/dosref_trace.cpp
+@@ -8,6 +8,7 @@
+  * DOSREF_TRACE_DIR (".").
+  *
+  * DOSREF_ROOT=NAME                          the root program (required)
++ * DOSREF_DATE=YYYY-MM-DD                    the DOS date set at arming (required)
+  * DOSREF_IMAGE_BYTES=n                      the root image's size, when it is not the
+  *                                          header's load module (a packed program
+  *                                          whose stub expands it in place)
+@@ -62,6 +63,7 @@ std::string root_name;
+ bool root_loaded = false;
+ uint16_t root_load_seg = 0, root_entry_cs = 0, root_entry_ip = 0;
+ uint32_t root_image_bytes = 0, root_image_override = 0;
++unsigned dos_date[3] = {0, 0, 0};
+ std::vector<std::string> code_files{".OVL", ".EXE"};
+ constexpr uint32_t PARAGRAPHS = 0x10000 + 0x1000;
+ 
+@@ -429,6 +431,8 @@ void Configure() {
+ 	const char *root = getenv("DOSREF_ROOT");
+ 	if (!root || !*root) E_Exit("DOSREF: DOSREF_TRACE needs DOSREF_ROOT, the root program's file name");
+ 	root_name = BaseName(root);
++	if (!DOSREF_Date(dos_date[0], dos_date[1], dos_date[2]))
++		E_Exit("DOSREF: DOSREF_TRACE needs DOSREF_DATE=YYYY-MM-DD, the DOS date at arming");
+ 	if (const char *v = getenv("DOSREF_IMAGE_BYTES")) {
+ 		char *end = nullptr;
+ 		root_image_override = (uint32_t)strtoul(v, &end, 0);
+@@ -565,10 +569,14 @@ void Arm() {
+ 	const char *ticks = getenv("DOSREF_BIOS_TICKS");
+ 	mem_writed(0x46c, ticks ? (uint32_t)strtoul(ticks, nullptr, 0) : 0);
+ 	mem_writeb(0x470, 0);
++	/* Recorded file-close metadata must not depend on the host calendar (DOSREF_DATE). */
++	dos.date.year = (uint16_t)dos_date[0];
++	dos.date.month = (uint8_t)dos_date[1];
++	dos.date.day = (uint8_t)dos_date[2];
+ 	MapRange((uint32_t)load_seg << 4, root_image_bytes, root, 0);
+ 	dosref_active = true;
+-	Event("arm", "load_seg=0x%04x psp=0x%04x bios_ticks=0x%08x", load_seg, dos.psp(),
+-	      mem_readd(0x46c));
++	Event("arm", "load_seg=0x%04x psp=0x%04x bios_ticks=0x%08x dos_date=%04u-%02u-%02u",
++	      load_seg, dos.psp(), mem_readd(0x46c), dos_date[0], dos_date[1], dos_date[2]);
+ 	LOG_MSG("DOSREF: armed, root load segment %04x", load_seg);
+ }
+ 

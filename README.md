@@ -63,6 +63,7 @@ variables can be left out once those files are installed.
 | Native arm64 FS-UAE with the gdb stub | `fsuae-arm` | GitHub `grahambates/fs-uae`, built | `fs-uae-arm/` |
 | The same with the cycle profiler patch | `fsuae-aprof` | that + `patches/fsuae-aprof.patch` | `fs-uae-aprof/` |
 | Unicorn 2.1.4 with the arm64 constant-subtract fix (Homebrew's dies with SIGILL there) | `unicorn` | GitHub release tarball + `patches/unicorn-aarch64-addsub2.patch`, built | `unicorn/` |
+| The scripted DOSBox-X for DOS references (tracing, input scripts, pinned dates) | `dosbox-x` | GitHub `joncampbell123/dosbox-x` + `share/dosbox-x/patches/`, built | `dosbox-x-ref/`; the builder and series in `dosbox-x/` |
 | Ghidra, MAME, DOSBox-X, DOSBox Staging, atari800, unicorn, volta, ffmpeg, 7-Zip | `brew-extras` | Homebrew | Homebrew; Ghidra linked under `~/.local/share/ghidra/` |
 
 Paths without a directory are under `~/.local/share/amiga`. Every download, git commit and
@@ -76,7 +77,7 @@ this repo are copies: if one was edited in place, setup stops; `make pull-shared
 edit back here to commit.
 
 Downloads are cached in `tmp/cache/` and build trees are in `tmp/build/` (`CACHE=` and `BUILD=`
-move them; the FS-UAE builds need a path without spaces). `PREFIX=` installs somewhere other
+move them; the FS-UAE and DOSBox-X builds need a path without spaces). `PREFIX=` installs somewhere other
 than `~/.local`, for example to try setup without touching a working environment.
 
 For native game ports, [native port validation](docs/native-port-validation.md) covers

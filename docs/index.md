@@ -41,7 +41,7 @@ search for the affected option, helper or symptom before reading surrounding tex
 | CPU instruction costs, C/assembly optimisation or copies | [m68k optimisation](reference/m68k-optimisation.md) |
 | Chip bus, copper, blitter, Paula (including re-hosting PSG and OPL/AdLib sound), DMA, interrupts, mouse, joystick and keyboard, or OS handback | [Amiga hardware](reference/amiga-hardware.md) |
 | Macintosh pointer truncation above 16 MB | [Logical and native addresses](native-port-validation.md#macintosh-logical-addresses-and-native-high-pointers) |
-| Run a DOS original as the reference: DOSBox-X build, patches, installer scripts, input, determinism, milestones | [The DOS reference](reference/dos-reference.md) |
+| Run a DOS original as the reference: the shared scripted DOSBox-X, its settings, game-specific patches, installer scripts, input, determinism, milestones | [The DOS reference](reference/dos-reference.md) |
 | x86 real-mode semantics, the CPU-mode census, 386 code and DOS extenders, MZ executables, Unicorn oracle quirks | [x86 real mode](reference/x86-real-mode.md) |
 | DOS services, EMS and XMS, overlay managers, loaded drivers, interrupt delivery and poll points, the VGA, gameport and Sound Blaster models under translated code | [The runtime under translated DOS code](reference/dos-runtime.md) |
 | Estimate a port's frame rate before choosing the target CPU | [Price the target](playbooks/new-port-playbook.md#price-the-target) |
@@ -59,6 +59,7 @@ search for the affected option, helper or symptom before reading surrounding tex
 | Display/hardware framework and deliberate vendor updates | [Framework](../share/framework/README.md) |
 | Rectangle chunky-to-planar conversion | [Kalms adapter](../share/kalms-c2p/README.md) |
 | Native StuffIt extraction and installation | [Install-data helpers](../share/install-data/README.md) |
+| The scripted DOSBox-X: patch series, builder, tree check | [The emulator build](reference/dos-reference.md#the-emulator-build); source in `share/dosbox-x/` and `share/pylib/amigaxdev/dos/dosbox_x.py` |
 
 For implementation changes, inspect the selected source and its `scripts/test_*`
 checks; a helper's presence does not prove that a consumer uses it or that an installed

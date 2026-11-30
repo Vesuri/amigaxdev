@@ -1,0 +1,119 @@
+Programs loaded by INT 21h AX=4B03 mapped as modules (DOSBox-X reads those files itself); the event
+log through gzip (events.csv.gz); code writes with their target module at the time of the write.
+diff --git a/include/dosref_trace.h b/include/dosref_trace.h
+index 46ac7f4..9c7821b 100644
+--- a/include/dosref_trace.h
++++ b/include/dosref_trace.h
+@@ -40,7 +40,7 @@ void DOSREF_DosClose(uint16_t handle);
+ void DOSREF_DosRead(uint16_t handle, uint32_t buffer, uint32_t file_pos,
+                    uint16_t requested, uint16_t actual);
+ void DOSREF_DosSeek(uint16_t handle, uint8_t mode, uint32_t result);
+-void DOSREF_DosExecOverlay(const char *name, uint16_t load_seg, uint16_t reloc);
++void DOSREF_DosExecOverlay(const char *name, uint16_t load_seg, uint16_t reloc, uint32_t image_bytes);
+ void DOSREF_DosExecProgram(const char *name, uint16_t load_seg, uint16_t entry_cs, uint16_t entry_ip,
+                            uint32_t image_bytes);
+ 
+diff --git a/src/dos/dos_execute.cpp b/src/dos/dos_execute.cpp
+index 968b883..06d1418 100644
+--- a/src/dos/dos_execute.cpp
++++ b/src/dos/dos_execute.cpp
+@@ -833,7 +833,7 @@ bool DOS_Execute(const char* name, PhysPt block_pt, uint16_t flags) {
+ 	}
+ 	CALLBACK_SCF(false);		/* Carry flag cleared for caller if successful */
+ 	if(flags == OVERLAY) {
+-		DOSREF_DosExecOverlay(name, loadseg, block.overlay.relocation);
++		DOSREF_DosExecOverlay(name, loadseg, block.overlay.relocation, memimagesize);
+ 		reg_ax = 0;             // Testing with MS-DOS (6.22) shows that if INT 21 AX=4B is called with the overlay flag (AL==3), then AX and DX are 0 on return.
+ 		reg_dx = 0;
+ 		return true;			/* Everything done for overlays */
+diff --git a/src/misc/dosref_trace.cpp b/src/misc/dosref_trace.cpp
+index d785687..a3583e3 100644
+--- a/src/misc/dosref_trace.cpp
++++ b/src/misc/dosref_trace.cpp
+@@ -4,8 +4,9 @@
+  * DOSREF_ROOT (a file name such as GAME.EXE), at the entry CS:IP its MZ header
+  * gives when DOS executes it (DOSREF_DosExecProgram). Every guest address is
+  * recorded as (module, offset): the root image, or the code file (DOSREF_CODE_FILES)
+- * whose bytes the last DOS read put at that paragraph. Outputs go to
+- * DOSREF_TRACE_DIR (".").
++ * whose bytes the last DOS read put at that paragraph, or the load image of a
++ * program loaded by INT 21h AX=4B03. Outputs go to DOSREF_TRACE_DIR ("."); the
++ * event log is events.csv.gz.
+  *
+  * DOSREF_ROOT=NAME                          the root program (required)
+  * DOSREF_DATE=YYYY-MM-DD                    the DOS date set at arming (required)
+@@ -123,7 +124,8 @@ Location last_int_source{0, 0};
+ std::map<std::tuple<uint8_t, uint8_t, uint16_t, Location, Location>, uint64_t> interrupts;
+ std::map<std::tuple<bool, uint8_t, uint16_t, uint32_t, Location>, uint64_t> ports;
+ std::map<std::tuple<bool, uint8_t, Location, uint32_t>, uint64_t> vga_accesses;
+-std::map<std::tuple<Location, uint32_t, uint8_t>, uint64_t> code_writes;
++/* (writer, target linear, width, target at the time of the write) -> count */
++std::map<std::tuple<Location, uint32_t, uint8_t, Location>, uint64_t> code_writes;
+ std::map<uint16_t, OpenFile> files;
+ FILE *events = nullptr;
+ FILE *read_data = nullptr;
+@@ -370,11 +372,13 @@ void WriteOutputs() {
+ 		fclose(f);
+ 	}
+ 	if (auto *f = fopen(Path("code-writes.csv").c_str(), "w")) {
+-		fputs("writer_module,writer_offset,target_linear,width,count\n", f);
++		fputs("writer_module,writer_offset,target_linear,width,count,target_module,target_offset\n", f);
+ 		for (const auto &item : code_writes) {
+ 			WriteLocation(f, std::get<0>(item.first));
+-			fprintf(f, ",0x%05x,%u,%llu\n", std::get<1>(item.first), std::get<2>(item.first),
++			fprintf(f, ",0x%05x,%u,%llu,", std::get<1>(item.first), std::get<2>(item.first),
+ 			        (unsigned long long)item.second);
++			WriteLocation(f, std::get<3>(item.first));
++			fputc('\n', f);
+ 		}
+ 		fclose(f);
+ 	}
+@@ -391,7 +395,7 @@ void WriteOutputs() {
+     joystick_ports = nullptr;
+ 	if (rep_chunks) fclose(rep_chunks);
+ 	rep_chunks = nullptr;
+-	if (events) fclose(events);
++	if (events && pclose(events)) LOG_MSG("DOSREF: events.csv.gz pipe failed");
+ 	events = nullptr;
+ 	if (opl) fclose(opl);
+ 	opl = nullptr;
+@@ -552,7 +556,9 @@ void Configure() {
+ 	}
+ 	read_data = fopen(Path("reads.bin").c_str(), "wb");
+ 	if (!read_data) E_Exit("DOSREF: cannot open reads.bin");
+-	events = fopen(Path("events.csv").c_str(), "w");
++	/* One line per service call can reach gigabytes a minute (the mouse is polled in a
++	 * busy loop): the event log is written through gzip. */
++	events = popen(("gzip -1 > '" + Path("events.csv.gz") + "'").c_str(), "w");
+ 	if (events) fputs("icount,kind,module,offset,detail\n", events);
+ 	if (const char *v = getenv("DOSREF_OPL"); v && *v && strcmp(v, "0") != 0) {
+ 		opl = fopen(Path("opl.csv").c_str(), "w");
+@@ -775,7 +781,7 @@ void DOSREF_MemoryAccess(const bool write, const uint32_t address, const uint8_t
+ 	if (!is_vga && !code) return;
+ 	const auto source = CurrentLocation();
+ 	if (is_vga) ++vga_accesses[std::make_tuple(write, width, source, (address - 0xa0000u) & ~0xffu)];
+-	if (code) ++code_writes[std::make_tuple(source, address, width)];
++	if (code) ++code_writes[std::make_tuple(source, address, width, Locate(address))];
+ }
+ 
+ bool DOSREF_IrqPoint(const uint32_t linear) {
+@@ -893,9 +899,17 @@ void DOSREF_DosSeek(const uint16_t handle, const uint8_t mode, const uint32_t re
+ 	      handle, mode, result);
+ }
+ 
+-void DOSREF_DosExecOverlay(const char *name, const uint16_t seg, const uint16_t reloc) {
++/* INT 21h AX=4B03 (a driver or overlay the game loads through DOS): DOSBox-X reads the
++ * file itself, so the load image is mapped here, at module offset 0 like the root. */
++void DOSREF_DosExecOverlay(const char *name, const uint16_t seg, const uint16_t reloc,
++                          const uint32_t image_bytes) {
+ 	if (!dosref_active) return;
+-	Event("exec_overlay", "%s seg=0x%04x reloc=0x%04x", BaseName(name).c_str(), seg, reloc);
++	const auto base = BaseName(name);
++	const uint16_t id = ModuleId(base);
++	modules[id].loads++;
++	MapRange((uint32_t)seg << 4, image_bytes, id, 0);
++	Event("exec_overlay", "%s seg=0x%04x reloc=0x%04x bytes=%u", base.c_str(), seg, reloc,
++	      image_bytes);
+ }
+ 
+ /* INT 21h AX=4B00h/4B01h (dos_execute.cpp): the program's load segment, its entry CS:IP

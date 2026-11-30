@@ -1,0 +1,2 @@
+# Patches keep the line endings of the files they change (some DOSBox-X sources are CRLF).
+*.patch -text

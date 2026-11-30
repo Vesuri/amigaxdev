@@ -1,0 +1,51 @@
+Writes the trace at -time-limit, while guest memory is still mapped, so a bounded run keeps its outputs.
+diff --git a/include/dosref_trace.h b/include/dosref_trace.h
+index eeeb897..2e76ae7 100644
+--- a/include/dosref_trace.h
++++ b/include/dosref_trace.h
+@@ -12,6 +12,7 @@ extern bool dosref_irq_gate, dosref_irq_open;
+ bool DOSREF_IrqPoint(uint32_t linear);
+ 
+ void DOSREF_Instruction(uint32_t linear);
++void DOSREF_TimeLimit();
+ void DOSREF_MemoryAccess(bool write, uint32_t address, uint8_t width);
+ void DOSREF_Interrupt(unsigned num, unsigned type, uint32_t oldeip);
+ void DOSREF_Port(bool write, uint8_t width, unsigned port, uint32_t value);
+diff --git a/src/hardware/pic.cpp b/src/hardware/pic.cpp
+index bb45eb7..caf17fe 100644
+--- a/src/hardware/pic.cpp
++++ b/src/hardware/pic.cpp
+@@ -867,8 +867,10 @@ void TIMER_AddTick(void) {
+     CPU_Cycles = 0;
+ 
+     /* timeout */
+-    if (time_limit_ms != 0 && PIC_Ticks >= time_limit_ms)
++    if (time_limit_ms != 0 && PIC_Ticks >= time_limit_ms) {
++        DOSREF_TimeLimit();
+         throw int(1);
++    }
+ 
+     /* Go through the list of scheduled events and lower their index with 1000 */
+     PICEntry * entry=pic_queue.next_entry;
+diff --git a/src/misc/dosref_trace.cpp b/src/misc/dosref_trace.cpp
+index 71cc848..aa7ea1a 100644
+--- a/src/misc/dosref_trace.cpp
++++ b/src/misc/dosref_trace.cpp
+@@ -281,6 +281,7 @@ void WriteModuleMap(FILE *f) {
+ 
+ void WriteOutputs() {
+ 	if (!enabled) return;
++	enabled = false; /* once: at the time limit or at exit */
+ 	if (events) fflush(events);
+ 	if (auto *f = fopen(Path("modules.csv").c_str(), "w")) {
+ 		fputs("module,loads,executed_bytes,size\n", f);
+@@ -782,3 +783,9 @@ void DOSREF_DosExecProgram(const char *name, const uint16_t seg, const uint16_t
+ 	LOG_MSG("DOSREF: %s loaded at %04x, entry %04x:%04x, %u image bytes", root_name.c_str(), seg,
+ 	        entry_cs, entry_ip, root_image_bytes);
+ }
++
++/* -time-limit (pic.cpp): the outputs while guest memory is still mapped; at
++ * exit it is gone. */
++void DOSREF_TimeLimit() {
++	WriteOutputs();
++}

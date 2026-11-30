@@ -1,0 +1,248 @@
+DOSREF_SB=1: Sound Blaster DSP and DMA controller traffic (sound.csv), DMA transfers (dma.csv), and with
+DOSREF_RETRACE the DSP and OPL status reads (dsp-status.csv).
+diff --git a/include/dma.h b/include/dma.h
+index 7350b1a..9b4bc6b 100644
+--- a/include/dma.h
++++ b/include/dma.h
+@@ -18,6 +18,7 @@
+ 
+ 
+ #ifndef DOSBOX_DMA_H
++#include "dosref_trace.h"
+ #define DOSBOX_DMA_H
+ 
+ enum DMAEvent {
+@@ -131,6 +132,7 @@ class DmaChannel {
+ 		}
+ 		void ReachedTC(void) {
+ 			tcount=true;
++			DOSREF_DmaTc(channum);
+ 			DoCallBack(DMA_REACHED_TC);
+ 		}
+ 		void SetPage(uint8_t val) {
+diff --git a/include/dosref_trace.h b/include/dosref_trace.h
+index 9c7821b..bd7a632 100644
+--- a/include/dosref_trace.h
++++ b/include/dosref_trace.h
+@@ -35,6 +35,11 @@ void DOSREF_RepChunk(uint32_t linear, uint16_t cx, uint16_t si, uint16_t di, boo
+ void DOSREF_MemoryAccess(bool write, uint32_t address, uint8_t width);
+ void DOSREF_Interrupt(unsigned num, unsigned type, uint32_t oldeip);
+ void DOSREF_Port(bool write, uint8_t width, unsigned port, uint32_t value);
++/* DOSREF_SB: the bytes a device reads from a DMA channel, those it writes into memory
++ * (dma.cpp DmaChannel::Read, Write) and its terminal count (dma.h ReachedTC). */
++void DOSREF_DmaRead(uint8_t channel, uint32_t linear, const uint8_t *data, unsigned bytes);
++void DOSREF_DmaWrite(uint8_t channel, uint32_t linear, const uint8_t *data, unsigned bytes);
++void DOSREF_DmaTc(uint8_t channel);
+ void DOSREF_DosOpen(const char *name, bool ok, uint16_t handle, uint8_t mode);
+ void DOSREF_DosClose(uint16_t handle);
+ void DOSREF_DosRead(uint16_t handle, uint32_t buffer, uint32_t file_pos,
+diff --git a/src/hardware/dma.cpp b/src/hardware/dma.cpp
+index 3b847ba..56dd010 100644
+--- a/src/hardware/dma.cpp
++++ b/src/hardware/dma.cpp
+@@ -485,6 +485,8 @@ Bitu DmaChannel::Read(Bitu want, uint8_t * buffer) {
+         if (increment) {
+             assert((curraddr & (~addrmask)) == ((curraddr + ((uint32_t)cando - 1u)) & (~addrmask)));//check our work, must not cross a 4KB boundary
+             DMA_BlockRead4KB<DMA_INCREMENT>(pagebase,curraddr,buffer,cando,DMA16,DMA16_ADDRMASK);
++            DOSREF_DmaRead(channum, pagebase + ((curraddr << DMA16) & DMA16_ADDRMASK), buffer,
++                          (unsigned)(cando << DMA16));
+             curraddr += (uint32_t)cando;
+         }
+         else {
+@@ -597,6 +599,8 @@ Bitu DmaChannel::Write(Bitu want, uint8_t * buffer) {
+         if (increment) {
+             assert((curraddr & (~addrmask)) == ((curraddr + ((uint32_t)cando - 1u)) & (~addrmask)));//check our work, must not cross a 4KB boundary
+             DMA_BlockWrite4KB<DMA_INCREMENT>(pagebase,curraddr,buffer,cando,DMA16,DMA16_ADDRMASK);
++            DOSREF_DmaWrite(channum, pagebase + ((curraddr << DMA16) & DMA16_ADDRMASK), buffer,
++                           (unsigned)(cando << DMA16));
+             curraddr += (uint32_t)cando;
+         }
+         else {
+diff --git a/src/hardware/sblaster.cpp b/src/hardware/sblaster.cpp
+index 7cd77db..b9626dc 100644
+--- a/src/hardware/sblaster.cpp
++++ b/src/hardware/sblaster.cpp
+@@ -3919,7 +3919,9 @@ class SBLASTER: public Module_base {
+ 			sb[ci].ess_extended_mode = false;
+ 			sb[ci].subtype = SBST_NONE;
+ 			const char * sbtype=config->Get_string("sbtype");
+-			if (control->opt_silent) type = SBT_NONE;
++			/* DOSREF_SB: the card stays with -silent, which keeps every other device the AdLib
++			 * reference has off (the PC speaker, GUS, Innova, MIDI) off */
++			if (control->opt_silent && !getenv("DOSREF_SB")) type = SBT_NONE;
+ 			else if (!strcasecmp(sbtype,"sb1.0")) { type=SBT_1; sb[ci].subtype=SBST_100; }
+ 			else if (!strcasecmp(sbtype,"sb1.5")) { type=SBT_1; sb[ci].subtype=SBST_105; }
+ 			else if (!strcasecmp(sbtype,"sb1")) { type=SBT_1; sb[ci].subtype=SBST_105; } /* DOSBox SVN compat same as sb1.5 */
+diff --git a/src/misc/dosref_trace.cpp b/src/misc/dosref_trace.cpp
+index 8cfdea0..70514ca 100644
+--- a/src/misc/dosref_trace.cpp
++++ b/src/misc/dosref_trace.cpp
+@@ -154,6 +154,21 @@ struct RetraceRun {
+     uint64_t service = 0, count = 0;
+     uint32_t value = 0;
+ } retrace_run;
++/* DOSREF_SB with the retrace log: the Sound Blaster's status reads (22Ch write status,
++ * 22Eh data status, the OPL's 228h timer status), whose values DOSBox-X times, as runs of
++ * one port and value in one service-event interval (dsp-status.csv; the host run replays them). */
++FILE *dsp_status = nullptr;
++struct DspRun {
++    uint64_t service = 0, count = 0;
++    uint32_t port = 0, value = 0;
++} dsp_run;
++void FlushDspStatus() {
++    if (!dsp_status || !dsp_run.count) return;
++    if (fprintf(dsp_status, "%llu,0x%03x,%u,%llu\n", (unsigned long long)dsp_run.service, (unsigned)dsp_run.port,
++                (unsigned)dsp_run.value, (unsigned long long)dsp_run.count) < 0)
++        E_Exit("DOSREF: cannot write dsp-status.csv");
++    dsp_run.count = 0;
++}
+ void FlushRetrace() {
+     if (!retrace_ports || !retrace_run.count) return;
+     if (fprintf(retrace_ports, "%llu,%u,%llu\n", (unsigned long long)retrace_run.service,
+@@ -165,6 +180,25 @@ void FlushRetrace() {
+  * 389h) with the emulated time in ms. */
+ FILE *opl = nullptr;
+ uint8_t opl_index = 0;
++/* DOSREF_SB=1: every guest access to the
++ * Sound Blaster's DSP (22x but the OPL at 228h/229h) and the DMA controller (00h-0Fh,
++ * the page registers 81h-83h, 87h) with the emulated ms and the code location
++ * (sound.csv), and the bytes devices read by DMA (dma.csv, dir read): one row per run
++ * of consecutive addresses on a channel, ended by its terminal count (end tc), a jump
++ * (break) or the trace's end (open), with the bytes' FNV-1a 64; and one row per block a
++ * device writes into memory (dir write, end write). A written byte's last writer is
++ * the pseudo-module DMA at its channel (writes.csv). */
++FILE *sound = nullptr, *dma_log = nullptr;
++struct DmaRun { bool open = false; double ms0 = 0; uint32_t linear0 = 0, next = 0; uint64_t bytes = 0, fnv = 0; };
++DmaRun dma_runs[8];
++void FlushDma(const uint8_t ch, const char *end) {
++	DmaRun &r = dma_runs[ch & 7];
++	if (!r.open) return;
++	if (dma_log)
++		fprintf(dma_log, "%.6f,%.6f,%u,read,0x%05x,%llu,%016llx,%s\n", r.ms0, (double)PIC_FullIndex(), ch,
++		        r.linear0, (unsigned long long)r.bytes, (unsigned long long)r.fnv, end);
++	r.open = false;
++}
+ /* Call probes (DOSREF_PROBES=MODULE+HEX:N=name,...): at each entry, the emulated
+  * ms and the N stack words above a far return address (probe.csv). */
+ struct Probe {
+@@ -419,12 +453,20 @@ void WriteOutputs() {
+     FlushRetrace();
+     if (retrace_ports && fclose(retrace_ports)) E_Exit("DOSREF: cannot flush retrace.csv");
+     retrace_ports = nullptr;
++    FlushDspStatus();
++    if (dsp_status && fclose(dsp_status)) E_Exit("DOSREF: cannot flush dsp-status.csv");
++    dsp_status = nullptr;
+ 	if (rep_chunks) fclose(rep_chunks);
+ 	rep_chunks = nullptr;
+ 	if (events && pclose(events)) LOG_MSG("DOSREF: events.csv.gz pipe failed");
+ 	events = nullptr;
+ 	if (opl) fclose(opl);
+ 	opl = nullptr;
++	for (uint8_t ch = 0; ch < 8; ++ch) FlushDma(ch, "open");
++	if (sound) fclose(sound);
++	sound = nullptr;
++	if (dma_log) fclose(dma_log);
++	dma_log = nullptr;
+ 	if (probe_log) fclose(probe_log);
+ 	probe_log = nullptr;
+ 	LOG_MSG("DOSREF: wrote trace to %s (%llu instructions)", out_dir.c_str(),
+@@ -550,6 +592,11 @@ void Configure() {
+         retrace_ports = fopen(Path("retrace.csv").c_str(), "w");
+         if (!retrace_ports) E_Exit("DOSREF: cannot open retrace.csv");
+         fputs("service,value,repeat\n", retrace_ports);
++        if (getenv("DOSREF_SB")) {
++            dsp_status = fopen(Path("dsp-status.csv").c_str(), "w");
++            if (!dsp_status) E_Exit("DOSREF: cannot open dsp-status.csv");
++            fputs("service,port,value,repeat\n", dsp_status);
++        }
+     }
+ 	for (const auto &spec : Split(getenv("DOSREF_KEYS"), ',')) {
+ 		Trigger t;
+@@ -596,6 +643,13 @@ void Configure() {
+ 		opl = fopen(Path("opl.csv").c_str(), "w");
+ 		if (opl) fputs("ms,reg,value\n", opl);
+ 	}
++	if (const char *v = getenv("DOSREF_SB"); v && *v && strcmp(v, "0") != 0) {
++		sound = fopen(Path("sound.csv").c_str(), "w");
++		if (sound) fputs("ms,direction,port,value,module,offset\n", sound);
++		dma_log = fopen(Path("dma.csv").c_str(), "w");
++		if (dma_log) fputs("ms0,ms1,channel,dir,linear,bytes,fnv,end\n", dma_log);
++		if (!sound || !dma_log) E_Exit("DOSREF: cannot write sound.csv or dma.csv");
++	}
+ 	for (const auto &spec : Split(getenv("DOSREF_PROBES"), ',')) {
+ 		const auto plus = spec.find('+'), colon = spec.find(':'), eq = spec.find('=');
+ 		if (plus == std::string::npos || colon == std::string::npos || eq == std::string::npos)
+@@ -940,6 +994,16 @@ void DOSREF_Port(const bool write, const uint8_t width, const unsigned port, con
+         }
+         ++joystick_run.count;
+     }
++    if (dsp_status && !write && (port == 0x22c || port == 0x22e || port == 0x228) && CurrentLocation().module) {
++        if (dsp_run.count && (dsp_run.service != service_events || dsp_run.port != port || dsp_run.value != value))
++            FlushDspStatus();
++        if (!dsp_run.count) {
++            dsp_run.service = service_events;
++            dsp_run.port = port;
++            dsp_run.value = value;
++        }
++        ++dsp_run.count;
++    }
+     if (retrace_ports && !write && port == 0x3da && CurrentLocation().module) {
+         if (retrace_run.count && (retrace_run.service != service_events || retrace_run.value != value))
+             FlushRetrace();
+@@ -949,14 +1013,54 @@ void DOSREF_Port(const bool write, const uint8_t width, const unsigned port, con
+         }
+         ++retrace_run.count;
+     }
++	if (sound && ((port >= 0x220 && port <= 0x22f && port != 0x228 && port != 0x229) ||
++	              port <= 0x0f || (port >= 0x81 && port <= 0x83) || port == 0x87)) {
++		const auto at = CurrentLocation();
++		fprintf(sound, "%.6f,%s,0x%03x,0x%02x,%s,0x%05x\n", (double)PIC_FullIndex(),
++		        write ? "out" : "in", port, (unsigned)(value & 0xff), modules[at.module].name.c_str(),
++		        at.offset);
++	}
+ 	if (opl && write && width == 1) {
+-		if (port == 0x388) opl_index = (uint8_t)value;
+-		else if (port == 0x389)
++		if (port == 0x388 || port == 0x228) opl_index = (uint8_t)value;
++		else if (port == 0x389 || port == 0x229)
+ 			fprintf(opl, "%.6f,0x%02x,0x%02x\n", (double)PIC_FullIndex(), opl_index,
+ 			        (unsigned)(value & 0xff));
+ 	}
+ }
+ 
++void DOSREF_DmaRead(const uint8_t channel, const uint32_t linear, const uint8_t *data, const unsigned bytes) {
++	if (!dosref_active || !dma_log || !bytes) return;
++	DmaRun &r = dma_runs[channel & 7];
++	if (r.open && linear != r.next) FlushDma(channel, "break");
++	if (!r.open) {
++		r.open = true;
++		r.ms0 = (double)PIC_FullIndex();
++		r.linear0 = linear;
++		r.bytes = 0;
++		r.fnv = 0xcbf29ce484222325ull;
++	}
++	for (unsigned i = 0; i < bytes; ++i) r.fnv = (r.fnv ^ data[i]) * 0x100000001b3ull;
++	r.bytes += bytes;
++	r.next = linear + bytes;
++}
++
++void DOSREF_DmaWrite(const uint8_t channel, const uint32_t linear, const uint8_t *data, const unsigned bytes) {
++	if (!dosref_active || !bytes) return;
++	static const uint16_t dma_module = ModuleId("DMA");
++	const uint64_t w = WRITTEN | Pack(Location{dma_module, channel});
++	for (uint32_t a = linear; a < linear + bytes && a < PARAGRAPHS * 16; ++a) last_writer[a] = w;
++	if (!dma_log) return;
++	uint64_t fnv = 0xcbf29ce484222325ull;
++	for (unsigned i = 0; i < bytes; ++i) fnv = (fnv ^ data[i]) * 0x100000001b3ull;
++	const double ms = (double)PIC_FullIndex();
++	fprintf(dma_log, "%.6f,%.6f,%u,write,0x%05x,%u,%016llx,write\n", ms, ms, channel, linear, bytes,
++	        (unsigned long long)fnv);
++}
++
++void DOSREF_DmaTc(const uint8_t channel) {
++	if (dosref_active) FlushDma(channel, "tc");
++}
++
+ void DOSREF_DosOpen(const char *name, const bool ok, const uint16_t handle, const uint8_t mode) {
+ 	if (!dosref_active) return;
+ 	const auto base = BaseName(name);

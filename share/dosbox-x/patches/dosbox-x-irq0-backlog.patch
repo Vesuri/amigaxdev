@@ -1,0 +1,98 @@
+Keeps an IRQ0 edge that the poll-point gate holds back and raises it at the next opening, instead of
+merging it with the next edge.
+diff --git a/include/dosref_trace.h b/include/dosref_trace.h
+index b1cd300..46ac7f4 100644
+--- a/include/dosref_trace.h
++++ b/include/dosref_trace.h
+@@ -18,6 +18,14 @@ static inline bool DOSREF_Date(unsigned &year, unsigned &month, unsigned &day) {
+ extern bool dosref_active;
+ /* DOSREF_POLLS: hardware interrupts only through DOSREF_IrqPoint (pic.cpp gate). */
+ extern bool dosref_irq_gate, dosref_irq_open;
++/* IRQ0 edges that only the gate held while one was pending (pic.cpp
++ * PIC_DeActivateIRQ; owed: it was deliverable at an instruction, DOSREF_Irq0Check):
++ * each is raised again by DOSREF_Irq0Refill, so the gate merges no PIT tick the
++ * ungated machine would have taken. */
++extern unsigned dosref_irq0_backlog;
++extern bool dosref_irq0_owed;
++void DOSREF_Irq0Refill(void);
++void DOSREF_Irq0Check(void);
+ /* Before an instruction: true if a hardware interrupt was taken instead. */
+ bool DOSREF_IrqPoint(uint32_t linear);
+ 
+diff --git a/src/hardware/pic.cpp b/src/hardware/pic.cpp
+index caf17fe..4170cfb 100644
+--- a/src/hardware/pic.cpp
++++ b/src/hardware/pic.cpp
+@@ -114,6 +114,8 @@ int master_cascade_irq = -1;
+ static PIC_Controller pics[2];
+ static PIC_Controller& master = pics[0];
+ static PIC_Controller& slave  = pics[1];
++unsigned dosref_irq0_backlog = 0;
++bool dosref_irq0_owed = false;   /* the pending IRQ0 was deliverable at an instruction */
+ Bitu PIC_Ticks = 0;
+ Bitu PIC_IRQCheck = 0; //Maybe make it a bool and/or ensure 32bit size (x86 dynamic core seems to assume 32 bit variable size)
+ Bitu PIC_IRQCheckPending = 0; //Maybe make it a bool and/or ensure 32bit size (x86 dynamic core seems to assume 32 bit variable size)
+@@ -423,6 +425,7 @@ void PIC_ActivateIRQ(Bitu irq) {
+     Bitu t = irq>7 ? (irq - 8): irq;
+     PIC_Controller * pic=&pics[irq>7 ? 1 : 0];
+ 
++    if (irq == 0 && !(master.irr & 1)) dosref_irq0_owed = false;   /* DOSREF_POLLS: a new request */
+     pic->raise_irq(t);
+ }
+ 
+@@ -444,6 +447,12 @@ void PIC_DeActivateIRQ(Bitu irq) {
+ 
+     Bitu t = irq>7 ? (irq - 8): irq;
+     PIC_Controller * pic=&pics[irq>7 ? 1 : 0];
++    /* DOSREF_POLLS: a pending IRQ0 that only the gate held is kept, not dropped;
++     * others merge as without the gate */
++    if (dosref_irq_gate && irq == 0 && (master.irr & 1) && dosref_irq0_owed) {
++        ++dosref_irq0_backlog;
++        dosref_irq0_owed = false;
++    }
+     pic->lower_irq(t);
+ }
+ 
+@@ -539,6 +548,23 @@ static void inline master_startIRQ(Bitu i){
+     CPU_HW_Interrupt(master.vector_base + i);
+ }
+ 
++/* DOSREF_POLLS: raise one held IRQ0 again once its request bit is free. */
++void DOSREF_Irq0Refill(void) {
++    if (!dosref_irq0_backlog || (master.irr & 1)) return;
++    --dosref_irq0_backlog;
++    dosref_irq0_owed = false;
++    master.lower_irq(0);
++    master.raise_irq(0);
++    /* at once (not after PIC_irq_delay_ns): every owed tick before the sync access */
++    if (master.irr & master.imrr & master.isrr & 1) PIC_IRQCheck = 1;
++}
++
++/* DOSREF_POLLS, before each instruction with IF set: the ungated machine would
++ * take a pending, unmasked IRQ0 not in service here. */
++void DOSREF_Irq0Check(void) {
++    if (master.irr & master.imrr & master.isrr & 1) dosref_irq0_owed = true;
++}
++
+ void PIC_runIRQs(void) {
+     if (dosref_irq_gate && !dosref_irq_open) return; /* DOSREF_POLLS: poll points only */
+     if (!GETFLAG(IF)) return;
+diff --git a/src/misc/dosref_trace.cpp b/src/misc/dosref_trace.cpp
+index c5bd86a..d785687 100644
+--- a/src/misc/dosref_trace.cpp
++++ b/src/misc/dosref_trace.cpp
+@@ -779,9 +779,13 @@ void DOSREF_MemoryAccess(const bool write, const uint32_t address, const uint8_t
+ }
+ 
+ bool DOSREF_IrqPoint(const uint32_t linear) {
+-	if (!dosref_active || !GETFLAG(IF) || !PIC_IRQCheck) return false;
++	if (!dosref_active || !GETFLAG(IF)) return false;
++	DOSREF_Irq0Check();
++	if (!PIC_IRQCheck && !dosref_irq0_backlog) return false;
+ 	const Location here = Locate(linear);
+ 	if (!IsPoll(here)) return false;
++	DOSREF_Irq0Refill();
++	if (!PIC_IRQCheck) return false;
+ 	irq_vector = -1;
+ 	dosref_irq_open = true;
+ 	PIC_runIRQs();

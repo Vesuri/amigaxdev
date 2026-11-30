@@ -236,7 +236,7 @@ before the port needs them.
 | Platform | Reference |
 |---|---|
 | Macintosh | MAME (`mac2fdhd`, `mdc48`), Lua autoboot and input scripts |
-| DOS | a pinned, patched DOSBox-X: 386 normal core at fixed cycles, installer and input scripted on emulated time and guest visits ([the DOS reference](../reference/dos-reference.md)); a 286 personality or DOSBox Staging only as a second CPU personality |
+| DOS | the shared scripted DOSBox-X (`$AMIGA_DOSBOX_X`): 386 normal core at fixed cycles, installer and input scripted on emulated time and guest visits ([the DOS reference](../reference/dos-reference.md)); a 286 personality or DOSBox Staging only as a second CPU personality |
 | BBC Micro | jsbeeb, headless under Node |
 | Atari 8-bit | atari800 in FIFO mode, RAM extracted from its state files |
 | arcade board | a Musashi host harness with device models |

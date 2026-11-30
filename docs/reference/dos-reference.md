@@ -7,59 +7,86 @@ says why the loop comes first; [validation harness](validation-harness.md) holds
 method. The x86 facts the translator and its oracles need are in [x86 real mode](x86-real-mode.md),
 and what the port's runtime models in its place in [the runtime under translated DOS code](dos-runtime.md).
 
-AmigaXDev installs stock `dosbox-x` and `dosbox-staging` (`Brewfile.extras`) for manual play
-and comparisons. Reference runs use the project's own patched build; the shared environment
-has no patched build or shared patch set yet ([open work](../open-work.md)).
+AmigaXDev installs the scripted DOSBox-X for reference runs (`make dosbox-x`, `$AMIGA_DOSBOX_X`)
+and stock `dosbox-x` and `dosbox-staging` (`Brewfile.extras`) for manual play and comparisons.
 
 ## The emulator build
 
-- **Pin it by commit**, not only by tag, in the project's `manifest/` (a tag can move). A known-good
-  pin: tag `dosbox-x-v2026.08.31`, commit `4f19017c5f565dc40d01fede0f1382892e7243d7`.
-- **Build outside the repo** when the repo path contains a space (game names do): autoconf
-  fails on it. Keep the tree under `~/.local/src/<project>-dosbox-x` and link it from the
-  ignored `tools/vendor/dosbox-x`.
-- Configure with `--enable-debug=heavy --enable-sdl2`. The heavy debugger is what a live
-  single-step oracle needs. If the default macOS SDK fails to link (`ld: tapi error`), set
-  `SDKROOT` to the previous SDK under `/Library/Developer/CommandLineTools/SDKs/`.
-- **Check the tree before every run**: HEAD is the pinned commit; every file the patch
-  series touches equals the series applied to that commit (applied in a scratch index); no
-  other tracked file changed; the binary is newer than every patched file. A stale binary
-  or an unrecorded edit otherwise produces a reference that nobody can rebuild.
-- Apply the patches in one recorded order (`tools/patches/ORDER`), with `*.patch -text` in
-  `.gitattributes`. Keep generic patches separate from the game's own, and rename only the
-  environment-variable prefix when copying them from another port.
-- A second, unpatched heavy-debug build of the same commit is the tie-breaker oracle where
-  Unicorn deviates ([x86 real mode](x86-real-mode.md#unicorn-x86-16-as-an-oracle)). Never
-  use it for reference runs.
+- **The shared build.** `make dosbox-x` (part of `make setup`) applies the shared patch series
+  (`share/dosbox-x/patches`, installed as `$AMIGA_SHARE/dosbox-x/patches`) to the pinned
+  commit (tag `dosbox-x-v2026.08.31`, commit `4f19017c5f565dc40d01fede0f1382892e7243d7`,
+  `patches/BASE` and `manifest/git.tsv`), builds it in `tmp/build/dosbox-x`, runs a traced
+  test program and installs `$AMIGA_DOSBOX_X`. A port without game-specific patches runs
+  that binary. Before every run, `python3 -m amigaxdev.dos.dosbox_x installed` checks that it
+  is the build of the installed series and that the binary is unchanged.
+- **Pin the series in the project**: `python3 -m amigaxdev.dos.dosbox_x digest [--patches
+  tools/patches]` in its manifest, beside the AmigaXDev commit. A changed shared series then
+  shows as a changed digest, and the project reproduces its milestone pins before it adopts it.
+- **Game-specific patches stay in the project**, in `tools/patches/` with their own `ORDER`,
+  applied after the shared series: `"$AMIGA_DOSBOX_X_BUILD" --patches tools/patches
+  ~/.local/src/<project>-dosbox-x`. Keep the tree outside the repo (autoconf fails on a path
+  with a space, and game names have them) and link it from the ignored `tools/vendor/dosbox-x`.
+  The builder fetches the commit, applies the series to a clean checkout, refuses a tree that
+  differs from it (`--reset` starts again), builds at nice 10 within `$AMIGA_JOBS` and runs the
+  tree check. Write game patches against the shared `DOSREF_` names, with `*.patch -text` in
+  `.gitattributes` (some DOSBox-X sources are CRLF). A patch that turns out to be generic
+  belongs in the shared series.
+- **Check the tree before every run**: `python3 -m amigaxdev.dos.dosbox_x verify TREE
+  --patches tools/patches` passes only if HEAD is the pinned commit, every file the series
+  touches equals the series applied to that commit (in a scratch index), no other tracked
+  file changed and the binary is newer than every patched file. A stale binary or an
+  unrecorded edit otherwise produces a reference that nobody can rebuild.
+- **A port moving onto the shared series** renames its prefix to `DOSREF`, drops its copies of
+  the shared patches, sets `DOSREF_ROOT` and `DOSREF_DATE` (and `DOSREF_IMAGE_BYTES` or
+  `DOSREF_CODE_FILES` where its constants differed from the header's), rebases its game
+  patches on the series, and switches only when its milestone pins reproduce unchanged.
+- The reference build has no debugger. A second, unpatched build of the same commit with
+  `--enable-debug=heavy` is the tie-breaker oracle where Unicorn deviates
+  ([x86 real mode](x86-real-mode.md#unicorn-x86-16-as-an-oracle)); never use it for reference
+  runs. If the default macOS SDK fails to link it (`ld: tapi error`), set `SDKROOT` to the
+  previous SDK under `/Library/Developer/CommandLineTools/SDKs/`.
 
 ## The patch set
 
-Each is small and does one thing. The generic ones:
+Each patch does one thing, and everything but the trace itself is off until its setting is
+given. `DOSREF_TRACE=1` arms the trace at the first instruction of the root program, at the
+entry CS:IP that DOS_Execute takes from its MZ header, and needs:
 
-| Patch | Does |
+| Setting | Means |
 |---|---|
-| trace | arms at the first instruction of the MZ entry; attributes every paragraph to the module whose bytes the last DOS read put there (works for any loader); writes executed-instruction bitmaps, edges, interrupt, port and VGA aggregates, code writes, file events and snapshots |
-| trace, services option | logs every software interrupt the guest's own code raises, with all registers and FLAGS at entry (`svc`) and at its return (`svc_ret`): the oracle for the runtime's DOS, BIOS, EMS and mouse services |
-| read-data | keeps the bytes of every DOS read (`reads.bin`) for the image proof |
-| time-limit | ends the run cleanly at an emulated deadline. DOSBox-X writes its outputs from `atexit`, so a run killed from outside loses them |
-| date, host-clock | pin the DOS date and the host file clock at arming (below) |
-| trace keys option, mouse, joystick, key-chords | input on guest-instruction visits (below), modifier chords |
-| release-visits | times key releases by visits too |
-| rep-chunks | records where DOSBox-X cuts a REP at the end of its cycle slice, so a host run can cut at the same iteration |
-| irq0-backlog | keeps an IRQ0 that the test sync gate holds back, and raises it at the next opening, instead of merging it with the next edge |
-| sound | logs OPL writes with emulated time, and Sound Blaster DSP and DMA traffic |
+| `DOSREF_ROOT=NAME` | the root program's file name (`GAME.EXE`); the trace configures itself only when DOS executes it, so programs run first (an installer, a driver) never see the poll gate |
+| `DOSREF_DATE=YYYY-MM-DD` | the DOS date set at arming, also the host file clock's date |
+| `DOSREF_IMAGE_BYTES=n` | the root image's size when it is not the header's load module: a packed program whose stub expands it in place (the default is the header's size, last-page bytes included). DOSBox-X unpacks EXEPACK itself unless `dos exepack=none`; the trace then arms at the unpacked entry and maps the unpacked image. A PC runs the stub instead: with `exepack=none` the trace arms at the stub's entry, as for any packer. Choose one per port, before the first reference |
+| `DOSREF_CODE_FILES=.OVL,.EXE` | extensions of files whose DOS reads attribute bytes to the file (add a game's driver extension, such as `.ADV`) |
+| `DOSREF_TRACE_DIR=DIR` | where the outputs go |
 
-Patches added when a game needs them:
+| Patch | Settings | Does |
+|---|---|---|
+| trace | `DOSREF_SNAPSHOTS=name@MODULE+HEX[#N],...`, `DOSREF_EXIT_AFTER`, `DOSREF_KEYS=MODULE+HEX[#N]=key,...`, `DOSREF_KEY_HOLD`, `DOSREF_BIOS_TICKS`, `DOSREF_SERVICES=1`, `DOSREF_POLLS=FILE` | attributes every paragraph to the module whose bytes the last DOS read put there (works for any loader); writes executed-instruction bitmaps, edges, interrupt, port and VGA aggregates, code writes, file events and snapshots; input on guest-instruction visits; the service log (every software interrupt from the guest's own code with all registers and FLAGS at entry, `svc`, and return, `svc_ret`: the oracle for the runtime's services); hardware interrupts only at the translator's poll points; full EIP in 32-bit code segments |
+| mouse, key-chords, release-visits | key-script actions `mx+N`, `my-N`, `mbN`; `shift+`, `ctrl+`, `alt+` | mouse input and modifier chords on visits; releases timed by visits as well |
+| joystick | `DOSREF_JOYSTICK=1` | joystick A axes and buttons as key-script actions; gameport reads as runs (`joystick.csv`) |
+| sound | `DOSREF_OPL=1`, `DOSREF_PROBES=MODULE+HEX:N=name,...` | OPL writes with emulated time; call probes with their stack words |
+| time-limit | `-time-limit` | ends the run cleanly at an emulated deadline. DOSBox-X writes its outputs from `atexit`, so a run killed from outside loses them |
+| read-data | | keeps the bytes of every DOS read (`reads.bin`) for the image proof |
+| date, host-clock | `DOSREF_DATE`, `DOSREF_FIXED_FILE_CLOCK=1` | pin the DOS date at arming and the host file clock (below) |
+| rep-chunks | `DOSREF_REP_CHUNKS=1` | records where DOSBox-X cuts a REP at the end of its cycle slice, so a host run can cut at the same iteration |
+| irq0-backlog | with `DOSREF_POLLS` | keeps an IRQ0 that the gate holds back and raises it at the next opening, instead of merging it with the next edge |
+| modules | | maps programs loaded with INT 21h AX=4B03 (DOSBox-X reads those files itself, so the guest issues no DOS read the trace could attribute); the event log through gzip (`events.csv.gz`); code writes with the target module at the time of the write |
+| script | `DOSREF_SCRIPT=FILE`, `DOSREF_SCRIPT_LOG`, `DOSREF_SCREEN_LOG` | an installer or front end driven by a script that waits on emulated time, the 80×25 text screen or the BIOS video mode (`0040:0049`), then presses keys, swaps floppy images, takes shots or dumps VGA state, ticked once per emulated millisecond |
+| retrace | `DOSREF_RETRACE=1` | records the guest's reads of 3DAh as runs of one value per service interval, so a host run answers its own reads the same way |
+| key-wait | with `DOSREF_POLLS` | a key whose trigger is a blocking key read at a poll point (INT 21h AH=01h/07h/08h, INT 16h AH=00h/10h) is pressed before the call, which then waits for IRQ1: no poll point inside the read would let it in |
+| watch | `DOSREF_WATCH=HEX` | logs the guest's reads of an interrupt-vector-table byte, for games that read the IVT as data |
+| sb | `DOSREF_SB=1` | Sound Blaster DSP and DMA controller traffic (`sound.csv`), DMA transfers (`dma.csv`) and, with the retrace log, the DSP and OPL status reads (`dsp-status.csv`) |
+| idle-irq | with `DOSREF_POLLS` | opens the gate during DOS's INT 28h idle HLT, or a console read stalls every interrupt |
+
+Patches a project adds when its game needs them:
 
 | Patch | Need |
 |---|---|
-| script | an installer or front end driven by a script that waits on emulated time, the 80×25 text screen or the BIOS video mode (`0040:0049`), then presses keys, swaps floppy images, takes shots or dumps VGA state, ticked once per emulated millisecond |
-| retrace | records the guest's reads of 3DAh as runs of one value per service interval, so a host run answers its own reads the same way |
-| key-wait | a blocking key read at a poll point (INT 21h AH=01h/07h/08h, INT 16h AH=00h/10h): with the sync gate on, no poll point inside the read lets IRQ1 in, so the key is pressed before the call and the call waits for it |
-| watch | logs the guest's reads of an interrupt-vector-table byte, for games that read the IVT as data |
-| idle-irq | opens the interrupt gate during the INT 28h idle HLT that DOS console input runs, or a `getch` stalls every interrupt |
-| module mapping | maps modules the guest loads with INT 21h AX=4B03: DOSBox-X reads those files itself, so the guest never issues the DOS read the trace attributes bytes by |
-| overlay events | the game's own overlay manager: its call, load and return events |
+| overlay events | the game's own overlay manager: its call, load and return events, at the manager's addresses |
+| overlay ownership | overlays read from the root's own file or moved through an EMS cache, attributed to their file offsets |
+| protection bypass | the copy-protection screen skipped at its call site, with the port's own steps, when the owner chooses a bypass |
+| snapshot additions | state a game's checks need: CRTC start and line offset for unchained pages, memory above 1 MiB and the descriptor tables for extender code |
 
 ## The machine
 
