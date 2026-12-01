@@ -142,7 +142,7 @@ Then choose, with the owner, the **target** (A500 68000 with uniformly slow memo
 
 | Original | Approach | Shared starting points |
 |---|---|---|
-| 68000-family (Mac, 68k arcade/board, ST) | run the original instructions natively: relocate, hook OS traps and device accesses, implement the services | Mac: `share/mac-runtime/`, `amigaxdev.mac`, the `Mac*.java` Ghidra scripts; a board: a Musashi host model of its devices |
+| 68000-family (Mac, 68k arcade/board, ST) | run the original instructions natively: relocate, hook OS traps and device accesses, implement the services | Mac: `share/mac-runtime/`, `amigaxdev.mac`, the `Mac*.java` Ghidra scripts, [the Macintosh reference](../reference/mac-reference.md) and [the runtime under native Macintosh code](../reference/mac-runtime.md); a board: a Musashi host model of its devices |
 | 6502 (Atari 8-bit, BBC, C64) | Ghidra listing → transliterated C with a 6502 memory image → native C twins validated against the transliteration → 68000 asm twins | `ExportListing.java`, `DumpZeroPage.java` |
 | x86 DOS | offline translation to 68020 assembly, or routine-by-routine recovery into native code, both oracle-tested against x86 | `amigaxdev.dos`, `ExportAuditListing.java`, Unicorn (`AMIGA_UNICORN`) |
 | bytecode / engine data (GameMaker and similar) | lossless extraction → auditable IR → portable deterministic core → Amiga backend | — |
@@ -182,7 +182,8 @@ Measured on translated x86 ports, per scene and not transferable without that ch
 | A 3D flight simulator on a 68020 | 290–300 ms a frame against 240 ms on a 14 MHz 286: about a quarter too slow |
 
 A texture-mapped or voxel renderer had not been measured when these were taken; it needs its
-own estimate. The worst-case sound effect is priced the same way (§9).
+own estimate. The worst-case sound effect is priced the same way (§9). Ports that run Mac 68k
+code natively measured their own ratios ([pricing the target](../reference/mac-runtime.md#pricing-the-target)).
 
 ## 3. Extract the original data
 
@@ -191,8 +192,8 @@ generated manifest records the extraction tool's version and the input hashes.
 
 | Container | Tool | Notes |
 |---|---|---|
-| classic Mac HFS volume | `hmount`/`hcopy -m`/`humount` (hfsutils) | keep both forks (MacBinary); `python3 -m amigaxdev.mac.hfs_extract`, `amigaxdev.mac.macbin`, `amigaxdev.mac.resource_fork` |
-| NDIF/StuffIt archive | `unar`; NDIF needs converting to a raw image first | both forks again |
+| classic Mac HFS volume, bare or in an Apple partition map | `python3 -m amigaxdev.mac.hfs_extract`; `hmount`/`hcopy -m`/`humount` (hfsutils) | keep both forks (MacBinary: `amigaxdev.mac.macbin`; `amigaxdev.mac.resource_fork`) |
+| UDIF `.dmg`, NDIF, StuffIt | `7zz -tdmg` or `hdiutil convert`; `python3 -m amigaxdev.mac.ndif2raw`; `lsar`/`unar` | both forks again; every layer in [the original's media](../reference/mac-reference.md#the-originals-media) |
 | PC archives (7-Zip, ZIP) | `7zz`, `unar` | |
 | `.lha`, `.lzx` | `lha` (lhasa), `unar` | |
 | ADF | `xdftool` (amitools) | |
@@ -250,7 +251,7 @@ before the port needs them.
 
 | Platform | Reference |
 |---|---|
-| Macintosh | MAME (`mac2fdhd`, `mdc48`), Lua autoboot and input scripts |
+| Macintosh | MAME with an `mdc48` card: `maciici` and System 7.5.5 for a System 7 game, `mac2fdhd` and System 6.0.8 for a System 6 one; Lua autoboot and input scripts ([the Macintosh reference](../reference/mac-reference.md)) |
 | DOS | the shared scripted DOSBox-X (`$AMIGA_DOSBOX_X`): 386 normal core at fixed cycles, installer and input scripted on emulated time and guest visits ([the DOS reference](../reference/dos-reference.md)); a 286 personality or DOSBox Staging only as a second CPU personality |
 | BBC Micro | jsbeeb, headless under Node |
 | Atari 8-bit | atari800 in FIFO mode, RAM extracted from its state files |
@@ -460,6 +461,8 @@ right. The guardrails against that:
 - Measure the system stack your trap helpers leave (several KiB under FS-UAE is plausible;
   a 32-byte margin can corrupt Exec during VBI while the output still looks correct).
 - Crash diagnosis and hook-coverage regressions: [native port validation](../native-port-validation.md).
+- Loader, low-memory, trap, Toolbox, timing and sound-driver contracts, and Mac-native
+  costs: [the runtime under native Macintosh code](../reference/mac-runtime.md).
 
 ### 6502 transliterated to C
 
@@ -566,7 +569,9 @@ Read [Amiga hardware](../reference/amiga-hardware.md) first. The rules every por
   synthesise the samples into Chip RAM and cache them on disk. Weigh the samples' Chip RAM
   (hundreds of KB) against the CPU.
 - Load the user's original data through DOS before taking over the machine, validate it, and fail
-  with DOS error 20 before takeover if it is wrong; restore everything on a normal quit.
+  with DOS error 20 before takeover if it is wrong; restore everything on a normal quit. Data too
+  large to preload is validated at installation and streamed through bounded OS windows
+  ([resources and files](../reference/mac-runtime.md#resources-and-files)).
 - A software mouse pointer becomes a sprite without touching guest code: at each present, if
   the guest's pointer is complete in its framebuffer, mask it with the guest's own save buffer
   and describe it for the sprite; change visibility only on a state held for a field (the

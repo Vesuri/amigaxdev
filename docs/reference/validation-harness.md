@@ -34,7 +34,7 @@ cannot prove itself by agreeing with another layer derived from the same source.
 | BBC Micro 6502 | jsbeeb, scripted; cycle counts read from the CPU |
 | Atari 8-bit 6502 | atari800 in FIFO mode, RAM dumps |
 | DOS x86 | the shared scripted DOSBox-X (`$AMIGA_DOSBOX_X`), plus the game's own patches where it needs them; Unicorn x86-16 as the instruction oracle |
-| Classic Macintosh 68000 | MAME `mac2fdhd` with the original System |
+| Classic Macintosh 68k | MAME with an `mdc48` card and the System the game needs: `maciici` with 7.5.5, `mac2fdhd` with 6.0.8 ([the Macintosh reference](mac-reference.md)) |
 | 68008 arcade board | MAME footage and board evidence; a host Musashi model as the executable reference |
 | GameMaker (Windows) | The Windows build and its VM bytecode; decompiled GML is only a readable hypothesis |
 
