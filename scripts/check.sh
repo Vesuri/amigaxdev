@@ -76,7 +76,7 @@ check "gdbserve captures"      "$AMIGA_SHARE/python/bin/python3" -I "$REPO/scrip
 check "FS-UAE repeatability"   "$AMIGA_SHARE/python/bin/python3" -I "$REPO/scripts/test_fsuae_repeat.py" "$AMIGA_SHARE/fs-uae-arm/fs-uae"
 check "LHa for UNIX"           sh -c "'$AMIGA_SHARE/lha-compressor/src/lha' --version 2>&1 | grep -q LHa"
 check "Python packages"        "$AMIGA_SHARE/python/bin/python3" -c 'import PIL, numpy, capstone, amitools'
-check "amigaxdev package"      "$AMIGA_SHARE/python/bin/python3" -I -c 'import amigaxdev.env, amigaxdev.barto, amigaxdev.gdbserve, amigaxdev.disasm, amigaxdev.adf, amigaxdev.patchlist, amigaxdev.whdldump, amigaxdev.release, amigaxdev.framework, amigaxdev.mac.resource_fork, amigaxdev.dos.mz_info, amigaxdev.dos.dosbox_x'
+check "amigaxdev package"      "$AMIGA_SHARE/python/bin/python3" -I -c 'import amigaxdev.env, amigaxdev.barto, amigaxdev.gdbserve, amigaxdev.disasm, amigaxdev.adf, amigaxdev.patchlist, amigaxdev.whdldump, amigaxdev.release, amigaxdev.framework, amigaxdev.mac.resource_fork, amigaxdev.mac.hfs_extract, amigaxdev.mac.ndif2raw, amigaxdev.dos.mz_info, amigaxdev.dos.dosbox_x'
 dosbox_x_pin() {
   [ "$(rows git.tsv | awk -F'\t' '$1 == "dosbox-x" {print $2}')" = "$(grep -v '^#' "$REPO/share/dosbox-x/patches/BASE" | cut -f2)" ]
 }
@@ -87,6 +87,8 @@ check "DOSBox-X (scripted) traces a program" "$AMIGA_SHARE/python/bin/python3" -
 check "Unicorn (patched)"      "$AMIGA_SHARE/python/bin/python3" -I "$REPO/scripts/test_unicorn.py" "$AMIGA_SHARE/unicorn/lib/libunicorn.2.dylib"
 check "xdftool"                "$AMIGA_SHARE/python/bin/xdftool" --help
 for t in lha unar lsar uv lldb hmount hcopy ffmpeg 7zz; do check "$t" command -v "$t"; done
+# Builds an HFS volume with hfsutils and reads it bare, partitioned and as NDIF (under a second).
+check "Mac volume readers"     "$AMIGA_SHARE/python/bin/python3" -I -B "$REPO/scripts/test_mac_volumes.py"
 # The projects' `#!/usr/bin/env bash` scripts need bash 4 or later first on PATH.
 check "bash 4+ on PATH"        bash -c '[ "${BASH_VERSINFO[0]}" -ge 4 ]'
 check "shared env.sh sources"  bash -c ". '$AMIGA_SHARE/env.sh' && [ -n \"\$KICKSTART\" ]"

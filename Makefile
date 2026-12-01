@@ -126,6 +126,10 @@ test-release:
 test-whdldump:
 	python3 scripts/test_whdldump.py
 
+.PHONY: test-mac-volumes
+test-mac-volumes:
+	$(AMIGA_SHARE)/python/bin/python3 -I -B scripts/test_mac_volumes.py
+
 .PHONY: test-dosbox-x
 test-dosbox-x:
 	$(AMIGA_SHARE)/python/bin/python3 -I scripts/test_dosbox_x.py $(AMIGA_SHARE)/dosbox-x-ref/bin/dosbox-x

@@ -11,6 +11,11 @@ the resource map by hand whatever else happens.  This is that tool.
     python3 -m amigaxdev.mac.hfs_extract <image.raw> resources <path-in-volume>
     python3 -m amigaxdev.mac.hfs_extract <image.raw> segments <path-in-volume> <out-dir>
 
+The image is a bare HFS volume or a raw disk or CD image with an Apple partition map
+(hdiutil `convert -format UDTO`, or a .toast/.iso): its Apple_HFS partition is read, or
+the one `--partition N` names when there are several.  An NDIF image is converted first
+(`python3 -m amigaxdev.mac.ndif2raw`).
+
 `segments` is the one the port cares about: it writes one file per `CODE`
 resource, named `CODE_<id>_<segname>.bin`, ready to import into Ghidra as a raw
 68000:BE:32 binary.  ** Remember about addresses: each file
@@ -28,7 +33,8 @@ class HFS:
         if mdb[:2] != b'BD':
             raise SystemExit("not an HFS volume: MDB signature is %r, expected 'BD'.  "
                              "An HFS+ volume ('H+') or a still-compressed NDIF image "
-                             "both land here -- run ndif2raw.py first." % mdb[:2])
+                             "both land here -- convert NDIF with "
+                             "`python3 -m amigaxdev.mac.ndif2raw` first." % mdb[:2])
         self.nmAlBlks, self.alBlkSiz, _, self.alBlSt = struct.unpack('>HIIH', mdb[18:30])
         nl = mdb[36]
         self.name = mdb[37:37 + nl].decode('mac-roman')
@@ -130,6 +136,51 @@ class HFS:
 def _extents(rec):
     return [struct.unpack('>HH', rec[i:i + 4]) for i in range(0, 12, 4)]
 
+# ------------------------------------------------------- Apple partition map
+
+def partitions(data):
+    """-> [(entry, start, blocks, type, name)] from an Apple partition map, in 512-byte
+    blocks; [] when block 1 is not a map entry.  Block 0 (the driver descriptor map) is
+    not required: CD images mastered with Toast leave it zero."""
+    out = []
+    count = 1
+    i = 1
+    while i <= count:
+        e = data[i * 512:(i + 1) * 512]
+        if len(e) < 512 or e[:2] != b'PM':
+            break
+        mapBlks, start, blocks = struct.unpack('>III', e[4:16])
+        if i == 1:
+            count = mapBlks
+        name = e[16:48].split(b'\0')[0].decode('mac-roman', 'replace')
+        typ = e[48:80].split(b'\0')[0].decode('mac-roman', 'replace')
+        out.append((i, start, blocks, typ, name))
+        i += 1
+    if out and len(out) != count:
+        raise SystemExit("partition map is short: %d of %d entries" % (len(out), count))
+    return out
+
+
+def volume(data, entry=None):
+    """The bare HFS volume in DATA: DATA itself when its MDB is at byte 1024, else the
+    Apple_HFS partition of its Apple partition map (ENTRY, when the map has several)."""
+    if entry is None and data[1024:1026] == b'BD':
+        return data
+    parts = partitions(data)
+    if not parts:
+        return data                       # HFS() names what it found instead of 'BD'
+    hfs = [p for p in parts if p[3] == 'Apple_HFS' and (entry is None or p[0] == entry)]
+    if len(hfs) != 1:
+        raise SystemExit("choose one Apple_HFS partition with --partition N:\n  %s"
+                         % '\n  '.join('%d: %s %r at block %d, %d blocks' % (p[0], p[3], p[4],
+                                                                            p[1], p[2])
+                                       for p in parts))
+    _, start, blocks, _, _ = hfs[0]
+    if (start + blocks) * 512 > len(data):
+        raise SystemExit("partition %d (blocks %d+%d) runs past the %d-byte image"
+                         % (hfs[0][0], start, blocks, len(data)))
+    return data[start * 512:(start + blocks) * 512]
+
 # --------------------------------------------------------- resource fork map
 
 def resources(rsrc):
@@ -163,9 +214,17 @@ def resources(rsrc):
 # ------------------------------------------------------------------ commands
 
 def main(argv):
+    argv = list(argv)
+    entry = None
+    if '--partition' in argv:
+        k = argv.index('--partition')
+        if k + 1 >= len(argv) or not argv[k + 1].isdigit():
+            raise SystemExit(__doc__)
+        entry = int(argv[k + 1])
+        del argv[k:k + 2]
     if len(argv) < 3:
         raise SystemExit(__doc__)
-    v = HFS(open(argv[1], 'rb').read())
+    v = HFS(volume(open(argv[1], 'rb').read(), entry))
     cmd = argv[2]
 
     if cmd == 'list':
