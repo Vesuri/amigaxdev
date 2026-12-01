@@ -588,7 +588,13 @@ re-inserts the system copper list after every `WaitTOF`.
     at start-up at the modulator's pitch;
   - an additive channel's loop holds both operators at their levels relative to the louder;
   - the oracle is Nuked OPL on the host, rendering the same register log: level within 3 dB
-    and pitch within 10 cents.
+    and pitch within 10 cents. Measure pitch on an oracle chip that is stationary but plays
+    the same frequency: vibrato bits cleared and the operators' decay held (60h-75h low
+    nibble 0). A modulator that decays while keyed on (sustain level 15, a common bass patch)
+    moves the timbre inside the window, and the autocorrelation peak then reads 7-15 cents
+    flat, or finds no period at all, at the right loop period. Low notes from a x0.5 modulator
+    with an odd base F-number are only quasi-periodic, because the phase steps (f>>1, f) are
+    not exactly 1:2.
 
   Music re-hosts live; effects are prerendered at start-up from the driver's own writes
   (playbook §9). One gunshot re-hosted live rendered 192 KB of loops in its 0.88 s, about
