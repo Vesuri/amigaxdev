@@ -44,4 +44,14 @@ acceptance check. Keep implementation contracts in their canonical reference.
    Component: the `amigaxdev` package.
    Acceptance: the binding reproduces each listed quirk's workaround in a test (TB flush after
    writes, one REP iteration, engine reopened after an exception), and the tie-breaker agrees
-   with the checked real-mode results.
+   with the checked real-mode results. Step 4 of item 6 does this.
+6. **One shared x86 translator**, planned in [the plan](shared-x86-translator.md). Start only
+   when the owner says so.
+   Reproduction: each x86 port carries its own copy of the translator and its test harnesses.
+   Each copy came from a sibling and has changed since, so a fix or speed-up made in one port
+   reaches the others only by hand. Some game facts sit in translator code.
+   Component: `share/x86-translator/`, `amigaxdev.x86tr`, AmigaXDev's checks.
+   Acceptance: every x86 port's `translator/` verifies against one AmigaXDev commit, and each
+   migration left its port's generated bodies and executables byte-identical. The canonical tree
+   holds no game fact. Its tests generate, assemble and run every option on the synthetic port,
+   and fail on the sabotage plants.
