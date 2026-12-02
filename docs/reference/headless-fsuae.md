@@ -757,10 +757,9 @@ corrected emulator passed all of them; a matched build without the correction fa
 19 of its first 20. No guest cache flushes or cache disabling were needed. This
 establishes 040 correctness, not 060 coverage or hardware timing calibration.
 
-`FSUAE_MMU` (`$AMIGA_SHARE/fs-uae-mmu-fixed/fs-uae`) names the build that carried the
-correction before every native build did. `make setup` neither builds nor updates it, so it
-lacks the later patches; use `FSUAE_ARM` or `FSUAE_APROF`. A retained project-local emulator
-binary needs rebuilding; changing an environment variable cannot patch an old binary.
+There is no separate MMU build: run MMU setups (`a1200-030` and up) on `FSUAE_ARM`, or on
+`FSUAE_APROF` for profiles. A retained project-local emulator binary needs rebuilding;
+changing an environment variable cannot patch an old binary.
 
 
 ## Verify explicit CPU-frequency scaling
