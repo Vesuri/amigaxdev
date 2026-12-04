@@ -88,8 +88,9 @@ Each level answers a different question. None alone proves whole-game fidelity.
 change reaches through its callers, consumers and shared contracts, and say which and why
 before running them; broaden when memory, flags, control flow or interrupt contracts change.
 Keep every selected check, oracle and tolerance: scope by dependency, never by whether a test
-passes. Green results for unchanged inputs stand. A project states the rule in its
-`AGENTS.md`.
+passes. Green results for unchanged inputs stand, mechanically: run each check through
+`amigaxdev.ledger` with its inputs named, so an unchanged check prints its recorded pass
+instead of running. A project states the rule in its `AGENTS.md`.
 
 ## 3. Routine differentials
 

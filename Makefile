@@ -119,6 +119,8 @@ test-native-service-scope:
 test-shared-harness:
 	python3 scripts/test_fsuae_setup.py
 	python3 scripts/test_input.py
+	python3 scripts/test_ledger.py
+	python3 scripts/test_ledger.py --sabotage
 
 test-release:
 	python3 scripts/test_release.py
