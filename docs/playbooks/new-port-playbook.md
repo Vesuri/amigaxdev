@@ -61,7 +61,12 @@ installed shared index, are in [a project's agent instructions](../environment.m
   checks concurrently, within `$AMIGA_JOBS` jobs (the shared `env.sh` sets it to half the
   logical CPUs): `make -j"$AMIGA_JOBS"`, worker pools of that size, never a bare `-j` or one
   job per core. Every compiler, emulator and pool worker this session starts, in the
-  background too, counts against it. Parallel emulator runs from one checkout each need their
+  background too, counts against it. Start them at low priority so the user's foreground
+  work stays smooth: `amiga_run CMD` (nice 10) for every test, validation and build, and
+  `amiga_batch CMD` (nice 10 in the macOS background class: efficiency cores, throttled I/O)
+  for long unattended work with no timing in it, such as corpus sweeps and warp-mode batches.
+  Never put real-time runs, timing or frame-rate measurements, or anything with a host
+  deadline in the background class: under load it can run many times slower. Parallel emulator runs from one checkout each need their
   own run directory and debugger port ([headless FS-UAE](../reference/headless-fsuae.md)).
 - **Never use or stop the user's emulator.** The `default` instance belongs to the user's
   `make run`; checks, harnesses and agents run in their own `INSTANCE` and stop only what they
