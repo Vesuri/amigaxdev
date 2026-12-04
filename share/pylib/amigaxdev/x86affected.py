@@ -221,7 +221,8 @@ def main(argv: list[str]) -> int:
         ap.add_argument('--block-trace', type=Path, action='append', default=[])
         a = ap.parse_args(argv[1:])
         return plan(a.names, a.gen, a.make, a.blocks, a.block_trace)
-    ap = argparse.ArgumentParser(prog='python3 -m amigaxdev.x86tr affected', description=__doc__.split('\n')[0])
+    ap = argparse.ArgumentParser(prog='python3 -m amigaxdev.x86tr affected', description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('old', type=Path)
     ap.add_argument('new', type=Path)
     ap.add_argument('--trace', action='append', default=[], help='NAME=DIR')
