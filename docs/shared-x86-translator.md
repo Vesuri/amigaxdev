@@ -78,7 +78,9 @@ port](playbooks/new-port-playbook.md#starting-from-a-sibling-port)) and changed 
 
   An export is `git archive HEAD` of the port, unpacked in AmigaXDev's `tmp/`, with the ignored
   inputs `make gen` reads linked read-only (`port.GEN_INPUTS`). The port's own tree is never
-  written.
+  written. An input its session keeps adding to (a trace-runs tree the model globs by name
+  pattern) is not fixed: link an APFS clone of it (`cp -cR`, shared blocks, made read-only)
+  taken before the builds, so every build of a comparison reads the same inputs.
 - **A translator fix is made in AmigaXDev**, with a test that fails without it. Check it with
   `fleet`, commit it, then sync it into the port that needed it. A port never commits an edited
   copy; `verify` fails on one.
