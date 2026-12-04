@@ -1,0 +1,64 @@
+diff --git a/src/misc/dosref_trace.cpp b/src/misc/dosref_trace.cpp
+index 5e66fdd..9d9f799 100644
+--- a/src/misc/dosref_trace.cpp
++++ b/src/misc/dosref_trace.cpp
+@@ -146,8 +146,12 @@ struct JoystickPortRun {
+     uint32_t value = 0;
+     /* the hardware interrupts taken since the previous 201h access: (vector, repeats) */
+     std::vector<std::pair<uint8_t, uint64_t>> irq;
++    Location irq_at{};     /* the last of them: the instruction it was taken before */
++    uint64_t irq_gap = 0;  /* instructions from its entry to this run's first access, handler included */
+ } joystick_run;
+ std::vector<std::pair<uint8_t, uint64_t>> joystick_irq; /* since the last access, for the next run */
++Location joystick_irq_at{};
++uint64_t joystick_irq_icount = 0;
+ std::string JoystickIrqText(const std::vector<std::pair<uint8_t, uint64_t>> &irq) {
+     std::string out;
+     char v[32];
+@@ -161,10 +165,17 @@ std::string JoystickIrqText(const std::vector<std::pair<uint8_t, uint64_t>> &irq
+ }
+ void FlushJoystickPorts() {
+     if (!joystick_ports || !joystick_run.count) return;
+-    if (fprintf(joystick_ports, "%llu,%u,%u,%u,%llu,%s\n",
++    char at[64] = "", gap[24] = "";
++    if (!joystick_run.irq.empty()) {
++        snprintf(at, sizeof at, "%s+0x%05x", modules[joystick_run.irq_at.module].name.c_str(),
++                 joystick_run.irq_at.offset);
++        snprintf(gap, sizeof gap, "%llu", (unsigned long long)joystick_run.irq_gap);
++    }
++    if (fprintf(joystick_ports, "%llu,%u,%u,%u,%llu,%s,%s,%s\n",
+                 (unsigned long long)joystick_run.service, joystick_run.write ? 1u : 0u,
+                 (unsigned)joystick_run.width, (unsigned)joystick_run.value,
+-                (unsigned long long)joystick_run.count, JoystickIrqText(joystick_run.irq).c_str()) < 0)
++                (unsigned long long)joystick_run.count, JoystickIrqText(joystick_run.irq).c_str(),
++                at, gap) < 0)
+         E_Exit("DOSREF: cannot write joystick.csv");
+     joystick_run.count = 0;
+ }
+@@ -649,7 +660,7 @@ void Configure() {
+         if (strcmp(v, "1")) E_Exit("DOSREF: DOSREF_JOYSTICK must be 1 when set");
+         joystick_ports = fopen(Path("joystick.csv").c_str(), "w");
+         if (!joystick_ports) E_Exit("DOSREF: cannot open joystick.csv");
+-        fputs("service,write,width,value,repeat,irq\n", joystick_ports);
++        fputs("service,write,width,value,repeat,irq,irq_at,irq_gap\n", joystick_ports);
+     }
+     if (const char *v = getenv("DOSREF_RETRACE")) {
+         if (strcmp(v, "1")) E_Exit("DOSREF: DOSREF_RETRACE must be 1 when set");
+@@ -1093,6 +1104,8 @@ void DOSREF_Interrupt(const unsigned num, const unsigned type, const uint32_t ol
+ 		const uint8_t v = (uint8_t)num;
+ 		if (!joystick_irq.empty() && joystick_irq.back().first == v) ++joystick_irq.back().second;
+ 		else joystick_irq.emplace_back(v, 1);
++		joystick_irq_at = Locate(SegPhys(cs) + (uint16_t)oldeip);
++		joystick_irq_icount = icount;
+ 	}
+ 	in_interrupt_hook = true;
+ 	const auto vector = (uint32_t)num << 2;
+@@ -1132,6 +1145,8 @@ void DOSREF_Port(const bool write, const uint8_t width, const unsigned port, con
+             joystick_run.value = value;
+             joystick_run.irq.swap(joystick_irq);
+             joystick_irq.clear();
++            joystick_run.irq_at = joystick_irq_at;
++            joystick_run.irq_gap = icount - joystick_irq_icount;
+         }
+         ++joystick_run.count;
+     }

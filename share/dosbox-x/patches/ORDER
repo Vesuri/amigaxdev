@@ -19,3 +19,4 @@ dosbox-x-sb.patch
 dosbox-x-idle-irq.patch
 dosbox-x-read-watch.patch
 dosbox-x-joystick-irq.patch
+dosbox-x-joystick-irq-at.patch

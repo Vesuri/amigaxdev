@@ -79,6 +79,7 @@ JOY = bytes([
     0xEC, 0xE2, 0xFD,             # 14 in al,dx; 15 loop 14h
     0xB8, 0x00, 0x4C, 0xCD, 0x21,  # 17 mov ax,4C00h; 1A int 21h
 ])
+JOY += bytes(64 - len(JOY))
 
 CONF = """[sdl]
 output=surface
@@ -195,11 +196,15 @@ def check_joystick(binary):
             sys.exit(f'FAIL: the joystick run exited {result.returncode} without joystick.csv\n'
                      f'{result.stdout[-2000:]}{result.stderr[-2000:]}')
         with path.open() as f:
-            got = [(r['write'], int(r['repeat']), r.get('irq')) for r in csv.DictReader(f)]
+            got = [(r['write'], int(r['repeat']), r.get('irq'), r.get('irq_at'), r.get('irq_gap'))
+                   for r in csv.DictReader(f)]
         if len(got) != 2 or got[0][:2] != ('0', 3 * 65536) or got[0][2] not in ('', '08') \
-                or got[1] != ('0', 16, '08'):
-            sys.exit(f'FAIL: joystick.csv runs {got}, want {3 * 65536} reads, then 16 after irq 08')
-    print(f'JOYSTICK PASS: a hardware interrupt splits a run of 201h reads and names its vector')
+                or got[1][:4] != ('0', 16, '08', 'T.COM+0x00014') or not got[1][4].isdigit() \
+                or int(got[1][4]) < 1:
+            sys.exit(f'FAIL: joystick.csv runs {got}, want {3 * 65536} reads, then 16 after irq 08 '
+                     'taken before T.COM+14h with a positive instruction gap')
+    print(f'JOYSTICK PASS: a hardware interrupt splits a run of 201h reads and names its vector, '
+          'the instruction it was taken before and the instructions to the next access')
 
 
 def plant(source, path, change):
