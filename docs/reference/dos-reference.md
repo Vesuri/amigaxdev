@@ -150,7 +150,12 @@ Patches a project adds when its game needs them:
   every module-owned byte since its load). The trace's code-write capture records stores
   into paragraphs that have already executed, so code a routine plants before a region
   first runs (a `ret` placed at a run-time width) shows only in `writes.csv`: check every
-  executed byte's last writer too. DOSBox-X stores chained mode-13h byte `a` at
+  executed byte's last writer too. The capture is per paragraph: data kept in the bytes of an
+  executed paragraph before its first instruction (a ring buffer ending where code starts)
+  shows as code writes, so classify each written byte against the executed bitmaps: a write
+  to bytes that never execute is data, and only a write to executed bytes is self-modified
+  code. Patched operands whose sites come from a table in the program are a static site set:
+  read them live (`@OFFSET+LEN`) even when the values change at every set-up. DOSBox-X stores chained mode-13h byte `a` at
   `vram[((a & ~3) << 2) | (a & 3)]`.
 - Event logs grow fast: a mouse polled in a busy loop can be 200,000 calls an emulated
   second. Compress the event log as it is written.
