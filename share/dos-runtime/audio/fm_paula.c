@@ -377,7 +377,7 @@ static inline __attribute__((always_inline)) void render_run(int8_t *dst, uint16
     }
     for (i = 0; i < bytes; ++i) {
         RENDER_SAMPLE(fb, cnt);
-        *dst++ = (int8_t)(c >> 6);
+        *dst++ = (int8_t)(c >> FM_LEVEL_SHIFT);
     }
 }
 
@@ -407,7 +407,7 @@ static void render_add_run(int8_t *dst, uint16_t settle, uint16_t bytes, const u
         pc += ic;
         pm += im;
         if (i >= settle) {
-            *dst++ = (int8_t)(((c + o) >> 1) >> 6);
+            *dst++ = (int8_t)(((c + o) >> 1) >> FM_LEVEL_SHIFT);
         }
     }
 }
@@ -454,7 +454,7 @@ static void render_noise(int8_t *dst, uint8_t fb)
         c = op_out(0, (uint16_t)((pc >> 9) + m), 0);
         pc += inc;
         pm += inc;
-        if (i >= NOISE_SETTLE) dst[i - NOISE_SETTLE] = (int8_t)((sum + c) >> 7);
+        if (i >= NOISE_SETTLE) dst[i - NOISE_SETTLE] = (int8_t)((sum + c) >> (FM_LEVEL_SHIFT + 1));
         sum = c;
     }
 }
@@ -753,13 +753,23 @@ static int8_t choose_channel(int16_t *score, uint8_t first, uint8_t last)
     return best;
 }
 
+/* Paula voice i left to a sample (port.h FM_RESERVE_SLOTS). */
+#if FM_RESERVE_SLOTS
+#define VOICE_RESERVED(i) ((i) < 3 && (mute_mask & (7u << (3 * (i)))))
+#else
+#define VOICE_RESERVED(i) (mute_mask & FM_RESERVE(i))
+#endif
 void fm_field(const uint8_t *opl, const uint8_t *keyon, uint16_t mute_mask, struct fm_voice *voice)
 {
     uint16_t att[9], opatt[9][2];
     int16_t score[9];
     uint8_t c, i, j, newkey[9], reserved = 0;
     int8_t choice[FM_VOICES], assigned[FM_VOICES];
+#if FM_RESERVE_SLOTS
+    uint16_t taken = mute_mask;
+#else
     uint16_t taken = mute_mask & 0x1ff;
+#endif
     uint16_t available = 0, held = 0;
     ++stamp;
     budget = RENDER_BUDGET;
@@ -821,7 +831,7 @@ void fm_field(const uint8_t *opl, const uint8_t *keyon, uint16_t mute_mask, stru
     }
     for (i = 0; i < FM_VOICES; ++i) {
         int8_t ch = voice_ch[i];
-        if (mute_mask & FM_RESERVE(i)) reserved |= (uint8_t)(1u << i);
+        if (VOICE_RESERVED(i)) reserved |= (uint8_t)(1u << i);
         assigned[i] = -1;
         if (ch >= 0 && score[(uint8_t)ch] != 0x7fff && !(reserved >> i & 1)) {
             assigned[i] = ch;
@@ -842,7 +852,7 @@ void fm_field(const uint8_t *opl, const uint8_t *keyon, uint16_t mute_mask, stru
     for (i = 0; i < FM_VOICES; ++i) {
         choice[i] = assigned[i] = -1;
         if (i < 3) {
-            if (mute_mask & FM_RESERVE(i)) {
+            if (VOICE_RESERVED(i)) {
                 reserved |= (uint8_t)(1u << i);
             } else {
                 choice[i] = choose_channel(score, (uint8_t)(3 * i), (uint8_t)(3 * i + 2));

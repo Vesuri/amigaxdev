@@ -15,16 +15,20 @@
  * The video memory model is the port's (port.h RT_VIDEO_PLANAR): the planar VGA (vga.c),
  * whose written groups are presented; or chained mode 13h in guest RAM, whose rows the
  * graphics stores mark (rt_vram_mark) and of which only the 32-pixel groups whose pixels
- * changed since the last present are presented (compared with the persistent frame).
+ * changed since the last present are presented (compared with the persistent frame); with
+ * RT_PRESENT_PATCH the marked rows are presented as they are, from the view (guest memory
+ * itself) with the masked pointer as a patch. With RT_DEV_EGA, the EGA's mode 0Eh: the
+ * EGA model's planes (ega.c, whose stores mark page 0's bytes) and the attribute palette.
  * A platform that counts vertical blanks may cap the loop at one pass per field
- * (rt_frame_cap). DAC block sets reach the platform at once, as on the VGA. The vertical
+ * (rt_frame_cap). DAC block sets reach the platform at once, as on the VGA (with
+ * RT_PALETTE_ROWS after the rows stored before them, rt_palette_rows). The vertical
  * blank's work runs at a poll point or in the platform's field task (an interrupt); `busy`
  * keeps it off the main thread's display path. */
 #include "runtime.h"
 #include "platform.h"
 
-uint8_t rt_dac[768];            /* 6-bit R, G, B per entry */
-#if !RT_VIDEO_PLANAR && !RT_PRESENT_WINDOW
+RT_ALIGNED uint8_t rt_dac[768];            /* 6-bit R, G, B per entry */
+#if !RT_VIDEO_PLANAR && !RT_PRESENT_WINDOW && !RT_PRESENT_PATCH
 static uint8_t whole;           /* chained: the next present passes every marked group on */
 #endif
 
@@ -89,6 +93,44 @@ static void bda_mode(uint8_t mode, uint16_t columns, uint16_t page_size, uint16_
     wr16(BDA_CHAR_H, char_h);
 }
 
+#if RT_DEV_EGA
+/* Mode 0Eh's DAC entries 0-63 as the reference's mode set leaves them: the
+ * CGA colours (bit 0 blue, 1 green, 2 red at 2Ah, bit 4 intensity 15h, bits
+ * 3 and 5 ignored; colour 6 brown) for each attribute value; 64-255 as they
+ * were (zero from power-on). */
+static void ega_dac(void)
+{
+    for (int k = 0; k < 64; ++k) {
+        uint8_t i = (k & 0x10) ? 0x15 : 0;
+        rt_dac[k * 3] = (uint8_t)((k & 4 ? 0x2a : 0) + i);
+        rt_dac[k * 3 + 1] = (uint8_t)((k & 0x17) == 6 ? 0x15 : (k & 2 ? 0x2a : 0) + i);
+        rt_dac[k * 3 + 2] = (uint8_t)((k & 1 ? 0x2a : 0) + i);
+    }
+}
+
+static int ega_mode(void)
+{
+    return rd8(BDA_MODE) == 0x0e;
+}
+
+/* Mode 0Eh: the 16 colours, each the DAC entry its attribute palette
+ * register selects (attribute mode 09h, colour select 0). */
+static void ega_palette(void)
+{
+    RT_ALIGNED static uint8_t colours[16 * 3];
+    for (int k = 0; k < 16; ++k) {
+        uint8_t c = rt_ega_regs.attr[k] & 0x3f;
+        for (int g = 0; g < 3; ++g) {
+            colours[k * 3 + g] = rt_dac[c * 3 + g];
+        }
+    }
+    plat_palette_ega(colours);
+}
+#define EGA_MODE() ega_mode()
+#else
+#define EGA_MODE() 0
+#endif
+
 #if RT_VIDEO_QUERIES
 /* The attribute controller's 16 palette registers and the overscan register
  * (AX=1009h) at the launch (port.h RT_PORT_DATA_VIDEO); mode 13h maps them one
@@ -112,6 +154,14 @@ void rt_video_init(void)
 
 static void set_mode(void)
 {
+#if RT_DEV_EGA
+    if (AL(rt_r.ax) == 0x0e) {
+        bda_mode(0x0e, 80, 0x4000, 8);
+        rt_ega_mode();
+        ega_dac();
+        return;
+    }
+#endif
     if (AL(rt_r.ax) != 0x13) {
         rt_unsupported("video mode", 0x10, 0, 0);
     }
@@ -122,7 +172,7 @@ static void set_mode(void)
 #if RT_DEV_VGA
     rt_vga_mode();
 #endif
-#if !RT_VIDEO_PLANAR && !RT_PRESENT_WINDOW
+#if !RT_VIDEO_PLANAR && !RT_PRESENT_WINDOW && !RT_PRESENT_PATCH
     whole = 1;
 #endif
     for (int k = 0; k < 248 * 3; ++k) {
@@ -137,9 +187,8 @@ static void set_mode(void)
 }
 
 /* Changed columns [lo, hi) per row (hi 0: none) over rows [top, bottom);
- * written by rt_vram_mark (rt_entry.s) */
-struct vram_row { uint16_t lo, hi; };
-struct vram_row rt_vram_rows[200];
+ * written by rt_vram_mark (rt_entry.s) and ega.c (runtime.h) */
+RT_ALIGNED struct vram_row rt_vram_rows[200];
 uint16_t rt_vram_top = 200, rt_vram_bottom = 0;
 uint16_t rt_vdrv_depth;          /* calls into the graphics driver in progress */
 static uint8_t published;        /* a driver call that changed rows has returned */
@@ -148,20 +197,25 @@ static uint8_t drawn;            /* ... since the last poll: the poll ends a dra
 #endif
 static uint8_t polled;           /* the game polls the mouse: frames end there */
 static uint8_t ready;            /* rows unchanged since the poll's frame */
-static uint32_t poll_irq0;       /* IRQ0 deliveries at the last poll */
+RT_ALIGNED static uint32_t poll_irq0;       /* IRQ0 deliveries at the last poll */
 volatile uint8_t rt_present_due;
-volatile uint32_t rt_fields;
+RT_ALIGNED volatile uint32_t rt_fields;
 uint8_t rt_frame_cap;
-static uint32_t frame_field;     /* rt_fields when the last poll (RT_FRAME_DRAWN: drawn frame's) returned */
+RT_ALIGNED static uint32_t frame_field;     /* rt_fields when the last poll (RT_FRAME_DRAWN: drawn frame's) returned */
 #if RT_FRAME_UNFLIPPED_FIELDS
 #define PUBLISHED_FIELDS RT_FRAME_UNFLIPPED_FIELDS
 static uint32_t publish_field;   /* rt_fields at the last publication (rt_video_publish) */
 #endif
+#if RT_DEV_DAC
 static uint8_t dac_index, dac_component;  /* rt_dac_out, rt_dac_in */
 static uint8_t dac_changed;      /* port writes not yet shown (present) */
+#define DAC_CHANGED dac_changed
+#else
+#define DAC_CHANGED 0
+#endif
 static volatile uint8_t busy;    /* the main thread presents or sets the video mode or DAC */
-#if RT_VIDEO_PLANAR
-static struct plat_rect rects[200];
+#if RT_VIDEO_PLANAR || RT_PRESENT_PATCH
+RT_ALIGNED static struct plat_rect rects[200];
 #else
 static struct plat_rect rects[1001];   /* up to 5 runs of groups a row, the pointer's box */
 #endif
@@ -169,9 +223,20 @@ static struct plat_rect rects[1001];   /* up to 5 runs of groups a row, the poin
 /* The pixels the last presents passed on, the longs as guest memory holds them, for the
  * compare; the platform converts from video memory itself (plat_present). */
 static uint32_t raw[16000];
+#elif RT_PRESENT_PATCH
+#if RT_DEV_EGA
+/* Mode 0Eh: the shown page's four planes, plane p at p * 16000. */
+RT_ALIGNED static uint32_t frame[16000];
+#endif
+#if RT_POINTER_SPRITE
+/* Mode 13h: the masked pointer's box (platform.h plat_patch), at most two
+ * 32-pixel groups by RT_POINTER_SIZE rows, plus 32 bytes of C2P lookahead. */
+RT_ALIGNED static uint32_t patch_pixels[RT_POINTER_SIZE * 64 / 4 + 8];
+static struct plat_patch patch;
+#endif
 #else
 /* Persistent guest-order pixels, plus 32 bytes of the C2P's lookahead. */
-static uint32_t frame[16000 + 8];
+RT_ALIGNED static uint32_t frame[16000 + 8];
 #endif
 
 /* The display path's memory accesses stay inside busy (a compiler barrier on
@@ -183,7 +248,7 @@ static inline void set_busy(uint8_t on)
     __asm__ volatile("" ::: "memory");
 }
 
-void rt_vram_stray(uint32_t at) __attribute__((noreturn));
+#if RT_VRAM_STRAY_AT
 /* at: the store's generated code, as its return address less rt_vram_mark's
  * (rt_entry.s), so the stop names it in any build's map (production has no
  * guest IP). */
@@ -191,12 +256,22 @@ void rt_vram_stray(uint32_t at)
 {
     rt_stop("video memory store outside a graphics driver call, rt_vram_mark+", at >> 16, at & 0xffff);
 }
+#else
+void rt_vram_stray(void)
+{
+    rt_stop("video memory store outside a graphics driver call", 0, 0);
+}
+#endif
 
 static void vram_all(void)
 {
     for (int r = 0; r < 200; ++r) {
         rt_vram_rows[r].lo = 0;
+#if RT_DEV_EGA
+        rt_vram_rows[r].hi = ega_mode() ? 80 : 320;
+#else
         rt_vram_rows[r].hi = 320;
+#endif
     }
     rt_vram_top = 0;
     rt_vram_bottom = 200;
@@ -207,10 +282,12 @@ static void vram_all(void)
  * unit), rows with equal columns merged; the marks are cleared. */
 static void present(void)
 {
+#if RT_DEV_DAC
     if (dac_changed) {
         dac_changed = 0;
         plat_palette(rt_dac);
     }
+#endif
     int32_t n = 0;
     uint16_t box[4] = {0, 0, 0, 0};
 #if RT_POINTER_SPRITE
@@ -361,10 +438,12 @@ static void present(void)
         }
     }
 #endif
+#if RT_DEV_DAC
     if (dac_changed) {
         dac_changed = 0;
         plat_palette(rt_dac);
     }
+#endif
     if (n) {
         /* the blank is taken only by a frame shown: with no block changed, a
          * later publication may still show in it; the window as it is: pixel o
@@ -374,6 +453,109 @@ static void present(void)
     }
 #if RT_POINTER_SPRITE
     rt_pointer_unmask();
+#endif
+}
+
+#elif RT_PRESENT_PATCH
+/* The changed rows as rectangles of whole 32-pixel groups (the c2p's unit; in mode 0Eh
+ * whole words of plane bytes), rows with equal columns merged; the marks are cleared.
+ * Mode 13h passes the view (guest memory itself) and the masked pointer's box as a patch
+ * in guest order; mode 0Eh copies page 0's changed bytes into the frame's planes. */
+static void present(void)
+{
+    int32_t n = 0;
+    int ega = EGA_MODE();
+    uint16_t group = ega ? 2 : 32;
+#if RT_POINTER_SPRITE
+    /* The pointer masked at the last present: from video memory again
+     * (pointer.c; in mode 0Eh a logical pixel is two hires pixels). */
+    for (uint16_t y = rt_pointer.masked_y0; y < rt_pointer.masked_y1; ++y) {
+        struct vram_row *row = &rt_vram_rows[y];
+        uint16_t lo = rt_pointer.masked_x0, hi = rt_pointer.masked_x1;
+        if (ega) {
+            lo = (uint16_t)(lo / 4);
+            hi = (uint16_t)((hi + 3) / 4);
+        }
+        row->lo = row->hi && row->lo < lo ? row->lo : lo;
+        row->hi = row->hi > hi ? row->hi : hi;
+    }
+    if (rt_pointer.masked_y1) {
+        rt_vram_top = rt_vram_top < rt_pointer.masked_y0 ? rt_vram_top : rt_pointer.masked_y0;
+        rt_vram_bottom = rt_vram_bottom > rt_pointer.masked_y1 ? rt_vram_bottom : rt_pointer.masked_y1;
+        rt_pointer.masked_y1 = 0;
+    }
+#endif
+    for (int r = rt_vram_top; r < rt_vram_bottom; ++r) {
+        RT_FIELD_POINT();
+        struct vram_row *row = &rt_vram_rows[r];
+        if (!row->hi) {
+            continue;
+        }
+        uint16_t x0 = row->lo & (uint16_t)-group, x1 = (row->hi + group - 1) & (uint16_t)-group;
+        row->hi = 0;
+        if (n && rects[n - 1].y1 == r && rects[n - 1].x0 == x0 && rects[n - 1].x1 == x1) {
+            rects[n - 1].y1 = (uint16_t)(r + 1);
+        } else {
+            rects[n++] = (struct plat_rect){x0, (uint16_t)r, x1, (uint16_t)(r + 1)};
+        }
+    }
+    rt_vram_top = 200;
+    rt_vram_bottom = 0;
+    published = 0;
+    ready = 0;
+    rt_present_due = 0;
+    if (n && rd8(BDA_MODE) == 0x13) {
+        /* The view as it is; the masked pointer's box of whole 32-pixel
+         * groups in guest order. Guest memory is reversed at a long-aligned
+         * TOP + 1 (runtime.h): each long, byte-swapped, is four pixels. */
+#if RT_POINTER_SPRITE
+        rt_pointer_mask(0);
+#endif
+        const struct plat_patch *masked = 0;
+#if RT_POINTER_SPRITE
+        if (rt_pointer.shown) {
+            patch.x0 = rt_pointer.masked_x0 & (uint16_t)-32;
+            patch.x1 = (uint16_t)((rt_pointer.masked_x1 + 31) & -32);
+            patch.y0 = rt_pointer.masked_y0;
+            patch.y1 = rt_pointer.masked_y1;
+            uint32_t w = (uint32_t)(patch.x1 - patch.x0) / 4;
+            uint32_t *d = patch_pixels;
+            for (uint16_t y = patch.y0; y < patch.y1; ++y) {
+                const uint32_t *s = (const uint32_t *)rt_span(0xa0000 + y * 320u + patch.x0, w * 4);
+                d += w;
+                for (uint32_t c = w; c; --c) {
+                    *--d = __builtin_bswap32(*s++);
+                }
+                d += w;
+            }
+            rt_pointer_patch((uint8_t *)patch_pixels, (int16_t)patch.x0, (int16_t)patch.y0,
+                             (uint16_t)(patch.x1 - patch.x0));
+            patch.pixels = (const uint8_t *)patch_pixels;
+            masked = &patch;
+        }
+#endif
+        plat_present(rt_span(0xa0000, 1) + 1, rects, n, masked);
+    }
+#if RT_DEV_EGA
+    else if (n && ega) {
+        /* Page 0 (the CRTC start never changes) per plane. */
+        uint8_t *f = (uint8_t *)frame;
+        for (int32_t k = 0; k < n; ++k) {
+            for (uint16_t y = rects[k].y0; y < rects[k].y1; ++y) {
+                for (uint32_t p = 0; p < 4; ++p) {
+                    const uint8_t *s = rt_ega_planes + (p << 16) + y * 80u;
+                    uint8_t *d = f + p * 16000u + y * 80u;
+                    for (uint16_t x = rects[k].x0; x < rects[k].x1; ++x) {
+                        d[x] = s[x];
+                    }
+                }
+            }
+        }
+#if RT_POINTER_SPRITE
+        rt_pointer_mask(f);
+#endif
+        plat_present_ega(f, rects, n);
+    }
 #endif
 }
 
@@ -409,10 +591,12 @@ static uint16_t changed_groups(int r, uint16_t x0, uint16_t x1)
  * still show in it). Outside mode 13h nothing is shown. */
 static void present(void)
 {
+#if RT_DEV_DAC
     if (dac_changed) {
         dac_changed = 0;
         plat_palette(rt_dac);
     }
+#endif
 #if RT_POINTER_SPRITE
     /* The pointer masked at the last present: compared with VGA memory again (pointer.c). */
     for (uint16_t y = rt_pointer.masked_y0; y < rt_pointer.masked_y1; ++y) {
@@ -496,6 +680,20 @@ static void present(void)
 }
 #endif
 
+#if RT_PALETTE_ROWS
+/* Before a palette change: the rows stored since the last frame, as a VGA shows them
+ * before its DAC changes. A game that draws a new screen's picture and then loads its
+ * palette with no frame boundary between would otherwise show the new palette over the
+ * previous screen's pixels. Its own symbol, so a harness can plant it away. */
+void rt_palette_rows(void);
+__attribute__((noinline)) void rt_palette_rows(void)
+{
+    if (rt_vram_top < rt_vram_bottom) {
+        present();
+    }
+}
+#endif
+
 #if RT_FRAME_CRTC_START
 /* The CRTC start written (vga.c): the game flips to the page it drew, shown at
  * once. */
@@ -527,12 +725,12 @@ void rt_video_flush(void)
         return;
     }
 #if RT_VIDEO_PLANAR
-    if (!dac_changed && !(rd8(BDA_MODE) == 0x13 && rt_vga_planes && rt_vga_dirty &&
+    if (!DAC_CHANGED && !(rd8(BDA_MODE) == 0x13 && rt_vga_planes && rt_vga_dirty &&
                           rt_vga_displayable())) {
         return;
     }
 #else
-    if (!dac_changed && !(rd8(BDA_MODE) == 0x13 && rt_vram_bottom)) {
+    if (!DAC_CHANGED && !(rd8(BDA_MODE) == 0x13 && rt_vram_bottom)) {
         return;
     }
 #endif
@@ -558,10 +756,10 @@ static int framed(void)
 static int unflipped(void)
 {
 #if RT_VIDEO_PLANAR
-    return rd8(BDA_MODE) == 0x13 && rt_vga_planes && (rt_vga_dirty || dac_changed) &&
+    return rd8(BDA_MODE) == 0x13 && rt_vga_planes && (rt_vga_dirty || DAC_CHANGED) &&
            rt_vga_displayable() && rt_fields - publish_field >= PUBLISHED_FIELDS;
 #else
-    return rd8(BDA_MODE) == 0x13 && (rt_vram_bottom || dac_changed) &&
+    return rd8(BDA_MODE) == 0x13 && (rt_vram_bottom || DAC_CHANGED) &&
            rt_fields - publish_field >= PUBLISHED_FIELDS;
 #endif
 }
@@ -657,6 +855,7 @@ void rt_video_frame(void)
 #endif
 }
 
+#if RT_DEV_DAC
 /* VGA DAC ports: 3C8h the write index, 3C7h the read index (component 0),
  * 3C9h the next component written or read, the index advancing after blue.
  * Writes that change an entry reach the platform at the next present (the
@@ -690,6 +889,7 @@ uint8_t rt_dac_in(void)
     }
     return v;
 }
+#endif
 
 static void dac_block(int set)
 {
@@ -720,8 +920,19 @@ void rt_int10(void)
         }
         set_mode();
         vram_all();
-        plat_palette(rt_dac);
+#if RT_PALETTE_ROWS
+        rt_palette_rows();
+#endif
+#if RT_DEV_EGA
+        if (ega_mode()) {
+            ega_palette();
+        } else
+#endif
+        {
+            plat_palette(rt_dac);
+        }
         break;
+#if RT_VIDEO_CHAR_READ
     case 0x08:  /* character and attribute at the cursor: text memory is not
                  * modelled; the reference's text screen is blank there (0720h) */
         if (rd8(BDA_MODE) != 0x03) {
@@ -729,6 +940,8 @@ void rt_int10(void)
         }
         rt_r.ax = 0x0720;
         break;
+#endif
+#if RT_VIDEO_ALT_SELECT
     case 0x12:  /* EGA information (BL=10h): colour, 256 KiB, the reference's
                  * switches and feature bits */
         if ((uint8_t)rt_r.bx != 0x10) {
@@ -737,6 +950,7 @@ void rt_int10(void)
         rt_r.bx = 0x0003;
         rt_r.cx = 0x0f09;
         break;
+#endif
 #if RT_VIDEO_QUERIES
     case 0x1a:  /* display combination code: AX=001Ah, BX=0008h (VGA colour
                  * active, none alternate) */
@@ -752,8 +966,27 @@ void rt_int10(void)
         SET_AH(rt_r.bx, rd8(BDA_PAGE));
         break;
     case 0x10:
+#if RT_DEV_EGA
+        if (AL(rt_r.ax) == 0x02) {
+            /* all attribute palette registers and the overscan from ES:DX */
+            uint32_t a = lin(G_ES, rt_r.dx);
+            for (int k = 0; k < 16; ++k) {
+                rt_ega_regs.attr[k] = rd8(a + (uint32_t)k);
+            }
+            rt_ega_regs.overscan = rd8(a + 16);
+            if (ega_mode()) {
+#if RT_PALETTE_ROWS
+                rt_palette_rows();
+#endif
+                ega_palette();
+            }
+        } else
+#endif
         if (AL(rt_r.ax) == 0x12) {
             dac_block(1);
+#if RT_PALETTE_ROWS
+            rt_palette_rows();
+#endif
             plat_palette(rt_dac);
         } else if (AL(rt_r.ax) == 0x17) {
             dac_block(0);

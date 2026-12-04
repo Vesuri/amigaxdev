@@ -3,13 +3,14 @@
 
     python3 scripts/test_dos_runtime.py [--sabotage] [--keep]
 
-The tree's C modules, audio/fm_paula.c and scripts/test_dos_runtime.c (a host platform, the generated
+The tree's C modules, audio/fm_paula.c, audio/file_buffer.c and scripts/test_dos_runtime.c (a host platform, the generated
 program's symbols stubbed, one function per test) are built with the host cc against the
 example port's profile (share/dos-runtime/example-port: no EMS, chained mode 13h, no
 pointer, no DSP, the AdLib at 388h, PIT latches on any channel, the gameport counted with
 IF set). Each test runs in its own process in an empty game directory:
 
-- exec: the MZ's EXEC, relocation, registers, PSP and MCB chain;
+- exec: the MZ's EXEC, relocation, registers, PSP and MCB chain; the executable in two
+  reads (RT_EXEC_BUFFERED), and without a buffer the image and the relocations in a read each;
 - pit: channel 0 reprogrammed, the counter latch of channels 0 and 2 read low then high;
 - irq0: the game's IRQ0 handler, the tick ring counted through a long service, the BIOS tick
   advanced only by the handler's chain (INT 1Ah reads it), the BIOS's own vector;
@@ -26,7 +27,25 @@ IF set). Each test runs in its own process in an empty game directory:
 - memory: INT 21h 4Ah, 48h, 49h over the MCB chain, errors 8 and 9;
 - int20: INT 20h terminates;
 - fmfx: audio/fm_paula.c's effect render of nine additive channels at full level, each
-  channel's output shifted so that the 16-bit mix holds them.
+  channel's output shifted so that the 16-bit mix holds them;
+- filebuf: audio/file_buffer.c's read-ahead over a file in memory: a read finished at the
+  file's end makes no raw read past it, a failed read leaves no end mark, a release puts
+  the real position back and frees the buffer;
+- palrows: a DAC block set presents the rows stored before it first (RT_PALETTE_ROWS).
+
+A second build, the example with the EGA version's options (RT_DEV_EGA, RT_PRESENT_PATCH;
+no VGA registers), runs:
+
+- ega: the EGA model's mode set, write modes 0-2 through the map mask, the bit mask and the
+  latches, read modes 0 and 1, the marks of page 0 in bytes, a rep stosb, the present of
+  the marked words from the planes, the attribute palette after the stored rows, the stops;
+- egamouse: INT 33h AX=3 in mode 0Eh answers the position without a cell;
+- patch: mode 13h presents the marked rows from the view itself (guest memory, no compare).
+
+And with the m68k cross compiler (M68K_CC, default ~/.local/opt/bin/m68k-amiga-elf-gcc;
+skipped without it) align: every static the tree declares RT_ALIGNED is long-aligned in
+the example port's m68k objects, and in its EMS variants' (RT_STATICS_ALIGNED; GCC aligns
+32-bit data to 2 there).
 
 The profile also compiles (-Werror) in variants: the example as a sync build, with the
 planar VGA and the pointer, with EMS, the DSP and the other options, and a missing option
@@ -52,11 +71,18 @@ CC = os.environ.get("CC", "cc")
 CFLAGS = ["-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror"]
 JOBS = max(1, int(os.environ.get("AMIGA_JOBS") or (os.cpu_count() or 2) // 2))
 TESTS = ("exec", "pit", "irq0", "kbc", "gameport", "opl", "dac", "chained", "frame", "files",
-         "memory", "int20", "fmfx")
+         "memory", "int20", "fmfx", "filebuf", "palrows")
+# Run in a second build, the example with the EGA version's options (EGA below).
+TESTS_EGA = ("ega", "egamouse", "patch")
+M68K_CC = os.environ.get("M68K_CC", str(Path.home() / ".local/opt/bin/m68k-amiga-elf-gcc"))
+M68K_OBJDUMP = M68K_CC[:-3] + "objdump" if M68K_CC.endswith("gcc") else "m68k-amiga-elf-objdump"
 
 # (file in the tree, old, new, the test that must fail)
 PLANTS = [
-    ("machine.c", "        wr16(a, rd16(a) + load);\n", "        wr16(a, rd16(a));\n", "exec"),
+    ("machine.c", "        wr16(a, rd16(a) + load);\n    }\n    if (rest) {", "        wr16(a, rd16(a));\n    }\n    if (rest) {",
+     "exec"),
+    ("machine.c", "relocs_at >= sizeof h ? plat_alloc(skip + size) : 0;", "relocs_at >= sizeof h ? (uint8_t *)0 : 0;", "exec"),
+    ("machine.c", "        if (!rest && k % BLOCK == 0) {", "        if (!rest && k % BLOCK == 1) {", "exec"),
     ("ports.c", "#if !RT_PIT_LATCH_ANY\n", "#if 1\n", "pit"),
     ("ports.c", "(access == 3 && pit_latch_left[ch] == 1)", "(access == 3 && pit_latch_left[ch] == 2)",
      "pit"),
@@ -96,12 +122,43 @@ PLANTS = [
      "memory"),
     ("machine.c", "        plat_exit(0);\n#endif\n#if RT_INT02_IRET", "        plat_exit(1);\n#endif\n#if RT_INT02_IRET",
      "int20"),
+    ("audio/file_buffer.c", "        if (b->ended) break;                    /* no raw read past the end found */\n", "",
+     "filebuf"),
+    ("audio/file_buffer.c", "            b->ended = 0;                       /* a failed read marks no end */\n", "",
+     "filebuf"),
+    ("audio/file_buffer.c", "    if (b->data) file_buffer_raw_free(b->data);\n    b->data = 0;\n    return 0;",
+     "    b->data = 0;\n    return 0;", "filebuf"),
+    ("audio/file_buffer.c", "    if (file_buffer_sync(b, f) < 0) return -1;\n", "    (void)f;\n", "filebuf"),
+    ("runtime.h", "#define RT_ALIGNED __attribute__((aligned(4)))", "#define RT_ALIGNED", "align"),
+    ("video.c", "    if (rt_vram_top < rt_vram_bottom) {\n        present();", "    if (0) {\n        present();",
+     "palrows"),
+    ("ega.c", "    case 0: return (uint8_t)((d & mask) | (latch & ~mask));", "    case 0: return (uint8_t)(d | (latch & ~mask));",
+     "ega"),
+    ("ega.c", "        case 1:\n            d = latch;", "        case 1:\n            d = rotated;", "ega"),
+    ("ega.c", "    return (uint8_t)~differ;", "    return differ;", "ega"),
+    ("ega.c", "    if (off >= EGA_PAGE_BYTES) {", "    if (off > EGA_PAGE_BYTES) {", "ega"),
+    ("ega.c", "    if (rep) {\n        rt_r.cx = 0;", "    if (rep) {\n        rt_r.cx = 1;", "ega"),
+    ("video.c", "        rt_dac[k * 3 + 1] = (uint8_t)((k & 0x17) == 6 ? 0x15", "        rt_dac[k * 3 + 1] = (uint8_t)((k & 0x17) == 6 ? 0x2a",
+     "ega"),
+    ("video.c", "    uint16_t group = ega ? 2 : 32;", "    uint16_t group = ega ? 1 : 32;", "ega"),
+    ("video.c", "            if (ega_mode()) {\n#if RT_PALETTE_ROWS\n                rt_palette_rows();", 
+     "            if (ega_mode()) {\n#if 0\n                rt_palette_rows();", "ega"),
+    ("input.c", "/* the EGA's mode 0Eh: no cell */\n            rt_r.cx = (uint16_t)mouse_x;",
+     "/* the EGA's mode 0Eh: no cell */\n            rt_r.cx = (uint16_t)mouse_x & 0xfffe;", "egamouse"),
+    ("video.c", "        plat_present(rt_span(0xa0000, 1) + 1, rects, n, masked);",
+     "        plat_present(rt_span(0xa0000, 1), rects, n, masked);", "patch"),
+    ("video.c", "        uint16_t x0 = row->lo & (uint16_t)-group, x1 = (row->hi + group - 1) & (uint16_t)-group;",
+     "        uint16_t x0 = row->lo, x1 = (row->hi + group - 1) & (uint16_t)-group;", "patch"),
 ]
 
 # Profile variants: (name, extra cc flags, {option: value} over the example's port_config.h,
 # lines appended, whether it must compile)
 POINTER = ["#define RT_POINTER_TRANSPARENT 0xfd", "#define RT_POINTER_FILL 0xfe",
            "#define RT_POINTER_X_LIMIT 0x7f", "#define RT_POINTER_Y_LIMIT 0x7f"]
+# The EGA version's options over the example (the second build's profile).
+EGA = {"RT_DEV_VGA": "0", "RT_DEV_EGA": "1", "RT_PRESENT_PATCH": "1"}
+EMS_CONSTANTS = ["#define RT_EMS_PAGES 0x0040u", "#define RT_EMS_DRIVER_SEG 0xc400",
+                 "#define RT_EMS_STORE_PAGES 16"]
 VARIANTS = [
     ("example", [], {}, [], True),
     ("example sync", ["-DPORT_SYNC"], {}, [], True),
@@ -127,7 +184,31 @@ VARIANTS = [
       "RT_IRQ_COUNTED": "0", "RT_DSP_OWED": "0", "RT_KEY_DRAIN_GUARD": "0", "RT_PUSH_FRAME_SPAN": "0",
       "RT_DOS_DEVICE_REFS": "0", "RT_DOS_STAMP_SP": "0", "RT_DOS_DOT_PATHS": "0",
       "RT_DOS_READ_WORDS": "0", "RT_DOS_FIND_DIRS": "0", "FM_EFFECT_FIXES": "0",
-      "FM_STATICS_ALIGNED": "0"}, [], True),
+      "FM_STATICS_ALIGNED": "0", "RT_STATICS_ALIGNED": "0", "FILE_BUFFER_EOF_STOP": "0",
+      "FILE_BUFFER_RELEASE": "0", "RT_PALETTE_ROWS": "0"}, [], True),
+    ("the base's additions off: no PIT latch, DAC ports, key reads or intercept", [],
+     {"RT_PIT_LATCHES": "0", "RT_PIT_LATCH_ANY": "0", "RT_DEV_DAC": "0", "RT_KEY_READS": "0",
+      "RT_KEY_INT15": "0", "RT_KEY_DRAIN_GUARD": "0", "RT_MOUSE_SET_POSITION": "0",
+      "FM_RESERVE_SLOTS": "1", "FM_LEVEL_SHIFT": "5", "RT_DOS_GAME_DIR": "0", "RT_DOS_DOT_PATHS": "0",
+      "RT_DOS_GET_DIR": "0", "RT_DOS_RESIZE_JOIN": "0", "RT_DOS_GET_DTA": "0", "RT_DOS_BREAK_FLAG": "0",
+      "RT_EXEC_WHOLE_PAGES": "0", "RT_BIOS_DATA": "0", "RT_BIOS_CONFIG": "0", "RT_INT1A_TICKS": "0",
+      "RT_KEY_DRAIN_FIRST": "0", "RT_IRQ_HOLD": "0", "RT_FAR_RETURN_REDIRECT": "0", "RT_VRAM_STRAY_AT": "0",
+      "RT_VIDEO_CHAR_READ": "0", "RT_VIDEO_ALT_SELECT": "0"},
+     [], True),
+    ("the EGA version with the pointer, no DAC ports", [],
+     dict(EGA, RT_POINTER_SPRITE="1", RT_FRAME_MOUSE_POLL="1", RT_DEV_DAC="0", RT_VRAM_STRAY_AT="0"), POINTER, True),
+    ("the patch present without the EGA", [], {"RT_PRESENT_PATCH": "1", "RT_POINTER_SPRITE": "1"}, POINTER, True),
+    ("the EGA without the patch present", [], {"RT_DEV_VGA": "0", "RT_DEV_EGA": "1"}, [], False),
+    ("the patch present with the window", [], {"RT_PRESENT_PATCH": "1", "RT_PRESENT_WINDOW": "1"}, [], False),
+    ("a command tail, PLINK overlays, the short branches", [],
+     {"RT_COMMAND_TAIL": "1", "RT_OVERLAYS_PLINK": "1", "RT_SHORT_BRANCHES": "1", "RT_EXEC_BUFFERED": "0"},
+     [], True),
+    ("the intercept without its BIOS constants", [], {"RT_KEY_INT15": "1"},
+     ["#undef RT_BIOS_INT15_OFF"], False),
+    ("the EMS model that copies at the map", [],
+     {"RT_EMS": "1", "RT_EMS_MAP_COPY": "1", "RT_DOS_EMM_DEVICE": "1"}, EMS_CONSTANTS, True),
+    ("an option against its dependency", [], {"RT_PIT_LATCHES": "0"}, [], False),
+    ("a path option without the game directory", [], {"RT_DOS_GAME_DIR": "0"}, [], False),
     ("no devices", [],
      {"RT_DEV_KBC": "0", "RT_IRQ1_GUEST": "0", "RT_DEV_PORT61": "0", "RT_DEV_GAMEPORT": "0",
       "RT_GAMEPORT_TICKED": "0", "RT_DEV_OPL_TIMERS": "0"}, [], True),
@@ -140,8 +221,8 @@ def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
     return subprocess.run(["nice", "-n", "10"] + cmd, capture_output=True, text=True, **kw)
 
 
-def port_config(overrides: dict, extra: list[str]) -> str:
-    text = (TREE / "example-port/port_config.h").read_text()
+def port_config(overrides: dict, extra: list[str], tree: Path = TREE) -> str:
+    text = (tree / "example-port/port_config.h").read_text()
     for name, value in overrides.items():
         pat = re.compile(rf"^#define {name} \S+.*$", re.M)
         assert len(pat.findall(text)) == 1, name
@@ -157,7 +238,7 @@ def compile_variant(work: Path, variant) -> str | None:
     shutil.copytree(TREE / "example-port", port)
     (port / "port_config.h").write_text(port_config(overrides, extra))
     errors = []
-    for c in sorted(TREE.glob("*.c")) + [TREE / "audio/fm_paula.c"]:
+    for c in sorted(TREE.glob("*.c")) + [TREE / "audio/fm_paula.c", TREE / "audio/file_buffer.c"]:
         r = run([CC] + CFLAGS + flags + ["-fsyntax-only", f"-I{port}", f"-I{TREE}", f"-I{TREE / 'audio'}",
                  str(c)])
         if r.returncode:
@@ -169,11 +250,70 @@ def compile_variant(work: Path, variant) -> str | None:
     return None
 
 
-def build(tree: Path, out: Path) -> str | None:
-    r = run([CC] + CFLAGS + [f"-I{tree / 'example-port'}", f"-I{tree}", f"-I{tree / 'audio'}"] +
-            [str(c) for c in sorted(tree.glob("*.c"))] + [str(tree / "audio/fm_paula.c"), str(HARNESS), "-o",
-                                                          str(out)])
+def build(tree: Path, out: Path, port: Path | None = None) -> str | None:
+    r = run([CC] + CFLAGS + [f"-I{port or tree / 'example-port'}", f"-I{tree}", f"-I{tree / 'audio'}"] +
+            [str(c) for c in sorted(tree.glob("*.c"))] + [str(tree / "audio/fm_paula.c"),
+                                                          str(tree / "audio/file_buffer.c"), str(HARNESS),
+                                                          "-o", str(out)])
     return None if r.returncode == 0 else r.stderr
+
+
+ALIGNED_DECL = re.compile(r"^RT_ALIGNED\s+((?:[^;={}]|\{[^}]*\})*?)(?:=[^;]*)?;", re.M)
+
+
+def aligned_names(src: str) -> list[str]:
+    """The objects a source declares RT_ALIGNED (each declarator of the line)."""
+    out = []
+    for m in ALIGNED_DECL.finditer(src):
+        for part in re.sub(r"\{[^}]*\}", "", m.group(1)).split(","):
+            n = re.search(r"(\w+)\s*(?:\[[^\]]*\]\s*)*$", part.replace("*", " ").strip())
+            if n:
+                out.append(n.group(1))
+    return out
+
+
+# align compiles each source in the example and these variants of it (the statics of
+# options the example leaves off: the EMS models), and checks each name where it exists.
+ALIGN_PROFILES = [
+    ({}, []),
+    ({"RT_EMS": "1", "RT_EMS_GUARDS": "1", "RT_EMS_V4_CALLS": "1", "RT_DEV_DSP": "1"}, EMS_CONSTANTS),
+    ({"RT_EMS": "1", "RT_EMS_MAP_COPY": "1"}, EMS_CONSTANTS),
+    (dict(EGA, RT_POINTER_SPRITE="1"), POINTER),
+]
+
+
+def check_align(tree: Path, work: Path) -> str | None:
+    """align: the RT_ALIGNED statics long-aligned in the example port's m68k objects."""
+    if not Path(M68K_CC).is_file():
+        return None
+    bad = []
+    ports = []
+    for k, (overrides, extra) in enumerate(ALIGN_PROFILES):
+        port = work / f"align-{tree.name}-port{k}"
+        if not port.exists():
+            shutil.copytree(tree / "example-port", port)
+            (port / "port_config.h").write_text(port_config(overrides, extra, tree))
+        ports.append(port)
+    for c in sorted(tree.glob("*.c")):
+        names = aligned_names(c.read_text())
+        if not names:
+            continue
+        aligns = {}
+        for k, port in enumerate(ports):
+            o = work / f"align-{tree.name}-{c.stem}-{k}.o"
+            r = run([M68K_CC, "-m68020", "-O2", "-ffreestanding", "-nostdlib", "-fdata-sections", "-c",
+                     f"-I{port}", f"-I{tree}", str(c), "-o", str(o)])
+            if r.returncode:
+                return f"align: {c.name} does not compile for the 68020: {r.stderr.strip().splitlines()[0]}"
+            h = run([M68K_OBJDUMP, "-h", str(o)]).stdout
+            for n, a in re.findall(r"^\s*\d+\s+\.(?:bss|data|rodata)\.(\S+)\s.*\s2\*\*(\d+)\s*$", h, re.M):
+                aligns[n] = min(int(a), aligns.get(n, 99))
+        for n in names:
+            if n not in aligns:
+                bad.append(f"{c.name} {n}: no section")
+            elif aligns[n] < 2:
+                bad.append(f"{c.name} {n}: aligned to {2 ** int(aligns[n])}")
+    return f"align: {'; '.join(bad)}" if bad else None
 
 
 def run_test(binary: Path, name: str, work: Path) -> subprocess.CompletedProcess:
@@ -189,8 +329,17 @@ def plant(work: Path, k: int, p) -> str | None:
     if src.count(old) != 1:
         return f"plant {k} ({file}): the text to replace occurs {src.count(old)} times"
     (tree / file).write_text(src.replace(old, new))
+    if test == "align":
+        if not Path(M68K_CC).is_file():
+            return None
+        return None if check_align(tree, work) else f"plant {k} ({file}, {test}): not caught"
     binary = tree / "t"
-    err = build(tree, binary)
+    port = None
+    if test in TESTS_EGA:
+        port = work / f"plant{k}-ega-port"
+        shutil.copytree(tree / "example-port", port)
+        (port / "port_config.h").write_text(port_config(EGA, [], tree))
+    err = build(tree, binary, port)
     if err:
         return f"plant {k} ({file}, {test}): does not build: {err.strip().splitlines()[0]}"
     r = run_test(binary, test, work)
@@ -212,13 +361,31 @@ def main(argv: list[str]) -> int:
         listed = run([str(binary)]).stdout.split()
         if tuple(listed) != TESTS:
             failed.append(f"the harness lists {listed}, the script {list(TESTS)}")
+        ega_port = work / "ega-port"
+        shutil.copytree(TREE / "example-port", ega_port)
+        (ega_port / "port_config.h").write_text(port_config(EGA, []))
+        ega_binary = work / "t-ega"
+        err = build(TREE, ega_binary, ega_port)
+        if err:
+            print(err)
+            return 1
+        listed = run([str(ega_binary)]).stdout.split()
+        if tuple(listed) != TESTS + TESTS_EGA:
+            failed.append(f"the EGA build lists {listed}, the script {list(TESTS + TESTS_EGA)}")
         with ThreadPoolExecutor(JOBS) as pool:
-            results = list(pool.map(lambda n: (n, run_test(binary, n, work)), TESTS))
+            results = list(pool.map(lambda n: (n, run_test(ega_binary if n in TESTS_EGA else binary, n, work)),
+                                    TESTS + TESTS_EGA))
             for name, r in results:
                 if r.returncode:
                     failed.append(f"{name}: {(r.stdout + r.stderr).strip()}")
                 else:
                     print(r.stdout.strip())
+            msg = check_align(TREE, work)
+            if msg:
+                failed.append(msg)
+            else:
+                print("align: the RT_ALIGNED statics long-aligned" if Path(M68K_CC).is_file()
+                      else "align: skipped (no m68k cross compiler)")
             for msg in pool.map(lambda v: compile_variant(work, v), VARIANTS):
                 if msg:
                     failed.append(msg)

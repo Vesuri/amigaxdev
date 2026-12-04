@@ -19,6 +19,7 @@
 #include "runtime.h"
 #include "platform.h"
 #include "fm_paula.h"
+#include "file_buffer.h"
 
 /* -- the generated program's symbols ---------------------------------------------------- */
 #define LOAD 0x0851u     /* the environment MCB (RT_ENV_PARAS) then the PSP's at LOAD - 11h */
@@ -73,7 +74,15 @@ static void fail(const char *fmt, ...)
     expect_stop = 0; if (!stopped) fail("%s:%d: %s did not stop", __FILE__, __LINE__, #stmt); } while (0)
 
 /* -- the platform ------------------------------------------------------------------------ */
-void *plat_alloc(uint32_t bytes) { return calloc(1, bytes); }
+static int alloc_fails;     /* the next plat_alloc calls that fail */
+void *plat_alloc(uint32_t bytes)
+{
+    if (alloc_fails) {
+        --alloc_fails;
+        return 0;
+    }
+    return calloc(1, bytes);
+}
 void plat_free(void *memory) { free(memory); }
 
 int32_t plat_open(const char *path, int32_t mode)
@@ -86,7 +95,8 @@ int32_t plat_create(const char *path)
     int fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644);
     return fd < 0 ? -1 : fd;
 }
-int32_t plat_read(int32_t h, void *b, uint32_t n) { return (int32_t)read(h, b, n); }
+static int file_reads;      /* plat_read calls */
+int32_t plat_read(int32_t h, void *b, uint32_t n) { ++file_reads; return (int32_t)read(h, b, n); }
 int32_t plat_write(int32_t h, const void *b, uint32_t n) { return (int32_t)write(h, b, n); }
 int32_t plat_delete(const char *path) { return unlink(path); }
 int32_t plat_seek(int32_t h, int32_t off, int32_t whence)
@@ -148,17 +158,39 @@ void plat_joystick_tick(uint32_t read)
 }
 uint32_t plat_mouse(int32_t *dx, int32_t *dy) { *dx = *dy = 0; return 0; }
 static int presents, palettes;
+static int present_palettes;    /* palettes at the last present */
 static struct plat_rect last_rects[1001];
 static int32_t last_n;
 static const uint8_t *last_frame;
+#if RT_PRESENT_PATCH
+static const struct plat_patch *last_patch;
+void plat_present(const uint8_t *frame, const struct plat_rect *rects, int32_t n,
+                  const struct plat_patch *patch)
+{
+    last_patch = patch;
+#else
 void plat_present(const uint8_t *frame, const struct plat_rect *rects, int32_t n)
 {
+#endif
     ++presents;
+    present_palettes = palettes;
     last_frame = frame;
     last_n = n;
     memcpy(last_rects, rects, (size_t)n * sizeof *rects);
 }
 void plat_palette(const uint8_t *dac) { (void)dac; ++palettes; }
+#if RT_DEV_EGA
+static uint8_t last_colours[16 * 3];
+void plat_present_ega(const uint8_t *planes, const struct plat_rect *rects, int32_t n)
+{
+    plat_present(planes, rects, n
+#if RT_PRESENT_PATCH
+                 , 0
+#endif
+                 );
+}
+void plat_palette_ega(const uint8_t *colours) { memcpy(last_colours, colours, sizeof last_colours); ++palettes; }
+#endif
 void plat_service(void) {}
 int plat_sfx_wanted(uint8_t id) { (void)id; return 0; }
 void plat_sfx_captured(void) {}
@@ -230,10 +262,24 @@ static void out8(uint32_t port, uint8_t v) { rt_port_out(port, v, 8); }
 
 /* -- tests ------------------------------------------------------------------------------- */
 
-/* EXEC of the MZ: load module and relocation, the registers, the PSP and the MCB chain. */
+/* EXEC of the MZ: load module and relocation, the registers, the PSP and the MCB chain;
+ * with RT_EXEC_BUFFERED the executable in two reads, and without a buffer for it the image
+ * and the relocations in one read each. */
 static void test_exec(void)
 {
+#if RT_EXEC_BUFFERED
+    write_exe();
+    alloc_fails = 1;
+    file_reads = 0;
+    rt_start(mem);
+    CHECK_EQ(file_reads, 3);
+    CHECK_EQ(rd16(lin(LOAD, 4)), 0x0012 + LOAD);
+    file_reads = 0;
     start();
+    CHECK_EQ(file_reads, 2);
+#else
+    start();
+#endif
     CHECK_EQ(rd16(lin(LOAD, 4)), 0x0012 + LOAD);
     CHECK_EQ(rt_entry_cs, LOAD);
     CHECK_EQ(rt_entry_ip, 0);
@@ -249,7 +295,7 @@ static void test_exec(void)
     CHECK_EQ(rd8(lin(PSP - 1, 0)), 'Z');
     CHECK_EQ(rd16(lin(PSP - 1, 1)), PSP);
     CHECK_EQ(rd16(lin(PSP - 1, 3)), RT_TOP_SEG - PSP);
-    puts("exec: MZ loaded and relocated, PSP and MCBs as the reference builds them");
+    puts("exec: MZ loaded (in two reads) and relocated, PSP and MCBs as the reference builds them");
 }
 
 /* PIT: channel 0 reprogrammed (mode 3, divisor 2000h), counter latches of channels 0 and 2
@@ -512,10 +558,6 @@ static void test_dac(void)
 /* Chained mode 13h: the mode set presents the whole frame; a marked row presents only its
  * changed 32-pixel groups, the pixels in order; marked rows without a change present
  * nothing. */
-struct vram_row { uint16_t lo, hi; };
-extern struct vram_row rt_vram_rows[200];
-extern uint16_t rt_vram_top, rt_vram_bottom;
-
 static void mark(uint16_t y, uint16_t lo, uint16_t hi)
 {
     rt_vram_rows[y].lo = lo;
@@ -554,6 +596,37 @@ static void test_chained(void)
     rt_video_flush();
     CHECK_EQ(presents, 2);
     puts("chained: only changed groups presented, pixels in order");
+}
+
+/* RT_PALETTE_ROWS: a DAC block set (AX=1012h) presents the rows stored before it first,
+ * then the palette; without it the rows wait (no present). */
+static void test_palrows(void)
+{
+    start();
+    rt_r.ax = 0x0013;
+    rt_int10();
+    rt_video_flush();
+    int seen = presents;
+    wr8(0xa0000 + 20 * 320 + 100, 0x42);
+    mark(20, 100, 101);
+    put_string(0x500, "\x01\x02\x03");
+    rt_r.ax = 0x1012;
+    rt_r.bx = 1;
+    rt_r.cx = 1;
+    rt_r.dx = 0x500;
+    G_ES = 0;
+    int pal = palettes;
+    rt_int10();
+    CHECK_EQ(palettes, pal + 1);
+    CHECK_EQ(rt_dac[3], 1);
+#if RT_PALETTE_ROWS
+    CHECK_EQ(presents, seen + 1);
+    CHECK_EQ(present_palettes, pal);
+    CHECK_EQ(rt_vram_bottom, 0);
+#else
+    CHECK_EQ(presents, seen);
+#endif
+    puts("palrows: the rows stored before a palette change presented before it");
 }
 
 /* INT 21h file services in the game directory: open by absolute and relative path, read,
@@ -833,11 +906,260 @@ static void test_fmfx(void)
     puts("fmfx: nine additive channels at full level mixed without overflow");
 }
 
+/* audio/file_buffer.c over a file in memory: its raw calls counted. */
+static uint8_t fb_file[FILE_BUFFER_BYTES + 100];
+static uint32_t fb_at, fb_reads, fb_frees;
+static int fb_fail;
+int32_t file_buffer_raw_read(int32_t f, void *dst, uint32_t n)
+{
+    (void)f;
+    ++fb_reads;
+    if (fb_fail) {
+        return -1;
+    }
+    uint32_t left = (uint32_t)sizeof fb_file - fb_at, k = n < left ? n : left;
+    memcpy(dst, fb_file + fb_at, k);
+    fb_at += k;
+    return (int32_t)k;
+}
+int32_t file_buffer_raw_seek(int32_t f, int32_t offset, int32_t whence)
+{
+    (void)f;
+    int64_t to = whence == 0 ? offset : whence == 1 ? (int64_t)fb_at + offset : (int64_t)sizeof fb_file + offset;
+    if (to < 0 || to > (int64_t)sizeof fb_file) {
+        return -1;
+    }
+    fb_at = (uint32_t)to;
+    return (int32_t)fb_at;
+}
+uint8_t *file_buffer_raw_alloc(void) { return malloc(FILE_BUFFER_BYTES); }
+void file_buffer_raw_free(uint8_t *data) { ++fb_frees; free(data); }
+
+/* A read as a platform's plat_read makes it: the buffer's bytes, the end mark, the fill. */
+static int32_t fb_read(struct file_buffer *b, uint8_t *dst, uint32_t n)
+{
+    uint32_t got = file_buffer_take(b, dst, n);
+    if (got == n || file_buffer_ended(b)) {
+        return (int32_t)got;
+    }
+    return file_buffer_fill(b, 0, dst, got, n);
+}
+
+/* The read-ahead: a read the buffer finishes at the file's end makes one raw read
+ * (FILE_BUFFER_EOF_STOP: none for 0 bytes past the end), and later reads there none; a
+ * failed direct read leaves no end mark; file_buffer_release puts the real position back
+ * at the game's and frees the memory (FILE_BUFFER_RELEASE). */
+static void test_filebuf(void)
+{
+    static uint8_t dst[FILE_BUFFER_BYTES];
+    struct file_buffer b = {0};
+    for (uint32_t k = 0; k < sizeof fb_file; ++k) {
+        fb_file[k] = (uint8_t)(k * 7 + 1);
+    }
+    file_buffer_open(&b);
+    CHECK_EQ(fb_read(&b, dst, 200), 200);
+    CHECK_EQ(fb_reads, 1);
+    CHECK(dst[199] == fb_file[199]);
+    CHECK_EQ(file_buffer_seek(&b, 0, (int32_t)sizeof fb_file - 50, 0), sizeof fb_file - 50);
+    CHECK_EQ(fb_read(&b, dst, 200), 50);
+    CHECK(dst[49] == fb_file[sizeof fb_file - 1]);
+#if FILE_BUFFER_EOF_STOP
+    CHECK_EQ(fb_reads, 2);          /* the short read only, no read of 0 bytes after it */
+#endif
+    uint32_t reads = fb_reads;
+    CHECK_EQ(fb_read(&b, dst, 10), 0);
+    CHECK_EQ(fb_reads, reads);      /* at the end: no raw read */
+    CHECK(file_buffer_ended(&b));
+#if FILE_BUFFER_EOF_STOP
+    fb_fail = 1;
+    CHECK_EQ(file_buffer_fill(&b, 0, dst, 0, FILE_BUFFER_BYTES), -1);
+    CHECK(!file_buffer_ended(&b));  /* an error is not the end */
+    fb_fail = 0;
+#endif
+#if FILE_BUFFER_RELEASE
+    CHECK_EQ(file_buffer_seek(&b, 0, 0, 0), 0);
+    CHECK_EQ(fb_read(&b, dst, 300), 300);
+    CHECK(fb_at > 300);             /* the raw position ahead of the game's */
+    uint32_t frees = fb_frees;
+    CHECK_EQ(file_buffer_release(&b, 0), 0);
+    CHECK_EQ(fb_at, 300);
+    CHECK_EQ(fb_frees, frees + 1);
+    CHECK(b.data == 0);
+    CHECK_EQ(fb_read(&b, dst, 10), 10);
+    CHECK(dst[9] == fb_file[309]);
+#endif
+    file_buffer_close(&b);
+    puts("filebuf: the read-ahead stops at the file's end, releases its memory");
+}
+
+#if RT_DEV_EGA
+static void ega_out16(uint32_t port, uint8_t index, uint8_t v) { rt_port_out(port, (uint32_t)v << 8 | index, 16); }
+static void ega_put(uint32_t off, uint8_t v) { wr8(0xa0000 + off, v); rt_ega_write_c(0xa0000 + off, 1); }
+static uint8_t ega_get(uint32_t off) { rt_ega_read_c(0xa0000 + off, 1); return rd8(0xa0000 + off); }
+
+/* The EGA's mode 0Eh (ega.c, video.c): the mode set's registers, DAC and 16 colours; write
+ * modes 0-2 through the map mask, the bit mask and the latches a read loads; read modes 0
+ * and 1; a store marks page 0's row in bytes and none past it; a rep stosb; the present of
+ * the marked bytes in words, from the planes; the attribute palette (AX=1002h) after the
+ * stored rows; a register outside the surface and a store outside a driver call stop. */
+static void test_ega(void)
+{
+    start();
+    rt_ega = 1;
+    rt_r.ax = 0x000e;
+    rt_int10();
+    CHECK_EQ(rd8(0x449), 0x0e);
+    CHECK_EQ(rt_ega_regs.map_mask, 0x0f);
+    CHECK_EQ(rt_ega_regs.attr[9], 0x11);
+    CHECK(last_colours[6 * 3] == 0x2a && last_colours[6 * 3 + 1] == 0x15 && last_colours[6 * 3 + 2] == 0);
+    CHECK(last_colours[8 * 3] == 0x15 && last_colours[8 * 3 + 1] == 0x15 && last_colours[8 * 3 + 2] == 0x15);
+    rt_video_flush();
+    rt_vram_top = 200;
+    rt_vram_bottom = 0;
+    for (int r = 0; r < 200; ++r) {
+        rt_vram_rows[r].hi = 0;
+    }
+    rt_vdrv_depth = 1;
+    ega_out16(0x3c4, 2, 0x05);                  /* write mode 0, planes 0 and 2 */
+    ega_put(0, 0xaa);
+    CHECK(rt_ega_planes[0] == 0xaa && rt_ega_planes[0x10000] == 0 && rt_ega_planes[0x20000] == 0xaa &&
+          rt_ega_planes[0x30000] == 0);
+    ega_out16(0x3c4, 2, 0x0f);
+    ega_out16(0x3ce, 8, 0x0f);                  /* bit mask: the latches elsewhere */
+    CHECK_EQ(ega_get(0), 0xaa);
+    ega_put(0, 0xff);
+    CHECK(rt_ega_planes[0] == 0xaf && rt_ega_planes[0x10000] == 0x0f && rt_ega_planes[0x20000] == 0xaf &&
+          rt_ega_planes[0x30000] == 0x0f);
+    ega_out16(0x3ce, 5, 1);                     /* write mode 1: the latches */
+    (void)ega_get(0);
+    ega_put(1, 0x00);
+    CHECK(rt_ega_planes[1] == 0xaf && rt_ega_planes[0x10001] == 0x0f && rt_ega_planes[0x30001] == 0x0f);
+    ega_out16(0x3ce, 5, 2);                     /* write mode 2: colour 9 */
+    ega_out16(0x3ce, 8, 0xff);
+    ega_put(2, 0x09);
+    CHECK(rt_ega_planes[2] == 0xff && rt_ega_planes[0x10002] == 0 && rt_ega_planes[0x20002] == 0 &&
+          rt_ega_planes[0x30002] == 0xff);
+    ega_out16(0x3ce, 4, 3);                     /* read map 3 */
+    CHECK_EQ(ega_get(2), 0xff);
+    ega_out16(0x3ce, 4, 1);
+    CHECK_EQ(ega_get(2), 0x00);
+    rt_ega_regs.mode = 8;                       /* read mode 1: colour compare (not a guest value) */
+    rt_ega_regs.color_compare = 0x09;
+    rt_ega_regs.color_dont_care = 0x0f;
+    CHECK_EQ(ega_get(2), 0xff);
+    CHECK_EQ(ega_get(0), 0x00);
+    rt_ega_regs.color_dont_care = 0x01;
+    CHECK_EQ(ega_get(0), 0xaf);
+    rt_ega_regs.mode = 0;
+    rt_ega_regs.color_dont_care = 0x0f;
+    ega_put(5 * 80 + 10, 0x81);
+    ega_put(16000, 0x01);                       /* page 1: no mark */
+    CHECK(rt_vram_rows[0].lo == 0 && rt_vram_rows[0].hi == 3);
+    CHECK(rt_vram_rows[5].lo == 10 && rt_vram_rows[5].hi == 11);
+    CHECK(rt_vram_top == 0 && rt_vram_bottom == 6);
+    G_ES = 0xa000;                              /* rep stosb of 5Ah at A000:0100, 4 bytes */
+    G_DF = 0;
+    rt_r.ax = 0x5a;
+    rt_r.cx = 4;
+    rt_r.di = 0x100;
+    CHECK_EQ(rt_ega_string_c(1 | 1 << 8 | 1 << 16), 1);
+    CHECK(rt_r.cx == 0 && rt_r.di == 0x104 && rt_ega_planes[0x103] == 0x5a && rt_ega_planes[0x30103] == 0x5a);
+    rt_r.cx = 4;
+    rt_r.di = 0x100;
+    G_ES = 0x1000;
+    CHECK_EQ(rt_ega_string_c(1 | 1 << 8 | 1 << 16), 0);
+    rt_vdrv_depth = 0;
+    int seen = presents;
+    rt_present_due = 1;
+    rt_video_publish();
+    CHECK_EQ(presents, seen + 1);
+    CHECK_EQ(last_n, 3);
+    CHECK(last_rects[0].x0 == 0 && last_rects[0].x1 == 4 && last_rects[0].y0 == 0 && last_rects[0].y1 == 1);
+    CHECK(last_rects[1].x0 == 16 && last_rects[1].x1 == 20 && last_rects[1].y0 == 3 && last_rects[1].y1 == 4);
+    CHECK(last_rects[2].x0 == 10 && last_rects[2].x1 == 12 && last_rects[2].y0 == 5 && last_rects[2].y1 == 6);
+    CHECK(last_frame[0] == 0xaf && last_frame[16000] == 0x0f && last_frame[3 * 16000 + 2] == 0xff &&
+          last_frame[5 * 80 + 10] == 0x81);
+    rt_vdrv_depth = 1;
+    ega_put(7 * 80, 0x10);
+    rt_vdrv_depth = 0;
+    for (uint32_t k = 0; k < 17; ++k) {
+        wr8(0x600 + k, (uint8_t)(k < 8 ? k : k < 16 ? 0x30 + k : 0));
+    }
+    rt_r.ax = 0x1002;
+    rt_r.dx = 0x600;
+    G_ES = 0;
+    int pal = palettes;
+    rt_int10();
+    CHECK_EQ(rt_ega_regs.attr[8], 0x38);
+    CHECK_EQ(palettes, pal + 1);
+#if RT_PALETTE_ROWS
+    CHECK_EQ(presents, seen + 2);
+    CHECK_EQ(present_palettes, pal);
+#endif
+    STOPS(ega_out16(0x3c4, 1, 0x01));
+    STOPS(ega_put(3, 0x00));                    /* outside a driver call */
+    puts("ega: write modes, latches, read modes, marks in bytes, the present, the attribute palette");
+}
+
+/* INT 33h AX=3 in mode 0Eh: the position as it is (no cell); mode 13h rounds x to even,
+ * text mode to the 8-pixel cell. */
+static void test_egamouse(void)
+{
+    start();
+    rt_ega = 1;
+    rt_r.ax = 0x000e;
+    rt_int10();
+    rt_r.ax = 0x0004;
+    rt_r.cx = 13;
+    rt_r.dx = 7;
+    rt_int33();
+    rt_r.ax = 0x0003;
+    rt_int33();
+    CHECK(rt_r.cx == 13 && rt_r.dx == 7);
+    rt_r.ax = 0x0013;
+    rt_int10();
+    rt_r.ax = 0x0003;
+    rt_int33();
+    CHECK(rt_r.cx == 12 && rt_r.dx == 7);
+    wr8(0x449, 0x03);
+    rt_r.ax = 0x0003;
+    rt_int33();
+    CHECK(rt_r.cx == 8 && rt_r.dx == 0);
+    puts("egamouse: mode 0Eh's position has no cell");
+}
+
+/* RT_PRESENT_PATCH, mode 13h: the marked rows presented as they are (whole 32-pixel groups,
+ * changed or not), the view guest memory itself (pixel i at view[-1 - i]), no patch
+ * without the pointer. */
+static void test_patch(void)
+{
+    start();
+    rt_r.ax = 0x0013;
+    rt_int10();
+    rt_video_flush();
+    int seen = presents;
+    wr8(0xa0000 + 10 * 320 + 40, 0x77);
+    mark(10, 40, 41);
+    mark(11, 0, 1);
+    rt_video_flush();
+    CHECK_EQ(presents, seen + 1);
+    CHECK_EQ(last_n, 2);
+    CHECK(last_rects[0].x0 == 32 && last_rects[0].x1 == 64 && last_rects[0].y0 == 10 && last_rects[0].y1 == 11);
+    CHECK(last_rects[1].x0 == 0 && last_rects[1].x1 == 32 && last_rects[1].y0 == 11);
+    CHECK_EQ(last_frame[-1 - (10 * 320 + 40)], 0x77);
+    CHECK(last_patch == 0);
+    puts("patch: marked rows from the view itself");
+}
+#endif
+
 static const struct { const char *name; void (*run)(void); } tests[] = {
     {"exec", test_exec}, {"pit", test_pit}, {"irq0", test_irq0}, {"kbc", test_kbc},
     {"gameport", test_gameport}, {"opl", test_opl}, {"dac", test_dac},
     {"chained", test_chained}, {"frame", test_frame}, {"files", test_files}, {"memory", test_memory},
-    {"int20", test_int20}, {"fmfx", test_fmfx},
+    {"int20", test_int20}, {"fmfx", test_fmfx}, {"filebuf", test_filebuf}, {"palrows", test_palrows},
+#if RT_DEV_EGA
+    {"ega", test_ega}, {"egamouse", test_egamouse}, {"patch", test_patch},
+#endif
 };
 
 int main(int argc, char **argv)

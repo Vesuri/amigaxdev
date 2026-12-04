@@ -5,6 +5,11 @@
  * file is empty. */
 
 #ifdef RT_PORT_DATA_MACHINE
+#if RT_COMMAND_TAIL
+/* PLACEHOLDER: the launch's command tail (a space, then single-character arguments one
+ * space apart); port_config.h's RT_COMMAND_TAIL_HOOK may adjust it at start. */
+RT_ALIGNED static char command_tail[] = " A B";
+#endif
 /* PLACEHOLDER: the reference shell's environment, an empty string, the count word and the
  * program path. */
 static const char environment[] =
@@ -22,6 +27,7 @@ static const struct { uint8_t vector; uint16_t seg, off; } vectors[] = {
     {0x74, RT_BIOS_INT74_SEG, RT_BIOS_INT74_OFF},
 };
 
+#if RT_BIOS_DATA
 /* PLACEHOLDER: the BIOS data area's non-zero runs (equipment, 640 KiB, the keyboard
  * buffer, text mode 3 and its CRTC base 03D4h). */
 static const struct { uint16_t at; uint8_t n; uint8_t bytes[5]; } bda[] = {
@@ -32,9 +38,12 @@ static const struct { uint16_t at; uint8_t n; uint8_t bytes[5]; } bda[] = {
     {0x449, 2, {0x03, 0x50}},
     {0x463, 2, {0xd4, 0x03}},
 };
+#endif
 
+#if RT_BIOS_CONFIG
 /* PLACEHOLDER: INT 15h AH=C0h's table at RT_BIOS_CONFIG_SEG:0000. */
 static const uint8_t config_table[] = {0x08, 0x00, RT_BIOS_MODEL, 0x00, 0x01, 0x70, 0x40, 0x00, 0x00, 0x00};
+#endif
 #endif
 
 #ifdef RT_PORT_DATA_PORTS

@@ -1,7 +1,7 @@
 /* I/O ports as devices of the reference machine: PIC, PIT and the OPL2 (at RT_OPL_BASE), and
  * those a port selects (port.h RT_DEV_*): the keyboard controller, port 61h, the OPL timers,
- * the gameport, the Sound Blaster DSP and its DMA channel 1; the VGA registers (vga.c) and
- * the DAC and input status. Any other port stops. */
+ * the gameport, the Sound Blaster DSP and its DMA channel 1; the VGA registers (vga.c) or
+ * the EGA's (ega.c), and the DAC and input status. Any other port stops. */
 #include "runtime.h"
 #include "platform.h"
 
@@ -25,23 +25,25 @@ int rt_pic_masked(uint8_t irq)
  * and the lo/hi toggle; channel 0's reload (0 = 65536) sets the tick rate.
  * BIOS start state: all channels lo/hi. */
 static uint8_t pit_access[3] = {3, 3, 3}, pit_high[3];
+#if RT_PIT_LATCHES
 /* Counter latch (control word access 0): the count plat_pit_count gave and
  * the bytes of it still to read (2 lo/hi, 1 for access 1 or 2): channel 0
  * (any channel with RT_PIT_LATCH_ANY) latched, then lo and hi read. */
 static uint16_t pit_latched[3];
 static uint8_t pit_latch_left[3];
-static uint16_t pit_reload[3];
+#endif
+RT_ALIGNED static uint16_t pit_reload[3];
 /* The port's PIT hooks (port.h RT_PIT_LATCH_COUNT, RT_PORT_DATA_PIT). */
 #define RT_PORT_DATA_PIT
 #include "port_data.c"
 #undef RT_PORT_DATA_PIT
-uint32_t rt_pit_divisor = 0x10000;
+RT_ALIGNED uint32_t rt_pit_divisor = 0x10000;
 
 /* AdLib: index register, the written OPL2 register file and the key-on
  * edges per channel (fm_paula.c); rt_out8 (rt_entry.s) answers its byte
  * writes. */
 uint8_t rt_opl_index;
-uint8_t rt_opl[256];
+RT_ALIGNED uint8_t rt_opl[256];
 uint8_t rt_opl_keyon[9];
 
 #if RT_DEV_OPL_TIMERS
@@ -100,9 +102,9 @@ static uint8_t opl_status(void)
  * none) stick B's axes never time out and its buttons read released, as the
  * reference's. */
 uint8_t rt_joystick;
-volatile uint16_t rt_joystick_axis[2];
+RT_ALIGNED volatile uint16_t rt_joystick_axis[2];
 volatile uint8_t rt_joystick_buttons;
-static uint16_t joystick_latch[2], joystick_reads;
+RT_ALIGNED static uint16_t joystick_latch[2], joystick_reads;
 #if RT_GAMEPORT_TICKED
 /* A game that counts its reads with IF set keeps a sample only if its tick did not change
  * during the read: which read IRQ0 lands in depends on time, so the reads are numbered
@@ -124,6 +126,11 @@ static uint8_t joystick_in(void)
 static void pit_control(uint8_t v)
 {
     uint8_t ch = v >> 6, access = (v >> 4) & 3;
+#if !RT_PIT_LATCHES
+    if (ch == 3 || access == 0) {
+        rt_stop("PIT read-back or latch command", v, 0);
+    }
+#else
     if (ch == 3) {
         rt_stop("PIT read-back command", v, 0);
     }
@@ -137,6 +144,7 @@ static void pit_control(uint8_t v)
         pit_latch_left[ch] = pit_access[ch] == 3 ? 2 : 1;
         return;
     }
+#endif
     pit_access[ch] = access;
     pit_high[ch] = 0;
 }
@@ -344,6 +352,7 @@ static void dma_out(uint16_t port, uint8_t v)
 }
 #endif
 
+#if RT_PIT_LATCHES
 /* A counter read: the latched count's next byte (lo first in access 3). */
 static uint8_t pit_read(uint8_t ch)
 {
@@ -355,6 +364,7 @@ static uint8_t pit_read(uint8_t ch)
     --pit_latch_left[ch];
     return (uint8_t)(high ? pit_latched[ch] >> 8 : pit_latched[ch]);
 }
+#endif
 
 #if RT_DEV_KBC
 /* The keyboard controller for a game's LED update: status 64h reads 1Ch, with
@@ -451,7 +461,9 @@ uint32_t rt_port_in(uint32_t port, uint32_t width)
 #if RT_DEV_PORT61
         case 0x61: return p61_in();
 #endif
+#if RT_PIT_LATCHES
         case 0x40: case 0x41: case 0x42: return pit_read((uint8_t)(port - 0x40));
+#endif
 #if RT_DEV_DSP
         case 0x22a: case 0x22c: case 0x22e: return dsp_in((uint16_t)port);
 #endif
@@ -461,8 +473,10 @@ uint32_t rt_port_in(uint32_t port, uint32_t width)
 #if RT_DEV_DSP && RT_DSP_OWED
         case 0x226: return 0xff;    /* the reset port reads FFh (a reset's delay loop) */
 #endif
+#if RT_DEV_DAC
         case 0x3c9: return rt_dac_in();
         case 0x3da: return plat_vga_status();
+#endif
 #if RT_DEV_GAMEPORT
 #if RT_GAMEPORT_TICKED
         case 0x201:
@@ -522,7 +536,9 @@ void rt_port_out(uint32_t port, uint32_t value, uint32_t width)
             dma_out((uint16_t)port, v);
             return;
 #endif
+#if RT_DEV_DAC
         case 0x3c7: case 0x3c8: case 0x3c9: rt_dac_out((uint16_t)port, v); return;
+#endif
 #if RT_DEV_GAMEPORT
         case 0x201:                 /* joystick one-shots */
             joystick_latch[0] = rt_joystick_axis[0];
@@ -532,5 +548,10 @@ void rt_port_out(uint32_t port, uint32_t value, uint32_t width)
 #endif
         }
     }
+#if RT_DEV_EGA
+    if (rt_ega && rt_ega_out(port, value, width)) {     /* the EGA's registers (ega.c) */
+        return;
+    }
+#endif
     rt_stop("unsupported port out (port, width)", port, width);
 }

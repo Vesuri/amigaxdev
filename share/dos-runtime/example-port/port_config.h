@@ -104,6 +104,10 @@
 #define RT_FRAME_DRAWN 1
 #define RT_VIDEO_IO_FLUSH 1
 #define RT_VIDEO_QUERIES 1
+#define RT_PRESENT_PATCH 0
+#define RT_PALETTE_ROWS 1          /* rows stored before a palette change shown first */
+#define RT_VIDEO_CHAR_READ 1
+#define RT_VIDEO_ALT_SELECT 1
 #define RT_IRQ_COUNTED 1
 #define RT_DSP_OWED 1
 #define RT_KEY_DRAIN_GUARD 1
@@ -119,6 +123,30 @@
 #define RT_DOS_DOT_PATHS 1
 #define RT_DOS_READ_WORDS 1
 #define RT_DOS_FIND_DIRS 1
+#define RT_DOS_GAME_DIR 1
+#define RT_DOS_RESIZE_JOIN 1
+#define RT_DOS_GET_DTA 1
+#define RT_DOS_BREAK_FLAG 1
+#define RT_COMMAND_TAIL 0
+#define RT_EXEC_WHOLE_PAGES 1
+#define RT_EXEC_BUFFERED 1
+#define RT_BIOS_DATA 1
+#define RT_BIOS_CONFIG 1
+#define RT_INT1A_TICKS 1
+#define RT_KEY_DRAIN_FIRST 1
+#define RT_IRQ_HOLD 1
+#define RT_OVERLAYS_PLINK 0
+#define RT_FAR_RETURN_REDIRECT 1
+#define RT_VRAM_STRAY_AT 1
+#define RT_SHORT_BRANCHES 0
+#define RT_PIT_LATCHES 1
+#define RT_DEV_DAC 1
+#define RT_DEV_EGA 0
+#define RT_KEY_READS 1
+#define RT_KEY_INT15 1
+#define RT_MOUSE_SET_POSITION 1
+#define RT_EMS_MAP_COPY 0
+#define RT_STATICS_ALIGNED 1
 /* The VGA registers the game writes (PLACEHOLDER: the mode set's values). */
 #define RT_VGA_SEQ_MEMORY_OK(v) ((v) == 0x0e)
 #define RT_VGA_GC_MODE_OK(v) ((v) == 0x40)
@@ -143,8 +171,12 @@
 #define FM_EFFECT_TICK_HZ 60.0
 #define FM_EFFECT_FIXES 1          /* the effect render fixes */
 #define FM_STATICS_ALIGNED 1
+#define FM_LEVEL_SHIFT 6
+#define FM_RESERVE_SLOTS 0
 #ifndef FILE_BUFFER_BYTES
 #define FILE_BUFFER_BYTES 16384u
 #endif
+#define FILE_BUFFER_EOF_STOP 1
+#define FILE_BUFFER_RELEASE 1
 
 #endif

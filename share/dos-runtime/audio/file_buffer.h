@@ -22,8 +22,8 @@
 
 /* The buffer's size is the port's measurement (port_config.h FILE_BUFFER_BYTES; a sweep
  * may build other sizes with -DFILE_BUFFER_BYTES). */
-#ifndef FILE_BUFFER_BYTES
-#error "port_config.h: FILE_BUFFER_BYTES is required"
+#if !defined(FILE_BUFFER_BYTES) || !defined(FILE_BUFFER_EOF_STOP) || !defined(FILE_BUFFER_RELEASE)
+#error "port_config.h: FILE_BUFFER_BYTES, FILE_BUFFER_EOF_STOP and FILE_BUFFER_RELEASE are required"
 #endif
 
 struct file_buffer {
@@ -65,5 +65,10 @@ int32_t file_buffer_sync(struct file_buffer *b, int32_t f);
 /* In a window, after a write or a truncation through this handle: pos from the
  * real position. 0, or -1 if it cannot be read. */
 int32_t file_buffer_moved(struct file_buffer *b, int32_t f);
+#if FILE_BUFFER_RELEASE
+/* In a window, before a large allocation: as sync, and the memory freed (the next
+ * fill allocates it again). 0, or -1 if the seek failed (the memory kept). */
+int32_t file_buffer_release(struct file_buffer *b, int32_t f);
+#endif
 
 #endif

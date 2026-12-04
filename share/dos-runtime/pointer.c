@@ -1,7 +1,11 @@
 /* Hardware-sprite pointer (RT_POINTER_SPRITE): while the guest's software pointer is
  * complete in VGA memory at a present, its opaque pixels are replaced in the presented frame
- * by the save buffer's (what the guest's hide restores) and rt_pointer describes it for the
- * platform's sprites; otherwise the frame is VGA memory as it is. Only for a platform that
+ * by the save buffer's (what the guest's hide restores; with RT_PRESENT_PATCH in mode 13h by
+ * rt_pointer_patch, a box over the view, video.c) and rt_pointer describes it for the
+ * platform's sprites; otherwise the frame is VGA memory as it is. In the EGA's mode 0Eh
+ * (RT_DEV_EGA) a logical pixel is hires pixels 2x and 2x + 1 of page 0, each showing the
+ * shape colour's low nibble, and the save buffer holds the two as nibbles, high first.
+ * Only for a platform that
  * shows the sprites (rt_pointer_sprite). Guest addresses: the generated pointer_guest table
  * (data-segment offsets the port annotates), the data segment from the tracker's exit (HLE
  * pointer_tracked).
@@ -33,11 +37,11 @@ extern const uint16_t pointer_guest[];
 
 uint16_t rt_pointer_ds;
 uint8_t rt_pointer_sprite;
-struct rt_pointer rt_pointer;
-uint32_t rt_pointer_field;
-int16_t rt_pointer_predicted[3];
+RT_ALIGNED struct rt_pointer rt_pointer;
+RT_ALIGNED uint32_t rt_pointer_field;
+RT_ALIGNED int16_t rt_pointer_predicted[3];
 
-static volatile struct {
+RT_ALIGNED static volatile struct {
     uint16_t serial;
     int16_t x, y;               /* position at the tracker's last exit */
     int16_t read_x, read_y;     /* the last AX=0Bh motion */
@@ -70,6 +74,81 @@ static int on_screen(int16_t x, int16_t y)
 
 static void adopt(int16_t x, int16_t y);
 
+#if RT_DEV_EGA
+#define BDA_MODE 0x449
+
+/* Mode 0Eh: hires pixel (hx, y) of a page whose plane p is at p * stride. */
+static uint8_t hires(const uint8_t *planes, uint32_t stride, int16_t hx, int16_t y)
+{
+    uint32_t o = (uint32_t)y * 80u + (uint32_t)hx / 8;
+    uint8_t bit = (uint8_t)(7 - hx % 8), c = 0;
+    for (uint32_t p = 0; p < 4; ++p) {
+        c |= (uint8_t)((planes[p * stride + o] >> bit & 1) << p);
+    }
+    return c;
+}
+
+static void set_hires(uint8_t *planes, uint32_t stride, int16_t hx, int16_t y, uint8_t c)
+{
+    uint32_t o = (uint32_t)y * 80u + (uint32_t)hx / 8;
+    uint8_t bit = (uint8_t)(0x80 >> hx % 8);
+    for (uint32_t p = 0; p < 4; ++p) {
+        planes[p * stride + o] = (uint8_t)(c >> p & 1 ? planes[p * stride + o] | bit
+                                                       : planes[p * stride + o] & ~bit);
+    }
+}
+
+/* The guest's draw shows colour p at logical (x, y). */
+static int shows(int ega, int16_t x, int16_t y, uint8_t p)
+{
+    if (ega) {
+        return hires(rt_ega_planes, 0x10000, (int16_t)(2 * x), y) == (p & 0x0f) &&
+               hires(rt_ega_planes, 0x10000, (int16_t)(2 * x + 1), y) == (p & 0x0f);
+    }
+    return rd8(0xa0000u + (uint32_t)(y * 320 + x)) == p;
+}
+#endif
+
+#if RT_PRESENT_PATCH
+/* The save buffer's pixels where the shown pointer is opaque, as the guest's
+ * hide restores them: in mode 0Eh (RT_DEV_EGA) into the frame (16000-byte planes),
+ * in mode 13h into a guest-order box with its top left at (bx, by), stride bytes a row. */
+static void restore(int ega, uint8_t *frame, int16_t bx, int16_t by, uint16_t stride)
+{
+#if !RT_DEV_EGA
+    (void)ega;
+#endif
+    uint32_t image = lin(rt_pointer_ds, rt_pointer.image);
+    uint32_t buffer = lin(rt_pointer_ds, pointer_guest[POINTER_BUFFER]);
+    int16_t w = rt_pointer.w, h = rt_pointer.h, x0 = rt_pointer.x, y0 = rt_pointer.y;
+    for (int16_t r = 0; r < h; ++r) {
+        for (int16_t c = 0; c < w; ++c) {
+            int16_t x = (int16_t)(x0 + c), y = (int16_t)(y0 + r);
+            if (rd8(image + (uint32_t)(r * w + c)) == POINTER_TRANSPARENT || !on_screen(x, y)) {
+                continue;
+            }
+            uint8_t b = rd8(buffer + (uint32_t)(r * w + c));
+#if RT_DEV_EGA
+            if (ega) {
+                set_hires(frame, 16000, (int16_t)(2 * x), y, b >> 4);
+                set_hires(frame, 16000, (int16_t)(2 * x + 1), y, b & 0x0f);
+            } else
+#endif
+            {
+                frame[(y - by) * stride + x - bx] = b;
+            }
+        }
+    }
+}
+
+/* Mode 13h: the masked pixels into a guest-order box at (x0, y0), stride bytes a row
+ * (video.c's patch over the view). */
+void rt_pointer_patch(uint8_t *box, int16_t x0, int16_t y0, uint16_t stride)
+{
+    restore(0, box, x0, y0, stride);
+}
+#endif
+
 #if RT_PRESENT_WINDOW
 void rt_pointer_mask(void)
 #else
@@ -87,9 +166,15 @@ void rt_pointer_mask(uint8_t *frame)
     int16_t x0 = (int16_t)(word(POINTER_X) + word(POINTER_HOT_X));
     int16_t y0 = (int16_t)(word(POINTER_Y) + word(POINTER_HOT_Y));
     uint32_t image = lin(rt_pointer_ds, word(POINTER_IMAGE));
+#if !RT_PRESENT_PATCH
     uint32_t buffer = lin(rt_pointer_ds, pointer_guest[POINTER_BUFFER]);
+#endif
     uint8_t other = POINTER_TRANSPARENT;
+#if RT_DEV_EGA
+    int drawn = 0, ega = rd8(BDA_MODE) == 0x0e;
+#else
     int drawn = 0;
+#endif
     /* Complete: every opaque pixel the draw writes (on screen) holds the shape. */
     for (int16_t r = 0; r < h; ++r) {
         for (int16_t c = 0; c < w; ++c) {
@@ -97,7 +182,11 @@ void rt_pointer_mask(uint8_t *frame)
             if (p == POINTER_TRANSPARENT || !on_screen(x0 + c, y0 + r)) {
                 continue;
             }
+#if RT_DEV_EGA
+            if (!shows(ega, (int16_t)(x0 + c), (int16_t)(y0 + r), p)) {
+#else
             if (rd8(0xa0000u + (uint32_t)((y0 + r) * 320 + x0 + c)) != p) {
+#endif
                 return;
             }
             if (p != POINTER_FILL) {
@@ -114,6 +203,10 @@ void rt_pointer_mask(uint8_t *frame)
     }
     for (int16_t r = 0; r < h; ++r) {
         for (int16_t c = 0; c < w; ++c) {
+#if RT_PRESENT_PATCH
+            /* the masked pixels: rt_pointer_patch, in mode 0Eh restore below */
+            rt_pointer.pixels[r * RT_POINTER_SIZE + c] = rd8(image + (uint32_t)(r * w + c));
+#else
             uint8_t p = rd8(image + (uint32_t)(r * w + c));
             rt_pointer.pixels[r * RT_POINTER_SIZE + c] = p;
             if (p != POINTER_TRANSPARENT && on_screen(x0 + c, y0 + r)) {
@@ -125,6 +218,7 @@ void rt_pointer_mask(uint8_t *frame)
                 frame[(y0 + r) * 320 + x0 + c] = rd8(buffer + (uint32_t)(r * w + c));
 #endif
             }
+#endif
         }
     }
     rt_pointer.masked_x0 = (uint16_t)(x0 < 0 ? 0 : x0);
@@ -144,6 +238,13 @@ void rt_pointer_mask(uint8_t *frame)
     masked = 1;
 #endif
     rt_pointer_field = rt_fields;
+#if RT_DEV_EGA
+    if (ega) {
+        restore(1, frame, 0, 0, 0);
+    }
+#elif RT_PRESENT_PATCH
+    (void)frame;
+#endif
     adopt((int16_t)word(POINTER_X), (int16_t)word(POINTER_Y));
 }
 

@@ -14,10 +14,36 @@ G_DS	equ	1
 G_DF	equ	12
 	endif
 
+; Helper conditions (macros: no symbol). IRQ_ENTRIES: another interrupt entry than IRQ0's
+; shares irq_interrupt (the entry in a3). VIDEO_DEVICE: a video memory device behind
+; A0000h (the planar VGA or the EGA) takes the device sites' entries.
+	ifmacrod RT_DEV_DSP
+IRQ_ENTRIES	macro
+	endm
+	endif
+	ifmacrod RT_IRQ1_GUEST
+	ifmacrond IRQ_ENTRIES
+IRQ_ENTRIES	macro
+	endm
+	endif
+	endif
+	ifmacrod RT_VIDEO_PLANAR
+VIDEO_DEVICE	macro
+	endm
+	endif
+	ifmacrod RT_DEV_EGA
+	ifmacrond VIDEO_DEVICE
+VIDEO_DEVICE	macro
+	endm
+	endif
+	endif
+
 	xdef	rt_int
 	xdef	rt_irq
 	xdef	rt_irq_back
+	ifmacrod RT_KEY_INT15
 	xdef	rt_irq_done
+	endif
 	xdef	rt_irq_async
 	xdef	rt_irq_async_back
 	xdef	rt_irq_interrupt,rt_irq_interrupt_back
@@ -31,9 +57,13 @@ G_DF	equ	12
 	xdef	rt_exit
 	xdef	rt_exit_guest
 	xdef	rt_bios_int08
+	ifmacrod RT_KEY_INT15
 	xdef	rt_bios_int15
 	xdef	rt_key_hook,rt_key_hook_back
+	endif
+	ifmacrod RT_KEY_READS
 	xdef	rt_idle,rt_idle_poll
+	endif
 	xdef	rt_fault
 	xdef	rt_halt
 	xdef	rt_trap
@@ -68,7 +98,9 @@ G_DF	equ	12
 	xdef	rt_ems_es
 	xdef	rt_ems_es_miss
 	endif
+	ifmacrond RT_EMS_MAP_COPY
 	xdef	rt_ems_seg
+	endif
 	ifmacrod RT_EMS_GUARDS
 	xdef	rt_ems_restore
 	xdef	rt_ems_ds
@@ -77,12 +109,17 @@ G_DF	equ	12
 	endif
 	endif
 	xdef	rt_vdrv_return
+	ifmacrod RT_DEV_EGA
+	xdef	rt_ega_read8,rt_ega_read16,rt_ega_write8,rt_ega_write16,rt_ega_string
+	endif
 
 	xref	rt_r
 	xref	smc_expose
 	xref	smc_seg_limit
 	xref	rt_guest
+	ifmacrod RT_KEY_READS
 	xref	rt_idle_cs,rt_idle_ip,rt_idle_posted
+	endif
 	xref	rt_entry_cs
 	xref	rt_entry_ip
 	xref	rt_deliver_cs
@@ -94,9 +131,11 @@ G_DF	equ	12
 	endif
 	xref	rt_irq_c
 	xref	rt_bios_int08_c
+	ifmacrod RT_KEY_INT15
 	xref	rt_bios_int15_c
 	xref	rt_key_hook_enter
 	xref	rt_key_hook_leave
+	endif
 	xref	rt_fault_c
 	xref	rt_halt_c
 	xref	rt_trap_c
@@ -106,7 +145,9 @@ G_DF	equ	12
 	xref	rt_ret_mismatch_c
 	xref	rt_stop_unknown_c
 	xref	rt_vram_rows
+	ifmacrond RT_EMS_MAP_COPY
 	xref	rt_ems_segments
+	endif
 	ifmacrod RT_EMS_GUARDS
 	xref	rt_ems_es_c
 	xref	rt_ems_restore_c
@@ -223,7 +264,11 @@ deliver_or_return_all:
 	move.l	d0,-(a7)
 	bsr	load_regs
 	move.l	(a7)+,d7
+	ifmacrod RT_FAR_RETURN_REDIRECT
 	bne.s	deliver_int
+	else
+	bne.s	deliver_guest
+	endif
 rt_exit:	; back to generated code (a host harness: service returns)
 	ifmacrod RT_REPLAY
 	jsr rt_replay_return
@@ -251,6 +296,7 @@ int67:
 .all:	moveq	#0,d0
 	bra	deliver_or_return_all
 	endif
+	ifmacrod RT_FAR_RETURN_REDIRECT
 deliver_int:	; a software interrupt's guest handler: its IRET may return elsewhere
 	move.l	d7,-(a7)		; (an overlay manager's INT re-runs the stub entry,
 	moveq	#0,d6			; or enters the overlay at a redirected return):
@@ -266,6 +312,7 @@ deliver_int:	; a software interrupt's guest handler: its IRET may return elsewhe
 	jsr rt_replay_return
 	endif
 	bra	rt_ret_far_mismatch
+	endif
 deliver_guest:	; d7 = CS << 16 | IP of the pushed frame; the handler's IRET pops it
 	move.l	d7,-(a7)
 	moveq	#0,d6
@@ -275,7 +322,11 @@ deliver_guest:	; d7 = CS << 16 | IP of the pushed frame; the handler's IRET pops
 	movea.l	rt_deliver_code,a0	; rt_lookup's far entry (deliver)
 	jsr	(a0)
 	cmp.l	(a7),d7
+	ifmacrod RT_FAR_RETURN_REDIRECT
 	bne	rt_ret_far_stop		; a hardware interrupt comes back where it struck
+	else
+	bne	rt_ret_far_mismatch	; the handler comes back where it struck
+	endif
 	addq.l	#4,a7
 rt_exit_guest:
 	ifmacrod RT_REPLAY
@@ -319,8 +370,10 @@ rt_irq_back:				; back at the poll point (host run: next interrupt)
 	rts
 irq_done:
 	subq.b	#1,rt_irq_mask
+	ifmacrod RT_KEY_INT15
 rt_irq_done:				; BIOS handlers only (host run: a service in the
-	rts				; keyboard intercept starts a new interval)
+	endif				; keyboard intercept starts a new interval)
+	rts
 
 ; IRQ0: the guest handler of IVT 08h on the private
 ; guest stack IRQ_SS:IRQ_SP (runtime.h RT_IRQ_SS/RT_IRQ_SP) below a frame whose
@@ -390,8 +443,10 @@ rt_irq7_interrupt:
 	endif
 rt_irq_interrupt:
 	movem.l	d2-d7/a2-a6,-(a7)
+	ifmacrod IRQ_ENTRIES
 	lea	rt_irq0_enter,a3
 irq_interrupt:
+	endif
 	movea.l	rt_guest,a6
 	st	rt_irq0_running
 	st	rt_irq_interrupting
@@ -410,7 +465,11 @@ irq_interrupt:
 	move.l	(a1)+,(a0)+
 	move.w	#IRQ_SS,G_SS(a6)
 	move.w	#IRQ_SP,rt_r+8
+	ifmacrod IRQ_ENTRIES
 	jsr	(a3)			; rt_irq0_enter, rt_irq7_enter or rt_irq1_enter
+	else
+	jsr	rt_irq0_enter
+	endif
 	lea	rt_r,a0
 	movem.w	(a0),d0-d5/a4-a5
 	eori.w	#$7fff,d4
@@ -444,6 +503,7 @@ rt_bios_int08:
 	move.l	(a7)+,d7
 	rts
 
+	ifmacrod RT_KEY_INT15
 ; The BIOS INT 15h, reached by a guest INT 15h intercept chaining to the
 ; vector it replaced (jmp far): AH=4Fh, then IRET; d7.l = popped CS:IP.
 rt_bios_int15:
@@ -496,7 +556,9 @@ rt_key_hook_back:			; (host run: the handler returned)
 	lea	32(a7),a7
 	movem.l	(a7)+,d2-d7/a2-a6
 	rts
+	endif
 
+	ifmacrod RT_KEY_READS
 ; DOS's console wait in sync builds (input.c rt_key_wait), C calling
 ; convention, from a service with rt_r current: the interrupts the reference
 ; took in DOSBox-X's INT 28h idle stub (its HLT with IF set), delivered by
@@ -544,6 +606,7 @@ rt_idle_poll:				; (host run: the reference's next idle interrupt)
 	and.b	rt_idle_posted,d0
 	movem.l	(a7)+,d2-d7/a2-a6
 	rts
+	endif
 
 ; Divide error: d6 = CS << 16 | 0, d7 = IP of the faulting instruction; the
 ; generated code re-executes it after the guest INT 00h handler returns.
@@ -655,7 +718,11 @@ rt_out8:
 	endif
 	ifmacrod RT_OPL_CAPTURE
 	tst.b	rt_sfx_capturing
+	ifmacrod RT_SHORT_BRANCHES
+	bne.s	opl_capture
+	else
 	bne	opl_capture
+	endif
 	endif
 	tst.b	rt_irq0_running
 	bne.s	.opl_pair_done
@@ -877,6 +944,7 @@ rt_ems_ds_leave:
 ; SS), the frame pages its window meets are copied in. Every register kept; the callers
 ; keep the CCR.
 	ifmacrod RT_EMS
+	ifmacrond RT_EMS_MAP_COPY
 rt_ems_seg:
 	movem.l	d0-d1/a0-a1,-(a7)
 	addq.b	#1,rt_irq_mask
@@ -884,6 +952,7 @@ rt_ems_seg:
 	subq.b	#1,rt_irq_mask
 	movem.l	(a7)+,d0-d1/a0-a1
 	rts
+	endif
 	endif
 	ifmacrod RT_EMS_GUARDS
 ; A restore row's POP DS loaded D001h or above (the port's listed restores):
@@ -922,6 +991,7 @@ dispatch:
 ; an overlay manager may redirect the returns into an overlay it moves or evicts,
 ; so it continues there through the far rows (rt_dispatch_far stops at an address
 ; without one). The return already left the native frame.
+	ifmacrod RT_FAR_RETURN_REDIRECT
 rt_ret_far_mismatch:
 	moveq	#0,d6
 	swap	d7
@@ -931,6 +1001,10 @@ rt_ret_far_mismatch:
 	bra	rt_dispatch_far
 ; Return site reached with another guest IP (d7) / CS (d6): stops.
 rt_ret_far_stop:
+	else
+; A far return to another site than its call's (CS:IP packed in d7): stops.
+rt_ret_far_mismatch:
+	endif
 	move.l	d7,d6
 	swap	d6
 rt_ret_mismatch:
@@ -946,8 +1020,8 @@ rt_stop_unknown:
 	move.l	d7,-(a7)
 	jsr	rt_stop_unknown_c
 
-; The VGA device entries (vga.c, RT_VIDEO_PLANAR).
-	ifmacrod RT_VIDEO_PLANAR
+; The video memory device entries (vga.c with RT_VIDEO_PLANAR, ega.c with RT_DEV_EGA).
+	ifmacrod VIDEO_DEVICE
 ; VGA memory operands at the video memory sites (the translator's VGA device
 ; lowering): a0 = the operand's first byte (linear address
 ; a6 - a0). A read puts the model's bytes (latches loaded) there before the
@@ -1013,6 +1087,7 @@ ega_done:
 ; offset DI as one long, as vga.c vga_write; DI (and SI) stepped by DF.
 rt_ega_string:
 	move.w	ccr,-(a7)
+	ifmacrod RT_VIDEO_PLANAR
 	tst.b	rt_vga_fast
 	beq	.general
 	cmp.w	#$a000,G_ES(a6)
@@ -1083,6 +1158,7 @@ rt_ega_string:
 .general_d6:
 	move.l	(a7)+,d6
 .general:
+	endif
 	movem.l	d0-d7/a0-a6,-(a7)
 	bsr	save_regs
 	move.l	d7,-(a7)
@@ -1124,11 +1200,15 @@ rt_run_guest:
 ; d6/d7/a0 clobbered.
 rt_vram_mark:
 	tst.w	rt_vdrv_depth
+	ifmacrod RT_VRAM_STRAY_AT
 	bne.s	.inside
 	move.l	(a7),-(a7)		; the generated store's return address,
 	sub.l	#rt_vram_mark,(a7)	; as an offset any build's map names
 	jsr	rt_vram_stray		; video memory outside a driver call
 .inside:
+	else
+	beq.l	rt_vram_stray		; video memory outside a driver call
+	endif
 	movem.l	d0-d2,-(a7)
 	and.l	#$ffff,d7
 	move.l	d7,d0
@@ -1275,6 +1355,12 @@ rt_vdrv_return:
 	jsr	rt_video_publish
 	movem.l	(a7)+,d0-d1/a0-a1
 .inner:	rts
+
+; The port's code after the entries (port_entry.i; native routines that share the
+; generated code's ABI).
+	ifmacrod PORT_ENTRY_TAIL
+	PORT_ENTRY_TAIL
+	endif
 
 
 	section	.bss,bss

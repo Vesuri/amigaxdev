@@ -18,6 +18,14 @@ RT_IRQ1_GUEST	macro
 	endm
 RT_OPL_ADLIB	macro
 	endm
+RT_KEY_READS	macro
+	endm
+RT_KEY_INT15	macro
+	endm
+RT_FAR_RETURN_REDIRECT	macro
+	endm
+RT_VRAM_STRAY_AT	macro
+	endm
 FM_EFFECT_FIXES	macro
 	endm
 

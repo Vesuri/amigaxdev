@@ -8,7 +8,7 @@
  * RT_KEY_E0 for a combined E0-prefixed key. Reference replay can instead
  * supply the prefix and scan byte separately. Each event has one 09h
  * interrupt (89h for a break: the same vector). */
-volatile uint16_t rt_key_ring[RT_KEY_RING];
+RT_ALIGNED volatile uint16_t rt_key_ring[RT_KEY_RING];
 volatile uint8_t rt_key_tail;
 static uint8_t key_head;
 
@@ -156,7 +156,15 @@ static void add_key(uint16_t key)
  * the program's own handler installed they wait for IRQ 1 to it (machine.c
  * rt_irq1_ready, from the platform's tick; RT_KEY_DRAIN_GUARD). With
  * RT_INT67_FAST it returns how many it delivered (machine.c rt_int67_c). */
-#if RT_INT67_FAST
+#if !RT_KEY_INT15
+/* Production: every pending keyboard event (runtime.h), the BIOS's INT 09h taking each. */
+void rt_keyboard_drain(void)
+{
+    while (key_head != rt_key_tail) {
+        rt_keyboard_irq();
+    }
+}
+#elif RT_INT67_FAST
 uint32_t rt_keyboard_drain(uint16_t cs, uint16_t ip)
 {
     uint32_t n = 0;
@@ -185,7 +193,9 @@ void rt_keyboard_drain(uint16_t cs, uint16_t ip)
 }
 #endif
 
+#if RT_KEY_INT15
 static void bios_key(uint8_t scan);
+#endif
 
 #if RT_IRQ1_GUEST
 /* A keyboard event not yet taken (machine.c rt_irq1_ready). */
@@ -195,6 +205,7 @@ int rt_key_pending(void)
 }
 #endif
 
+#if RT_KEY_INT15
 /* The reference BIOS's INT 09h (DOSBox-X CB_IRQ1) for one scan byte: `in
  * al,60h; mov ah,4Fh; stc; int 15h`, then the key unless the INT 15h cleared
  * CF, with the AL it returned. A guest INT 15h handler (a keyboard intercept)
@@ -228,6 +239,7 @@ void rt_keyboard_irq(uint16_t cs, uint16_t ip)
     }
     bios_int09(cs, ip, (uint8_t)ev);
 }
+#endif
 
 #if RT_IRQ1_GUEST
 /* An IRQ 1 the program's own INT 09h handler takes (machine.c): the next
@@ -250,12 +262,29 @@ void rt_keyboard_latch(uint16_t cs, uint16_t ip)
 }
 #endif
 
+#if RT_KEY_INT15
 /* DOSBox-X IRQ1_Handler for one scan byte (US layout, lock keys toggling on
  * release; Pause and Ctrl-Break are not modelled: they stop or pass as plain keys). */
 static void bios_key(uint8_t scan)
 {
     uint8_t f1 = rd8(BDA_SHIFT), f2 = rd8(BDA_FLAGS2), f3 = rd8(BDA_FLAGS3);
     uint8_t e0 = (f3 & 0x02) != 0;
+#define KEY_STOP_ARG scan
+#else
+/* The BIOS INT 09h for one keyboard event (RT_KEY_INT15 0): DOSBox-X IRQ1_Handler, a
+ * combined E0 event in one call (US layout, lock keys toggling on release; Pause and
+ * Ctrl-Break are not modelled: they stop or pass as plain keys). */
+void rt_keyboard_irq(void)
+{
+    if (key_head == rt_key_tail) {
+        return;
+    }
+    uint16_t ev = rt_key_ring[key_head++ % RT_KEY_RING];
+    uint8_t scan = (uint8_t)ev;
+    uint8_t f1 = rd8(BDA_SHIFT), f2 = rd8(BDA_FLAGS2), f3 = rd8(BDA_FLAGS3);
+    uint8_t e0 = (ev & RT_KEY_E0) != 0 || (f3 & 0x02) != 0;
+#define KEY_STOP_ARG ev
+#endif
     uint16_t key;
     switch (scan) {
     case 0xe0: f3 |= 0x02; break;   /* prefix has its own IRQ, but no key */
@@ -316,7 +345,7 @@ static void bios_key(uint8_t scan)
         break;
     case 0x37:
         if (e0) {
-            rt_stop("keyboard: Print Screen", scan, 0);
+            rt_stop("keyboard: Print Screen", KEY_STOP_ARG, 0);
         }
         /* keypad *: a normal key */
         __attribute__((fallthrough));
@@ -349,10 +378,13 @@ static void bios_key(uint8_t scan)
     wr8(BDA_FLAGS2, f2);
     wr8(BDA_FLAGS3, f3);
 }
+#undef KEY_STOP_ARG
 
+#if RT_KEY_READS
 /* The guest's keyboard polls: INT 16h AH=01h, DOS AH=0Bh, console waits (a
  * diagnostic key script paces on them, amiga_platform.c). */
 volatile uint32_t rt_key_polls;
+#endif
 #if RT_KEY_WAITS
 /* Console reads that waited for a key (rt_key_wait; a diagnostic key script's wait step
  * paces on them). */
@@ -380,7 +412,8 @@ uint16_t rt_key_take(void)
  * interrupts the reference took in the idle stub (rt_idle: the host run posts
  * them), on the reference's stack below DOS's INT 21h and INT 28h frames; a
  * wait with none posted and no key is the named stop, as is one inside a
- * handler or a nested service. */
+ * handler or a nested service. (RT_KEY_READS) */
+#if RT_KEY_READS
 uint16_t rt_idle_cs, rt_idle_ip;
 uint8_t rt_idle_posted;
 
@@ -415,7 +448,11 @@ void rt_key_wait(const char *what, uint8_t vector, uint16_t cs, uint16_t ip)
 #else
     --rt_irq_mask;
     while (!rt_key_available()) {
+#if RT_KEY_INT15
         rt_keyboard_drain(cs, ip);
+#else
+        rt_keyboard_drain();
+#endif
     }
     ++rt_irq_mask;
 #endif
@@ -440,11 +477,15 @@ static int enhanced(uint16_t *key)
     }
     return 0;
 }
+#endif
 
 void rt_int16(void)
 {
+#if RT_KEY_READS
     uint16_t key;
+#endif
     switch (AH(rt_r.ax)) {
+#if RT_KEY_READS
     case 0x00:  /* read a key (only after AH=01h found one: an empty buffer stops) */
         for (;;) {
             if (!rt_key_available()) {
@@ -477,6 +518,7 @@ void rt_int16(void)
             *(volatile uint8_t *)&G_IRQ = 1;
         }
         break;
+#endif
     case 0x02:  /* shift flags */
         SET_AL(rt_r.ax, rd8(BDA_SHIFT));
         break;
@@ -515,8 +557,8 @@ static uint8_t mouse_buttons;
 #define MOUSE_POINTER_FIELDS RT_MOUSE_POINTER_FIELDS
 #define MOUSE_MOTION_MAX 2048            /* keeps the scaled product in 32 bits */
 uint8_t rt_mouse_scale;
-static uint32_t mouse_ticks;             /* IRQ0 deliveries at the last AX=0Bh */
-static int32_t mouse_rest_x, mouse_rest_y;
+RT_ALIGNED static uint32_t mouse_ticks;             /* IRQ0 deliveries at the last AX=0Bh */
+RT_ALIGNED static int32_t mouse_rest_x, mouse_rest_y;
 
 static int16_t clamp(int32_t v, int16_t max)
 {
@@ -583,6 +625,11 @@ void rt_int33(void)
         if (rd8(BDA_MODE) == 0x13) {
             rt_r.cx = (uint16_t)mouse_x & 0xfffe;
             rt_r.dx = (uint16_t)mouse_y;
+#if RT_DEV_EGA
+        } else if (rd8(BDA_MODE) == 0x0e) {     /* the EGA's mode 0Eh: no cell */
+            rt_r.cx = (uint16_t)mouse_x;
+            rt_r.dx = (uint16_t)mouse_y;
+#endif
         } else {
             rt_r.cx = (uint16_t)mouse_x & 0xfff8;
             rt_r.dx = (uint16_t)mouse_y & 0xfff8;
@@ -591,10 +638,12 @@ void rt_int33(void)
         rt_video_frame();
 #endif
         break;
+#if RT_MOUSE_SET_POSITION
     case 0x0004:  /* set the position (CX, DX), clamped to the range */
         mouse_x = clamp((int16_t)rt_r.cx, 639);
         mouse_y = clamp((int16_t)rt_r.dx, 199);
         break;
+#endif
     case 0x000b:  /* motion since last call */
         rt_pointer_open();
         mouse_scale();

@@ -20,11 +20,11 @@ static const uint8_t device_refs_at_start[FIRST_FILE_SFT] = RT_DOS_DEVICE_REFS_A
 static uint8_t device_refs[FIRST_FILE_SFT];
 #endif
 
-static int32_t file_of_sft[FILES];   /* platform handle per SFT entry, -1 free */
+RT_ALIGNED static int32_t file_of_sft[FILES];   /* platform handle per SFT entry, -1 free */
 enum file_action { FILE_NONE, FILE_READ, FILE_WRITE };
-static uint8_t file_action[FILES], file_stamped[FILES];
-static uint16_t file_time[FILES], file_date[FILES];
-static uint32_t dos_calendar; /* year:16, month:8, day:8; cached by DOS */
+RT_ALIGNED static uint8_t file_action[FILES], file_stamped[FILES];
+RT_ALIGNED static uint16_t file_time[FILES], file_date[FILES];
+RT_ALIGNED static uint32_t dos_calendar; /* year:16, month:8, day:8; cached by DOS */
 static uint32_t dos_centiseconds(void);
 
 static void stamp_file(uint8_t sft)
@@ -63,7 +63,7 @@ static void set_dta(uint16_t seg, uint16_t off)
 /* DOSBox's search slots are independent of the DTA and its pattern. */
 #define SEARCH_SLOTS 2048
 struct search_name { struct search_name *next; char name[13]; };
-static struct { char directory[80]; struct search_name *remaining; uint8_t active; } searches[SEARCH_SLOTS];
+RT_ALIGNED static struct { char directory[80]; struct search_name *remaining; uint8_t active; } searches[SEARCH_SLOTS];
 static uint16_t next_search;
 
 static void search_free(uint16_t slot)
@@ -192,6 +192,7 @@ static void fail(uint16_t code)
     set_cf(1);
 }
 
+#if RT_DOS_GAME_DIR
 /* The platform's file root is the game directory C:\RT_PORT_DIR, the guest's
  * directory at the launch; AH=3Bh changes the current one.
  * "C:\RT_PORT_DIR\DIR\NAME.EXT" -> "DIR/NAME.EXT" and "NAME.EXT" -> the
@@ -199,7 +200,7 @@ static void fail(uint16_t code)
  * game directory and "." or ".." components stop; with RT_DOS_DOT_PATHS a "."
  * component is dropped and ".." drops the one before it (".." above the game
  * directory and a name that starts with "." still stop). */
-static char current_dir[64];    /* "" (the game directory) or "DIR" */
+RT_ALIGNED static char current_dir[64];    /* "" (the game directory) or "DIR" */
 
 static void path_of(uint32_t a, char *out, int size)
 {
@@ -266,7 +267,26 @@ static void path_of(uint32_t a, char *out, int size)
 #endif
     out[n] = 0;
 }
+#else
+/* "C:\DIR\NAME.EXT" -> "DIR/NAME.EXT", upper case: the drive and the leading separators
+ * dropped, the path relative to the platform's file root (no current directory) */
+static void path_of(uint32_t a, char *out, int size)
+{
+    int n = 0;
+    if (rd8(a) && rd8(a + 1) == ':') {
+        a += 2;
+    }
+    while (rd8(a) == '\\' || rd8(a) == '/') {
+        ++a;
+    }
+    for (uint8_t c; (c = rd8(a)) != 0 && n < size - 1; ++a) {
+        out[n++] = c == '\\' ? '/' : (c >= 'a' && c <= 'z') ? (char)(c - 32) : (char)c;
+    }
+    out[n] = 0;
+}
+#endif
 
+#if RT_DOS_GAME_DIR
 /* AH=3Bh: the current directory DS:DX, a directory that holds files (the
  * platform lists an empty and a missing one alike: either stops); AX = 0 as
  * the reference's. */
@@ -283,6 +303,7 @@ static void change_dir(void)
     rt_r.ax = 0;
     set_cf(0);
 }
+#endif
 
 #if RT_DOS_MAKE_DIR
 /* AH=39h. As DOSBox-X: made, AX = 0005h ("ax destroyed") and CF clear; an
@@ -290,7 +311,7 @@ static void change_dir(void)
  * directory the platform cannot make stops. */
 static void make_dir(void)
 {
-    char path[sizeof current_dir];
+    char path[64];
     struct plat_file_info info;
     path_of(lin(G_DS, rt_r.dx), path, sizeof path);
     if (plat_file_info(path, &info) >= 0) {
@@ -568,7 +589,7 @@ static void read_file(void)
     file_action[sft] = FILE_READ;
     /* Through a buffer: a short read (end of file) must leave the rest of the
      * reversed span untouched. */
-#if RT_DOS_READ_WORDS
+#if RT_DOS_READ_WORDS || RT_STATICS_ALIGNED
     static uint8_t buf[0x1000] __attribute__((aligned(4)));
 #else
     static uint8_t buf[0x1000];
@@ -748,6 +769,7 @@ static void free_memory(void)
 /* AH=4Ah: DOS 5 shrink/grow of the PSP's block with the next MCB. */
 static void resize(uint16_t cs, uint16_t ip)
 {
+#if RT_DOS_RESIZE_JOIN
     /* The block at ES with the free last block after it, if any (a shrink
      * made it), as one: the size it can take; it must end the chain. */
     uint16_t seg = G_ES;
@@ -773,6 +795,26 @@ static void resize(uint16_t cs, uint16_t ip)
         wr8(m, 'Z');
     }
     wr16(m + 3, rt_r.bx);   /* the PSP's memory top stays (DOSBox-X DOS_ResizeMemory) */
+#else
+    /* only a shrink of the last block; the PSP's memory top follows it */
+    uint16_t seg = G_ES;
+    uint32_t m = lin(seg - 1, 0);
+    uint16_t total = rd16(m + 3);
+    if (rd8(m) != 'Z' || rt_r.bx > total) {
+        rt_unsupported("resize other than shrinking the last block", 0x21, cs, ip);
+    }
+    if (rt_r.bx < total) {
+        uint32_t next = lin(seg + rt_r.bx, 0);
+        wr8(next, 'Z');
+        wr16(next + 1, 0);
+        wr16(next + 3, total - rt_r.bx - 1);
+        wr8(m, 'M');
+        wr16(m + 3, rt_r.bx);
+        if (seg == rt_psp()) {
+            wr16(lin(seg, 2), seg + rt_r.bx);
+        }
+    }
+#endif
     rt_r.ax = seg;
     set_cf(0);
 }
@@ -824,7 +866,13 @@ static void read_char(uint16_t cs, uint16_t ip)
         scan_next = 0;
         return;
     }
+#if RT_KEY_READS
     rt_key_wait("console read with no key buffered", 0x21, cs, ip);
+#else
+    if (!rt_key_available()) {
+        rt_unsupported("console read with no key buffered", 0x21, cs, ip);
+    }
+#endif
     uint16_t key = rt_key_take();
     uint8_t c = (uint8_t)key, scan = (uint8_t)(key >> 8);
     if (scan && (c == 0xf0 || c == 0xe0)) {
@@ -1010,7 +1058,9 @@ static void find_first(uint16_t cs, uint16_t ip)
     find_next_entry();
 }
 
+#if RT_DOS_BREAK_FLAG
 static uint8_t break_check;  /* DOS BREAK, off at boot (DOSBox-X: AX=3301h DL=0) */
+#endif
 
 void rt_int21(uint16_t cs, uint16_t ip)
 {
@@ -1023,19 +1073,25 @@ void rt_int21(uint16_t cs, uint16_t ip)
     }
     switch (ah) {
     case 0x0d: break;  /* DOSBox disk reset preserves registers and search slots. */
+#if RT_KEY_READS
     case 0x07:
+#endif
     case 0x08: read_char(cs, ip); break;
     case 0x0b:  /* CON input status */
+#if RT_KEY_READS
         ++rt_key_polls;
+#endif
         SET_AL(rt_r.ax, rt_key_available() ? 0xff : 0x00);
         break;
     case 0x1a:
         set_dta(G_DS, rt_r.dx);
         break;
+#if RT_DOS_GET_DTA
     case 0x2f:  /* current DTA in ES:BX, nothing else changed */
         rt_r.bx = dta_off;
         G_ES = dta_seg;
         break;
+#endif
     case 0x1b:  /* reference: allocation info of drive C: */
         SET_AL(rt_r.ax, RT_DRIVE_CLUSTER_SECTORS);
         rt_r.cx = RT_DRIVE_SECTOR_BYTES;
@@ -1056,6 +1112,7 @@ void rt_int21(uint16_t cs, uint16_t ip)
         SET_AL(rt_r.bx, 0);
         rt_r.cx = 0;
         break;
+#if RT_DOS_BREAK_FLAG
     case 0x33:  /* Ctrl-Break checking: get (AL=0) or set (AL=1) the flag in DL */
         if (AL(rt_r.ax) == 0x00)
             rt_r.dx = (uint16_t)((rt_r.dx & 0xff00) | break_check);
@@ -1064,6 +1121,7 @@ void rt_int21(uint16_t cs, uint16_t ip)
         else
             rt_unsupported("DOS function", 0x21, cs, ip);
         break;
+#endif
 #if RT_DOS_WRITE_STRING
     case 0x09: write_string(); break;
 #endif
@@ -1080,7 +1138,9 @@ void rt_int21(uint16_t cs, uint16_t ip)
 #if RT_DOS_MAKE_DIR
     case 0x39: make_dir(); break;
 #endif
+#if RT_DOS_GAME_DIR
     case 0x3b: change_dir(); break;
+#endif
 #if RT_DOS_GET_DIR
     case 0x47: get_dir(); break;
 #endif

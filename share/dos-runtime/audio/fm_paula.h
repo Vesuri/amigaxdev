@@ -9,7 +9,8 @@
 #include "port_config.h"
 
 #if !defined(FM_EFFECT_TICK_NUM) || !defined(FM_EFFECT_TICK_DEN) || !defined(FM_EFFECT_TAIL_TICKS) || \
-    !defined(FM_EFFECT_TICK_HZ) || !defined(FM_EFFECT_FIXES) || !defined(FM_STATICS_ALIGNED)
+    !defined(FM_EFFECT_TICK_HZ) || !defined(FM_EFFECT_FIXES) || !defined(FM_STATICS_ALIGNED) || \
+    !defined(FM_LEVEL_SHIFT) || !defined(FM_RESERVE_SLOTS)
 #error "port_config.h: an audio constant is missing (port.h lists them)"
 #endif
 
@@ -35,7 +36,8 @@ void fm_init(int8_t *pool, uint32_t bytes);
 /* One field: `opl` the 256 register bytes, `keyon` per channel a count of
  * key-on edges (B0-B8 bit 5 rising), wrapping. mute_mask: bits 0-8 exclude
  * OPL channels owned by samples from every voice (envelopes still advance),
- * FM_RESERVE(v) leaves Paula voice v to a sample (voice[v] silent). Fills
+ * FM_RESERVE(v) leaves Paula voice v to a sample (voice[v] silent); with FM_RESERVE_SLOTS
+ * (port.h) a muted channel of 3v..3v+2 does that for voice v < 3 instead. Fills
  * `voice[FM_VOICES]`. */
 #define FM_RESERVE(v) (1u << (12 + (v)))
 void fm_field(const uint8_t *opl, const uint8_t *keyon, uint16_t mute_mask, struct fm_voice *voice);

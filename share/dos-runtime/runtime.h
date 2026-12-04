@@ -8,6 +8,14 @@
 #include <stdint.h>
 #include "port.h"
 
+/* A static the runtime declares long-aligned with RT_STATICS_ALIGNED (port.h): m68k GCC aligns
+ * 32-bit data to 2, and a misaligned longword costs the 68020 a second bus cycle. */
+#if RT_STATICS_ALIGNED
+#define RT_ALIGNED __attribute__((aligned(4)))
+#else
+#define RT_ALIGNED
+#endif
+
 /* Guest registers in the order rt_entry.s stores them (d0-d5, a4, a5). */
 struct rt_regs {
     uint16_t ax, cx, dx, bx, sp, bp, si, di;
@@ -17,11 +25,11 @@ extern struct rt_regs rt_r;
 extern uint8_t *rt_guest;          /* a6: TOP, guest linear 0 (reversed); state block above */
 
 /* RT_GUEST_BYTES (guest RAM) and RT_EMS_PAGES (EMS logical pages after it, ems.c) are the
- * port's (port_config.h); without RT_EMS there is no EMS store, and with RT_EMS_GUARDS
- * the store holds only the first RT_EMS_STORE_PAGES. */
+ * port's (port_config.h); without RT_EMS there is no EMS store, and with RT_EMS_GUARDS or
+ * RT_EMS_MAP_COPY the store holds only the first RT_EMS_STORE_PAGES. */
 #define RT_STATE_BYTES 16u
 #define RT_EMS_PAGE 0x4000u
-#if RT_EMS && RT_EMS_GUARDS
+#if RT_EMS && (RT_EMS_GUARDS || RT_EMS_MAP_COPY)
 #define RT_EMS_BYTES (RT_EMS_STORE_PAGES * RT_EMS_PAGE)
 #elif RT_EMS
 #define RT_EMS_BYTES (RT_EMS_PAGES * RT_EMS_PAGE)
@@ -62,7 +70,7 @@ static inline void rt_wrote(uint32_t a, uint32_t n)
     }
 }
 /* EMS frame pages are copied in on first access (ems.c): every runtime access that meets
- * the frame reports itself first. */
+ * the frame reports itself first (with RT_EMS_MAP_COPY the map copies them: no report). */
 void rt_ems_touch(uint32_t a, uint32_t n);
 void rt_ems_segments(void);
 #if RT_EMS_GUARDS
@@ -76,7 +84,7 @@ extern uint32_t rt_ems_ds_exits;   /* listed code left with DS at the frame (ems
 void rt_ems_sync(void);
 extern uint16_t rt_ems_mapped[4];
 extern uint8_t rt_ems_live[4];
-#if RT_EMS
+#if RT_EMS && !RT_EMS_MAP_COPY
 static inline void rt_frame(uint32_t a, uint32_t n)
 {
     if (n && a <= 0xeffffu && a + n > 0xe0000u) {
@@ -193,8 +201,12 @@ struct rt_dispatch_row {
 extern const uint32_t dispatch_count;
 extern const struct rt_dispatch_row dispatch_table[];
 extern const uint32_t load_segment;
+#if RT_OVERLAYS_PLINK
+extern const uint32_t overlay_table;     /* the PLINK overlay records' offset in the load module */
+#else
 extern const uint32_t overlay_count;     /* overlays of an overlay manager */
 extern const uint16_t overlay_stubs[];   /* each one's stub segment, id 1 first */
+#endif
 
 /* machine.c */
 uint16_t rt_flags_word(void);
@@ -224,6 +236,18 @@ void rt_video_frame(void);      /* the game's frame boundary (RT_FRAME_MOUSE_POL
  * as the VGA shows them at once (video.c). */
 void rt_video_flush(void);
 void rt_video_start(void);      /* vga.c: the CRTC start address written (a page flip) */
+/* The graphics stores' marks (video.c): per row the changed columns [lo, hi) (hi 0: none)
+ * over rows [top, bottom); pixels in mode 13h (rt_entry.s rt_vram_mark), bytes of page 0
+ * in mode 0Eh (ega.c). A mark outside a driver call stops (rt_vram_stray). */
+struct vram_row { uint16_t lo, hi; };
+extern struct vram_row rt_vram_rows[200];
+extern uint16_t rt_vram_top, rt_vram_bottom;
+extern uint16_t rt_vdrv_depth;
+#if RT_VRAM_STRAY_AT
+void rt_vram_stray(uint32_t at) __attribute__((noreturn));
+#else
+void rt_vram_stray(void) __attribute__((noreturn));
+#endif
 /* The planar VGA (vga.c). rt_vga_planes: 4 x 64 KiB, plane p of offset a at 4a + p, as
  * DOSBox-X's VRAM (allocated long-aligned at the mode set); rt_vga_regs in the order a
  * port's host harness reads them. */
@@ -247,6 +271,22 @@ int rt_vga_out(uint32_t port, uint32_t value, uint32_t width);
 int rt_vga_in(uint32_t port);
 void rt_vga_frame(uint8_t *out);
 int rt_vga_displayable(void);
+#if RT_DEV_EGA
+/* The EGA's mode 0Eh (ega.c, RT_DEV_EGA). rt_ega: set by the platform before rt_start, the
+ * game's EGA version runs (mode 0Eh). rt_ega_planes: 4 x 64 KiB, plane p at p << 16
+ * (allocated at the mode set). rt_ega_regs: in the order a port's host harness reads them. */
+struct rt_ega_regs {
+    uint8_t seq_index, map_mask, gc_index, set_reset, enable_set_reset, color_compare,
+            data_rotate, read_map, mode, misc, color_dont_care, bit_mask;
+    uint8_t latch[4];
+    uint8_t attr[16], overscan;
+};
+extern uint8_t rt_ega;
+extern uint8_t *rt_ega_planes;
+extern struct rt_ega_regs rt_ega_regs;
+void rt_ega_mode(void);
+int rt_ega_out(uint32_t port, uint32_t value, uint32_t width);
+#endif
 void rt_ega_read_c(uint32_t a, uint32_t n);
 void rt_ega_write_c(uint32_t a, uint32_t n);
 int rt_ega_string_c(uint32_t descriptor);
@@ -349,11 +389,17 @@ void rt_bench_watch(void);
 extern volatile uint16_t rt_key_ring[RT_KEY_RING];
 extern volatile uint8_t rt_key_tail;
 void rt_input_init(void);
+#if RT_KEY_INT15
 void rt_keyboard_irq(uint16_t cs, uint16_t ip);
 #if RT_INT67_FAST
 uint32_t rt_keyboard_drain(uint16_t cs, uint16_t ip);
 #else
 void rt_keyboard_drain(uint16_t cs, uint16_t ip);
+#endif
+#else
+/* Without the intercept (RT_KEY_INT15 0) no guest code runs for a key: no CS:IP. */
+void rt_keyboard_irq(void);
+void rt_keyboard_drain(void);
 #endif
 /* RT_IRQ1_GUEST: IRQ 1 to the program's own INT 09h handler, which reads port 60h: the next
  * event's byte latched in the keyboard controller first (ports.c) */
@@ -367,6 +413,7 @@ extern uint8_t rt_hook_al, rt_hook_cf;
 void rt_key_hook(void);
 int rt_guest_vector(uint8_t vector);
 int rt_key_available(void);
+#if RT_KEY_READS
 extern volatile uint32_t rt_key_polls;   /* input.c: the guest's keyboard polls */
 #if RT_KEY_WAITS
 extern volatile uint32_t rt_key_waits;   /* input.c: console reads that waited for a key */
@@ -379,6 +426,7 @@ void rt_key_wait(const char *what, uint8_t vector, uint16_t cs, uint16_t ip);
 int rt_idle(void);
 extern uint16_t rt_idle_cs, rt_idle_ip;
 extern uint8_t rt_idle_posted;
+#endif
 uint16_t rt_key_take(void);
 void rt_int16(void);
 void rt_int33(void);
@@ -433,7 +481,11 @@ extern uint8_t rt_pointer_sprite;    /* set by a platform that shows the pointer
 void rt_pointer_mask(void);     /* into video memory, put back by rt_pointer_unmask */
 void rt_pointer_unmask(void);
 #else
-void rt_pointer_mask(uint8_t *frame);
+void rt_pointer_mask(uint8_t *frame);  /* with RT_PRESENT_PATCH: masked into frame in mode 0Eh only */
+#endif
+#if RT_PRESENT_PATCH
+/* Mode 13h: the masked pixels into a guest-order box at (x0, y0), stride bytes a row. */
+void rt_pointer_patch(uint8_t *box, int16_t x0, int16_t y0, uint16_t stride);
 #endif
 /* Lead (pointer.c): AX=0Bh's motion (input.c), the tracker's exit (HLE pointer_tracked;
  * rt_pointer_predicted: valid, x, y the lead predicted for it, for a host harness), and at
