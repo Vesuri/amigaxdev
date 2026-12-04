@@ -28,13 +28,17 @@ ranges of the file.
 
 from __future__ import annotations
 
+import struct
 from dataclasses import dataclass, field
 
 from . import image, port
 from .decode import DecodeError, Far, Insn, Rel, decode
 
 M = image.M
-DRIVER = port.need("DRIVER")   # the translated loaded driver (port.DRIVER)
+DRIVER = port.get("DRIVER")    # the translated loaded driver (port.DRIVER), or None
+# The overlay scheme (port.OPTIONS["overlays"]): "thunks" (the thunk descent below) or
+# "plink" (the PLINK descent at the end: `call far manager; dw id` before a far jump)
+PLINK = port.OPTIONS["overlays"] == "plink"
 
 
 class CfgError(Exception):
@@ -116,6 +120,8 @@ def ranges(mods: dict[str, M.Module]) -> dict[str, Range]:
 
 
 def seeds(mods: dict[str, M.Module]) -> list[tuple[str, int, str, int | None]]:
+    if PLINK:
+        return plink_seeds(mods)
     out = [(M.ROOT, M.entry(), "MZ entry", None)]
     out += [(M.ROOT, at, "thunk", M.MANAGER_SEG) for at, _, _, _ in M.thunks(mods[M.ROOT].data)]
     for r in image.rows("entries.csv"):
@@ -277,6 +283,8 @@ def ret_jumps() -> dict[tuple[str, int], int]:
 
 def build(mods: dict[str, M.Module] | None = None) -> dict[str, Unit]:
     mods = mods or image.load()
+    if PLINK:
+        return plink_build(mods)
     rs = ranges(mods)
     bases = {n: {r.link_lo >> 4: r.link_lo} for n, r in rs.items()}
     bases[M.ROOT][M.mz(M.REF / M.ROOT)[2][0]] = M.entry()  # MZ entry CS (the manager segment)
@@ -291,6 +299,204 @@ def build(mods: dict[str, M.Module] | None = None) -> dict[str, Unit]:
         d.run()
         grown = {n: {b: min(bases[n].get(b, s), s) for b, s in {**d.far_entries[n], **bases[n]}.items()}
                  for n in bases}
+        if grown == bases:
+            if d.errors:  # only the fixpoint pass knows every code segment
+                raise CfgError("\n".join(sorted(set(d.errors))))
+            return d.units
+        bases = grown
+
+
+# -- overlays="plink" -----------------------------------------------------------
+# Seeds: MZ entry, the model's PLINK thunks, entries.csv, runtime.csv, the switch and
+# traced targets of indirect.csv. A manager call (`call far` the model's MANAGER; `dw
+# id`) skips its inline id and names the overlay of the following `jmp far`. Units are
+# whole files at their link segment; a far target in several overlays' link ranges
+# resolves to the caller's PLINK parent chain. Code segments come from far transfers;
+# an entry seeded without a CS takes the highest far-referenced frame at or below it
+# (an MS C frame paragraph can start up to 15 bytes before its segment), iterated to a
+# fixpoint.
+
+@dataclass
+class _File:
+    """The PLINK unit's one code range: the whole file."""
+    name: str
+
+
+@dataclass
+class PlinkUnit:
+    name: str
+    module: M.Module
+    bases: list[int]
+    insns: dict[int, Insn] = field(default_factory=dict)
+    cs: dict[int, int] = field(default_factory=dict)          # offset -> CS link paragraph
+    manager_calls: dict[int, str] = field(default_factory=dict)  # offset -> overlay named
+    smc_entries: dict[int, str] = field(default_factory=dict)  # region entry -> reason
+    far_targets: dict[int, tuple[str, int]] = field(default_factory=dict)  # site -> (module, offset)
+    seeds: dict[int, str] = field(default_factory=dict)
+
+    def range_at(self, off: int) -> _File:
+        return _File(self.name)
+
+    def segment(self, off: int) -> int:
+        """CS of an entry seeded without one: the highest far-referenced frame at or below."""
+        para = self.module.to_link(off) >> 4
+        return max(b for b in self.bases if b <= para)
+
+    def ip_of(self, off: int) -> int:
+        seg = self.cs[off] if off in self.cs else self.segment(off)
+        return self.module.to_link(off) - seg * 16
+
+    def off_of(self, seg: int, ip: int, at: int | None = None) -> int:
+        return self.module.from_link(seg * 16 + ip)
+
+
+def plink_seeds(mods: dict[str, M.Module]) -> list[tuple[str, int, str, int | None]]:
+    out = [(M.ROOT, M.entry(), "MZ entry", None)]
+    out += [(M.ROOT, at, "PLINK thunk", None) for at, _, _ in M.thunks(mods)]
+    for r in image.rows("entries.csv"):
+        out.append((r["module"], int(r["offset"], 16), r["reason"], None))
+    for r in image.rows("runtime.csv"):
+        out.append((r["module"], int(r["offset"], 16), f"runtime {r['name']}", None))
+    for r in image.rows("indirect.csv"):
+        site = f"{r['module']}+{r['offset']}"
+        for col in ("switch_targets", "traced_targets"):
+            for t in r[col].split():
+                if t == "(isr)":
+                    continue
+                mod, off = t.split("+")
+                out.append((mod, int(off, 16), f"{col[:-8]} {site}", None))
+    return [s for s in out if s[0] in image.SCOPE]
+
+
+class _PlinkDescent:
+    def __init__(self, mods, bases):
+        self.mods = mods
+        self.units = {n: PlinkUnit(n, mods[n], sorted(bases[n])) for n in image.SCOPE}
+        self.by_index = {m.index: m.name for m in mods.values() if m.index >= 0}
+        self.smc = image.smc_regions()
+        self.far_segs = {n: set() for n in image.SCOPE}
+        self.work: list[tuple[str, int, str, int | None]] = []
+        self.body: dict[str, dict[int, int]] = {n: {} for n in image.SCOPE}  # byte -> start
+        self.errors: list[str] = []
+
+    def seed(self, mod, off, why, cs=None):
+        if mod in self.units:
+            self.work.append((mod, off, why, cs))
+            self.units[mod].seeds.setdefault(off, why)
+
+    def ancestors(self, mod):
+        out, m = [], self.mods[mod]
+        while m.flags & 0x1FFF:
+            m = self.mods[self.by_index[(m.flags & 0x1FFF) - 1]]
+            out.append(m.name)
+        return out
+
+    def in_smc(self, mod, off):
+        return any(lo <= off <= hi for lo, hi in self.smc.get(mod, ()))
+
+    def far(self, mod, at, f: Far, ovl):
+        linear = f.seg * 16 + f.off
+        if ovl:
+            t = self.mods[ovl]
+            if not t.link_lo <= linear < t.link_hi:
+                raise CfgError(f"{mod}+{at:05X}: thunk target outside {ovl}")
+            if ovl in self.units:
+                self.far_segs[ovl].add(f.seg)
+                self.seed(ovl, t.from_link(linear), f"thunk {mod}+{at:05X}", f.seg)
+                self.units[mod].far_targets[at] = (ovl, t.from_link(linear))
+            return
+        own = self.mods[mod]
+        if own.link_lo <= linear < own.link_hi:
+            owners = [mod]
+        else:
+            owners = [n for n in M.link_owners(self.mods, linear) if n in self.units]
+            # PLINK keeps a child's parent chain resident: resolve to it.
+            chain = [n for n in self.ancestors(mod) if n in owners]
+            if len(owners) > 1 and chain:
+                owners = chain[:1]
+        if len(owners) > 1:
+            raise CfgError(f"{mod}+{at:05X}: far target {f} ambiguous: {owners}")
+        if owners:
+            self.far_segs[owners[0]].add(f.seg)
+            self.seed(owners[0], self.mods[owners[0]].from_link(linear), f"far {mod}+{at:05X}",
+                      f.seg)
+            self.units[mod].far_targets[at] = (owners[0], self.mods[owners[0]].from_link(linear))
+
+    def run(self):
+        while self.work:
+            try:
+                self.flow(*self.work.pop())
+            except CfgError as e:
+                self.errors.append(str(e))
+
+    def flow(self, mod, off, why, cs):
+        u = self.units[mod]
+        data = u.module.data
+        ovl = None
+        while True:
+            if not u.module.code_start <= off < len(data):
+                raise CfgError(f"{mod}+{off:05X}: flow outside code ({why})")
+            if off in u.insns:
+                if cs is not None and u.cs[off] != cs:
+                    raise CfgError(f"{mod}+{off:05X}: reached with CS {cs:04X} and {u.cs[off]:04X} ({why})")
+                return
+            if self.in_smc(mod, off):
+                u.smc_entries.setdefault(off, why)
+                return
+            if off in self.body[mod]:
+                raise CfgError(f"{mod}+{off:05X}: start inside {mod}+{self.body[mod][off]:05X} ({why})")
+            seg = cs = u.segment(off) if cs is None else cs
+            ip = u.module.to_link(off) - seg * 16
+            if not 0 <= ip < 0x10000:
+                raise CfgError(f"{mod}+{off:05X}: outside CS {seg:04X} ({why})")
+            try:
+                n = decode(data, ip, off)
+            except DecodeError as e:
+                raise CfgError(f"{mod}+{off:05X}: {e} ({why})") from None
+            for k in range(off + 1, off + n.size):
+                if k in u.insns or k in self.body[mod]:
+                    raise CfgError(f"{mod}+{off:05X}: overlaps {mod}+{k:05X} ({why})")
+                self.body[mod][k] = off
+            u.insns[off], u.cs[off] = n, seg
+            nxt = off + n.size
+            why = f"{mod}+{off:05X}"
+            if n.op in ("ret", "retf", "iret", "hlt"):
+                return
+            if n.op in ("callf", "jmpf") and isinstance(n.operands[0], Far):
+                f = n.operands[0]
+                if n.op == "callf" and (f.seg, f.off) == M.MANAGER:
+                    oid, = struct.unpack_from("<H", data, nxt)
+                    ovl = self.by_index[oid - 1]
+                    u.manager_calls[off] = ovl
+                    mgr = self.mods[M.ROOT].from_link(f.seg * 16 + f.off)
+                    self.seed(M.ROOT, mgr, f"PLINK manager {mod}+{off:05X}", f.seg)
+                    u.far_targets[off] = (M.ROOT, mgr)
+                    for k in (nxt, nxt + 1):
+                        self.body[mod][k] = off
+                    off = nxt + 2
+                    continue
+                self.far(mod, off, f, ovl if n.op == "jmpf" else None)
+                if n.op == "jmpf":
+                    return
+            elif n.operands and isinstance(n.operands[0], Rel):
+                self.seed(mod, u.off_of(seg, n.operands[0].target), why, seg)
+                if n.op == "jmp":
+                    return
+            elif n.op in ("jmp", "jmpf"):
+                return
+            off = nxt
+
+
+def plink_build(mods: dict[str, M.Module]) -> dict[str, PlinkUnit]:
+    bases = {n: {0 if n == M.ROOT else mods[n].link_seg} for n in image.SCOPE}
+    bases[M.ROOT].add(M.mz(M.REF / M.ROOT)[2][0])  # MZ entry CS (the PLINK manager segment)
+    start = plink_seeds(mods)
+    while True:
+        d = _PlinkDescent(mods, bases)
+        for s in start:
+            d.seed(*s)
+        d.run()
+        grown = {n: bases[n] | d.far_segs[n] for n in bases}
         if grown == bases:
             if d.errors:  # only the fixpoint pass knows every code segment
                 raise CfgError("\n".join(sorted(set(d.errors))))

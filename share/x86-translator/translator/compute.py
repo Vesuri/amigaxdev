@@ -8,15 +8,17 @@ from typing import NamedTuple
 from .lower import LowerError
 
 
-def forbidden(p, n, ports=False):
+def forbidden(p, n, ports=False, device=False):
     """Diagnostic hooks (REP slices too), sync points other than loop heads (the
 footprint proof: the row would meet the IRQ0 handler's footprint) and external effects; with
 `ports`, a port write (port_write) is no effect. A `row-access` sync point is one the
 proof admitted by a row's excludes (the native declines every entry that could make
-it); like the loop heads, it leaves the sync set once the row is admitted."""
+it); like the loop heads, it leaves the sync set once the row is admitted. With
+`device` (a device row: a frame driver's, hle.csv kind `device`), every port write
+is no effect: the native reproduces the device model's state."""
     return (n in p.diagnostic_hooks or n in getattr(p, 'diagnostic_reps', {}) or
             getattr(p, 'sync', {}).get(n, 'loop') not in ('loop', 'row-access') or
-            effect(p, n) and not (ports and port_write(p, n)))
+            effect(p, n, device) and not (ports and port_write(p, n)))
 
 
 def port_write(p, n):
@@ -31,12 +33,13 @@ the values between."""
             [getattr(o, 'name', None) for o in i.operands] == ['dx', 'al'])
 
 
-def effect(p, n):
+def effect(p, n, device=False):
     """Runtime, device and interrupt-control effects: outside every contract.
-A REP is no effect."""
+A REP is no effect; in a device row (`device`), neither is an OUT."""
     i = p.node_insn(n)
     return (n[1] in p.units[n[0]].manager_calls or
-            i.op in {'in', 'out', 'int', 'int3', 'into', 'iret', 'hlt',
+            (i.op == 'out' and not device) or
+            i.op in {'in', 'int', 'int3', 'into', 'iret', 'hlt',
                      'cli', 'sti', 'popf'} or
             (i.op in {'mov', 'pop'} and i.operands and
              getattr(i.operands[0], 'name', None) == 'ss'))
@@ -67,7 +70,7 @@ class Region(NamedTuple):
 
 
 def validate(p, first, resume, end=None, endpoint=False, exits=(), entries=(), ports=False, start=None,
-             through=()):
+             through=(), device=False):
     """Prove a compute region: resolved flow, no effects, transitively.
 
 Nothing observes a row's intermediate state, so loops are allowed; their heads
@@ -93,7 +96,8 @@ a callee, or any other effect, still rejects. `start` (hex, inclusive; default
 loop bodies lie before it (its RET and its span routines below the entry);
 `first` stays the one hook. An exit in `through` is one the native may also run
 past (it stops there only when it declines what follows): the walk goes on past it,
-so the body holds the code the native runs beyond it.
+so the body holds the code the native runs beyond it. `device` (a device row):
+OUT is admitted anywhere in the body (forbidden).
     """
     tail = p.node_insn(resume)
     if first == resume or tail is None or (not endpoint and tail.op not in RETURNS):
@@ -141,7 +145,7 @@ so the body holds the code the native runs beyond it.
                 raise LowerError(f'compute: unresolved flow {n}')
             if root and (n[0] != first[0] or not low <= n[1] < limit):
                 raise LowerError(f'compute: flow outside the declared range at {n}')
-            if forbidden(p, n, root and ports) or n in p.hle and n != first or n in getattr(p, 'entry_of', {}) \
+            if forbidden(p, n, root and ports, device) or n in p.hle and n != first or n in getattr(p, 'entry_of', {}) \
                     and p.entry_of[n][0] != first:
                 raise LowerError(f'compute: sync point, hook or external effect at {n}')
             nodes.add(n)

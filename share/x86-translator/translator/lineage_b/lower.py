@@ -50,7 +50,18 @@ SEGSLOT = {"es": "G_ES", "ss": "G_SS", "ds": "G_DS"}
 # diagnostic plant (never a release): ES as well, the list ignored, so the fallback
 # carries the game's own ES drawing.
 VRAM_PLANT = bool(port.get("VRAM_PLANT"))
-UNMARKED = ("ds", "es") if VRAM_PLANT else ("ds",)
+# The video model (port.VARIANTS "vram_window"): a store marks rows where its segment's
+# window meets the frame, DS stores outside vram-ds.csv's code and SS stores unmarked;
+# else a store marks rows when its segment is A000h, every store through DS or ES.
+VRAM_WINDOW = port.variant("vram_window")
+ATOMIC_SHIFT = port.variant("atomic_shift")       # memory byte shifts as a CAS loop
+FAR_PAIR_LONG = port.variant("far_pair_long")     # a constant-address far pointer as one long
+FAR_UNWRAPPED = port.variant("far_pointer_unwrapped")  # far CALL/JMP [m]: segment at linear +2
+CHAIN_SIZES = port.variant("dispatch_chain_sizes")     # compare chains size their branches
+FAR_COMPLETE_STOPS = port.variant("far_complete_stops")  # a complete far target set stops on any other
+SMC_WINDOW = port.variant("smc_window")           # the cell cache's dropped-cache hook test
+REP_SHORT_ON = port.variant("lower_rep_short")    # REP MOVS/STOS up to REP_SHORT: the body
+UNMARKED = (("ds", "es") if VRAM_PLANT else ("ds",)) if VRAM_WINDOW else ()
 SZ = {8: "b", 16: "w"}
 # Transfers that may leave listed EMS code (ems-ds.csv): DS is checked first
 # (ems_exit), but for a direct far one into listed code. A near RET returns
@@ -78,13 +89,15 @@ STATE_EQU = (("G_FL", 15), ("G_PF", 14), ("G_AF", 13), ("G_DF", 12), ("G_IF", 11
 LOADSEG = port.LOADSEG  # root load segment of every reference run
 # The translated driver's load and relocation segment: LOADSEG + its modules.csv driver_seg
 DRVSEG = LOADSEG + next(int(r["driver_seg"], 16) for r in image.rows("modules.csv")
-                        if r["module"] == port.need("DRIVER"))
+                        if r["module"] == port.get("DRIVER")) if port.get("DRIVER") else None
 
 
 def segment_equates() -> list[str]:
     """The load segments' equates in program.s and equates.i (support.equates): the
     root's, the driver's and the address of the word that holds the driver's DS (the
-    footprint proof's class G)."""
+    footprint proof's class G). Without a translated driver, the root's alone."""
+    if DRVSEG is None:
+        return [f"LOADSEG\tequ\t${LOADSEG:04x}"]
     from .irq import GAME_DS_SLOT
     mod, para, disp = GAME_DS_SLOT
     return [f"LOADSEG\tequ\t${LOADSEG:04x}", f"DRVSEG\tequ\t${DRVSEG:04x}",
@@ -165,7 +178,9 @@ class Ctx:
     vram_far_inside: bool = False             # its direct far transfer into listed code
     vram_exit_after: bool = False             # a vram-ds.csv range's last instruction
     ems_held: bool = False                    # its ES guard is held from an earlier one (ems_held)
-    driver_call: bool = False                 # jump into the per-frame graphics call (D9; none yet)
+    driver_call: bool = False                 # jump into the per-frame graphics call (D9)
+    manager: bool = False                     # overlays="plink" manager call: return skips `dw id`
+    ega: bool = False                         # EGA_MODULES: ES/DS operands may be EGA memory
     ret_mismatch: str = "rt_ret_mismatch"     # a return check's mismatch branch (emit.py: local)
     ret_jump: int | None = None               # near RET to a pushed continuation: its IP (ret-jumps.csv)
     far_ret_mismatch: str = "rt_ret_far_mismatch"
@@ -574,7 +589,7 @@ class Lowering:
             self.check_reloc(set())
         # an ES store's video check rides on the ES guard where there is one
         # (a store's, and a STOS or MOVS element's without REP: "di")
-        es_marks = [] if not self.c.vram or VRAM_PLANT else \
+        es_marks = [] if not self.c.vram or VRAM_PLANT or not VRAM_WINDOW else \
             ["di"] if op in ("movs", "stos") and not i.rep else \
             [m for m in mem_dests(i) if m.seg == "es"] if op not in STRING_OPS else []
         folded = False
@@ -590,9 +605,15 @@ class Lowering:
             self.vram_exit()
         if self.c.vram and op not in STRING_OPS:
             for m in mem_dests(i):
-                if m.seg != "ss" and (m.seg not in UNMARKED or listed) and not (folded and m.seg == "es"):
+                if not VRAM_WINDOW or m.seg != "ss" and (m.seg not in UNMARKED or listed) \
+                        and not (folded and m.seg == "es"):
                     self.vram_mark(m)
+        ega = self.ega_operand() if self.c.ega else None
+        if ega is not None:
+            self.ega_pre(ega)
         fn()
+        if ega is not None:
+            self.ega_post(ega)
         if "CF" in writes(i)[1] and not self.cf_result:
             self.x_cf = False
         if self.c.code_regions:
@@ -873,11 +894,16 @@ class Lowering:
             self.sub_const(-(disp + delta + word + 1), "d6")    # exact: the region lies inside
             self.e(f"cmp.w #{hx(n + word + 1)},d6")
             src = self.i.operands[1] if self.i.op == "mov" and not word else None
-            self.e(f"bcc {back}")
+            if SMC_WINDOW:
+                self.e(f"bcc {back}")
+            else:
+                self.e(f"{'bcc' if isinstance(src, (Imm, Reg)) else 'bcs'} "
+                       f"{back if isinstance(src, (Imm, Reg)) else cold}")
             if not isinstance(src, (Imm, Reg)):
-                # A dropped cache (`_plant` 0): the hook changes nothing (smc.py _hooks)
-                self.e(f"tst.w {lab}_plant")
-                self.e(f"bne {cold}")
+                if SMC_WINDOW:
+                    # A dropped cache (`_plant` 0): the hook changes nothing (smc.py _hooks)
+                    self.e(f"tst.w {lab}_plant")
+                    self.e(f"bne {cold}")
             elif isinstance(src, Imm) and src.value & 0xFF == RET_BYTE:    # the RET planted
                 self.e(f"lea {lab}_cov-1,a0")
                 self.e("move.b (a0,d6.w),d7")
@@ -910,6 +936,109 @@ class Lowering:
             self.ccr = set()
             self.x_cf = False
 
+    # -- EGA device lowering (port.EGA_MODULES): the EGA driver's memory operands --
+    # In an EGA_MODULES module every ES/DS operand may address EGA memory (A0000h-AFFFFh);
+    # CS and SS operands never do (code, stack). A segment from 9001h to AFFFh
+    # may reach the window: the runtime's rt_ega_* entries then go through the
+    # EGA model, with the operand's guest RAM bytes as the bounce:
+    # rt_ega_read8/16 (a0 = the operand's first byte, ea().at(8)) put the
+    # model's read (latches loaded) there before the instruction, which then
+    # runs as lowered; rt_ega_write8/16 pass the bytes it stored to the
+    # model's write logic. A linear address outside the window leaves RAM as
+    # it is. rt_ega_string (d7 = op | width << 8 | rep << 16 | source segment
+    # << 24, 0-3 DS, ES, SS, CS; a0 = the instruction as lowered) runs a whole
+    # string instruction with a possible EGA segment, or, if no element
+    # reaches the window, returns to a0 (the CCR as at entry). They keep every
+    # register (rt_ega_string updates the guest registers as the instruction
+    # does) and the CCR, X included.
+    EGA_STRING = {"movs": 0, "stos": 1, "lods": 2, "cmps": 3, "scas": 4}
+
+    def ega_operand(self):
+        """('string', segments) for a string instruction, (m, read, write) for
+        an ES/DS memory operand, else None."""
+        i = self.i
+        if i.op in STRING_OPS:
+            segs = ["es"] if i.op in ("stos", "scas", "cmps", "movs") else []
+            if i.op in ("movs", "cmps", "lods"):
+                segs.append(i.seg or "ds")
+            return ("string", [s for s in dict.fromkeys(segs) if s in ("es", "ds")])
+        if i.op == "xlat":
+            raise LowerError(f"{i}: EGA driver xlat not lowered")
+        mems = [o for o in i.operands if isinstance(o, Mem) and o.seg in ("es", "ds")]
+        if not mems or i.op == "lea":
+            return None
+        m = mems[0]
+        if len(mems) > 1 or m.width not in (8, 16):
+            raise LowerError(f"{i}: EGA driver operand form not lowered")
+        write = bool(mem_dests(i))
+        read = not (i.op in ("mov", "pop") and write)
+        if write and i.op == "xchg":
+            r = next(o for o in i.operands if isinstance(o, Reg))
+            if {HALF.get(r.name, (r.name, 0))[0]} & {m.base, m.index}:
+                raise LowerError(f"{i}: EGA write after its address register changes")
+        return (m, read, write)
+
+    def ega_test(self, seg: str, target: str, hit: bool) -> None:
+        """Branch to `target` if `seg` may reach A0000h-AFFFFh (9001h-AFFFh),
+        `hit`, or if it may not. Clobbers d7 and the CCR."""
+        self.e(f"move.w {SEGSLOT[seg]}(a6),d7")
+        self.e("sub.w #$9001,d7")
+        self.e("cmp.w #$1fff,d7")
+        self.e(f"{'bcs' if hit else 'bcc.s'} {target}")
+
+    def ega_call(self, m: Mem, entry: str) -> None:
+        """rt_ega_<entry><width> on `m` if its segment may reach EGA memory."""
+        skip = self.local()
+        self.ega_test(m.seg, skip, hit=False)
+        self.e(f"lea {self.ea(m).at(8)},a0")
+        self.e(f"jsr rt_ega_{entry}{m.width}")
+        self.at(skip)
+
+    def ega_pre(self, ega) -> None:
+        keep = bool(self.c.ccr_in or self.c.x_in)
+        if keep:
+            self.e("move ccr,d6")
+        if ega[0] == "string":
+            i = self.i
+            if not ega[1]:
+                return
+            hit, plain = f"{self.c.label}_ega", f"{self.c.label}_egap"
+            self.ega_end = f"{self.c.label}_egax"
+            for s in ega[1]:
+                self.ega_test(s, hit, hit=True)
+            self.e(f"bra {plain}")
+            rep = 0 if not i.rep else 2 if i.rep == "repne" else 1
+            src = ("ds", "es", "ss", "cs").index(i.seg or "ds")
+            self.cold += [f"{hit}:",
+                          f"\tmove.l #{hx(self.EGA_STRING[i.op] | i.width // 8 << 8 | rep << 16 | src << 24)},d7",
+                          f"\tlea {plain},a0", "\tjsr rt_ega_string"] + (["\tmove d6,ccr"] if keep else []) + [
+                          f"\tbra {self.ega_end}"]
+            self.at(plain)
+        else:
+            m, read, _ = ega
+            if read:
+                self.ega_call(m, "read")
+        if keep:
+            self.e("move d6,ccr")
+        self.stats["EGA operand"] += 1
+
+    def ega_post(self, ega) -> None:
+        if ega[0] == "string":
+            if ega[1]:
+                self.at(self.ega_end)
+            return
+        m, _, write = ega
+        if not write:
+            return
+        keep = bool(self.ccr)
+        if keep:
+            self.e("move ccr,d6")
+        self.ega_call(m, "write")
+        if keep:
+            self.e("move d6,ccr")
+
+    # -- ALU -----------------------------------------------------------------
+
     # -- D9 display: the graphics driver's stores to video memory ------------
     def vram_segment(self, slot: str, skip: str) -> None:
         """a0 := the byte distance of the segment in `slot` from A0000h when its
@@ -933,10 +1062,14 @@ class Lowering:
         if m.seg == "cs":
             return
         skip = self.local()
-        self.vram_segment(SEGSLOT[m.seg], skip)
+        if VRAM_WINDOW:
+            self.vram_segment(SEGSLOT[m.seg], skip)
+        else:
+            self.e(f"cmp.w #$a000,{SEGSLOT[m.seg]}(a6)")
+            self.e(f"bne.s {skip}")
         self.offset_d7(m)
         self.e(f"moveq #{m.width // 8},d6")
-        self.e(f"jsr {'rt_vram_mark_short' if m.width <= 16 else 'rt_vram_mark'}")
+        self.e(f"jsr {'rt_vram_mark_short' if m.width <= 16 and VRAM_WINDOW else 'rt_vram_mark'}")
         self.at(skip)
         self.stats["video store mark"] += 1
 
@@ -944,7 +1077,11 @@ class Lowering:
         """Before `stos`/`movs` (ES:DI, CX elements under REP): the bytes the
         instruction will write, in the direction of `step`."""
         skip = self.local()
-        self.vram_segment("G_ES", skip)
+        if VRAM_WINDOW:
+            self.vram_segment("G_ES", skip)
+        else:
+            self.e("cmp.w #$a000,G_ES(a6)")
+            self.e(f"bne.s {skip}")
         n = abs(step)
         if self.i.rep:
             self.e("moveq #0,d6")
@@ -1390,7 +1527,7 @@ class Lowering:
         # one instruction, which the CIA tick cannot split (D8), so the store is a CAS
         # that retries if the byte changed since the load; the shift is then redone on
         # the loaded byte in d6 for the result, CCR and X.
-        atomic = isinstance(a, Mem) and w == 8 and a.base is None and a.index is None \
+        atomic = ATOMIC_SHIFT and isinstance(a, Mem) and w == 8 and a.base is None and a.index is None \
             and op in ("shl", "shr", "sar") and isinstance(cnt, Imm) and n <= 8
         if atomic:
             retry = self.local()
@@ -1717,12 +1854,13 @@ class Lowering:
     def op_lds(self):
         self.lxs("ds")
 
-    def far_pair(self, m: Mem, zx: bool = False) -> bool:
+    def far_pair(self, m: Mem, zx: bool = False, wrap: bool = True) -> bool:
         """Far pointer in memory: offset word -> d6, segment word (at offset+2, 64 KiB
-        wrap) -> d7; low words valid. `zx`: zero-extend d7 where that is one
-        moveq; returns whether it did."""
+        wrap) -> d7; low words valid. `wrap` False (far CALL/JMP [m] under the
+        far_pointer_unwrapped variant): the segment word at linear base+offset+2. `zx`:
+        zero-extend d7 where that is one moveq; returns whether it did."""
         base = self.seg_base(m.seg)
-        if not (m.base or m.index) and (m.disp & 0xFFFF) <= 0xFFFC:
+        if FAR_PAIR_LONG and not (m.base or m.index) and (m.disp & 0xFFFF) <= 0xFFFC:
             # one 68k access (the IRQ0 handler writes some far pointers, irq.py
             # check_atomic): reversed memory reads segment:offset as a long
             self.e(f"move.l ({sx(0x7FFC - (m.disp & 0xFFFF))},{base}),d6")
@@ -1734,8 +1872,9 @@ class Lowering:
         if not (m.base or m.index):
             if zx:
                 self.e("moveq #0,d7")
-            for d, r in ((m.disp, "d6"), (m.disp + 2, "d7")):
-                self.e(f"move.w ({sx(0x7FFE - (d & 0xFFFF))},{base}),{r}")
+            d = m.disp & 0xFFFF
+            for at, r in ((d, "d6"), ((d + 2) & 0xFFFF if wrap else d + 2, "d7")):
+                self.e(f"move.w ({sx(0x7FFE - at)},{base}),{r}")
             return zx
         if self.c.bp_direct and direct_pair(m):
             d = signed(m.disp)      # exact under the region guard (bp_offsets)
@@ -1746,8 +1885,11 @@ class Lowering:
             return zx
         self.mirror_d7(m)
         self.e(f"move.w -1({base},d7.w),d6")
-        self.e("subq.w #2,d7")
-        self.e(f"move.w -1({base},d7.w),d7")
+        if wrap:
+            self.e("subq.w #2,d7")
+            self.e(f"move.w -1({base},d7.w),d7")
+        else:
+            self.e(f"move.w -3({base},d7.w),d7")
         return False
 
     def lxs(self, seg: str) -> None:
@@ -1997,12 +2139,14 @@ class Lowering:
     def string_body(self, step: int, end: str) -> None:
         i = self.i
         op, w = i.op, i.width
-        if self.c.vram and op in ("movs", "stos") and not VRAM_PLANT and not self.es_folded:
+        if VRAM_WINDOW and self.c.vram and op in ("movs", "stos") and not VRAM_PLANT and not self.es_folded:
             self.vram_mark_string(step)     # first: it clobbers a0, a CS source's base
         src = self.seg_base(i.seg or "ds") if op in ("movs", "cmps", "lods") else None
         sz = SZ[w]
         add = f"{'addq' if step > 0 else 'subq'}.w #{abs(step)}"
         top = self.local()
+        if not VRAM_WINDOW and self.c.vram and op in ("movs", "stos"):
+            self.vram_mark_string(step)     # the segment compare alone: a0 kept
         if i.rep:
             if step > 0 and op != "lods" and self.c.rep_hook is None:
                 self.e("tst.w d1")
@@ -2053,7 +2197,7 @@ class Lowering:
         op, w = i.op, i.width
         sz, n = SZ[w], w // 8
         uses_si = op in ("movs", "cmps")
-        if op in ("movs", "stos"):
+        if op in ("movs", "stos") and REP_SHORT_ON:
             # A short count runs the element body: below the fast path's fixed cost
             # (REP MOVSW about 36 instructions and 2 per element against the body's
             # 11, REP STOSW about 38 against 8, REP STOSB about 20 and 2 against 7:
@@ -2355,16 +2499,22 @@ class Lowering:
             elif done:
                 self.e(f"bra {done}")
             self.at(nxt)
-        for ip in self.c.near_targets:
-            lab = self.c.near(ip) if self.c.near else None
-            if not lab:
-                continue
+        # Under dispatch_chain_sizes compare chains size their own branches (vasm 1.9
+        # converges badly over thousands of unsized ones): an entry is at most 16
+        # bytes, the tail 12.
+        near = [(ip, lab) for ip in self.c.near_targets
+                if (lab := self.c.near(ip) if self.c.near else None)]
+        for k, (ip, lab) in enumerate(near):
             nxt = self.local()
             self.e(f"cmp.w #{hx(ip)},d7")
-            self.e(f"bne {nxt}")
+            self.e(f"bne{'.s' if CHAIN_SIZES else ''} {nxt}")
             self.e(f"{how} {lab}")
             if done:
-                self.e(f"bra {done}")
+                if CHAIN_SIZES:
+                    far = not hot and (len(near) - 1 - k) * 16 + 12 >= 126
+                    self.e(f"bra{'' if hot or far else '.s'} {done}")
+                else:
+                    self.e(f"bra {done}")
             self.at(nxt)
         if self.c.program and self.c.complete:
             self.e(f"move.l #{self.c.cs},d6")
@@ -2386,20 +2536,24 @@ class Lowering:
     def dispatch_far(self, how: str) -> None:
         """Target CS:IP in d6:d7."""
         done = self.local() if how == "jsr" else None
-        for seg, off in self.c.far_targets:
-            lab = self.c.far((seg, off)) if self.c.far else None
-            if not lab:
-                continue
+        # Sized as in dispatch_near: an entry is at most 22 bytes, the tail 6.
+        far = [(seg, off, lab) for seg, off in self.c.far_targets
+               if (lab := self.c.far((seg, off)) if self.c.far else None)]
+        b = ".s" if CHAIN_SIZES else ""
+        for k, (seg, off, lab) in enumerate(far):
             nxt = self.local()
             self.e(f"cmp.w #{hx(off)},d7")
-            self.e(f"bne {nxt}")
+            self.e(f"bne{b} {nxt}")
             self.e(f"cmp.w #{seg},d6")
-            self.e(f"bne {nxt}")
+            self.e(f"bne{b} {nxt}")
             self.e(f"{how} {lab}")
             if done:
-                self.e(f"bra {done}")
+                if CHAIN_SIZES:
+                    self.e(f"bra{'' if (len(far) - 1 - k) * 22 + 6 >= 126 else '.s'} {done}")
+                else:
+                    self.e(f"bra {done}")
             self.at(nxt)
-        if self.c.program and self.c.complete:
+        if self.c.program and self.c.complete and FAR_COMPLETE_STOPS:
             self.e("jmp rt_stop_unknown")  # irq-hooks.csv: outside the traced targets
             self.stats["stop_unknown site"] += 1
         elif self.c.program:
@@ -2442,7 +2596,7 @@ class Lowering:
             seg = f"{self.c.loadseg}+{hx(t.seg)}" if self.reloc_at_end() else hx(t.seg)
             return seg, t.off
         self.check_reloc(set())
-        self.far_pair(t)
+        self.far_pair(t, wrap=not FAR_UNWRAPPED)
         self.e("exg d6,d7")
         return None
 
@@ -2468,7 +2622,7 @@ class Lowering:
         i = self.i
         f = self.far_operand()
         self.push_far(self.c.cs, hx(i.next_ip))
-        ret = i.next_ip
+        ret = i.next_ip + (2 if self.c.manager else 0)  # a PLINK manager skips `dw id`
         if f:
             self.goto_far(f[0], f[1], "jsr")
         else:

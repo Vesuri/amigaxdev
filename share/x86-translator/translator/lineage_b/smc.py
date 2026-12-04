@@ -49,8 +49,18 @@ The second lineage (port.VARIANTS "lineage_b"): a region may lie above the first
 
 from __future__ import annotations
 
-from . import decode, flags
+import re
+
+from . import decode, flags, lower, port
+from .ir import STATUS
 from .lower import LowerError, hx
+
+# The cell cache's segment window, the clear over the decoded extent and the hooks'
+# dropped-cache test (port.VARIANTS "smc_window"); else the segment limit alone and a
+# whole clear. The EMS model (port.OPTIONS["ems"]): a cell's DS reload copies in the
+# frame pages its window meets.
+SMC_WINDOW = port.variant("smc_window")
+EMS = bool(port.OPTIONS["ems"])
 
 HOLE = 0x1234
 
@@ -87,7 +97,7 @@ def _reload_cell(base: str, window: tuple[int, int]) -> list[str]:
                 f"\tmove.w (-{base}-1,a6,d7.l),{dst}"]
     return (word(3, "d3") + word(8, "d7")
             + ["\tand.l #$ffff,d7", "\tmove.w d7,G_DS(a6)"] + expose_check("d7", window, ".rk")
-            + ems_check("d7", ".re")
+            + (ems_check("d7", ".re") if EMS else [])
             + ["\tlsl.l #4,d7", "\tlea -$7fff(a6),a3", "\tsuba.l d7,a3", "\tlea -10(a0),a0"])
 
 
@@ -120,6 +130,38 @@ def window_reset(label: str, window: tuple[int, int]) -> list[str]:
     return out
 
 
+def _andor_cell(imm: int, src: str, k: int):
+    """`and byte [bx+w1],imm; or byte [bx+w2],src` (9 bytes):
+    the decoded instructions lowered with SI holding each word (d6, a0, a4
+    saved), all flags
+    stored by the `or` (they reach the walk's return), AF cleared as the
+    x86 does. Local labels renamed
+    `.ao<k>_<n>`."""
+    reg = {"al": 0x00, "ah": 0x20}[src]
+
+    def lines(base: str, limit: int) -> list[str]:
+        def low(code: bytes, need: set) -> list[str]:
+            lw = lower.lower(decode.decode(code, 0, 0),
+                             lower.Ctx(cs="0", label=".", need=need, program=True))
+            if lw.cold:
+                raise LowerError("and/or cell: out-of-line code")
+            return [re.sub(r"(^|[\s,(])\.(\d+)\b", rf"\g<1>.ao{k}_\2", x) for x in lw.out]
+        # d6 (the walk's bound) is the lowering's scratch: saved with a0/a4
+        return (["\tmovem.l d6/a0/a4,-(sp)", "\tmovea.w -2(a0),a4"]
+                + low(bytes((0x80, 0x20, imm)), set())
+                + ["\tmovea.l 4(sp),a0", "\tmovea.w -7(a0),a4"]
+                + low(bytes((0x08, reg)), set(STATUS))
+                + ["\tclr.b G_AF(a6)",      # AF: undefined in the IR, 0 on the x86 and DOSBox-X
+                   "\tmovem.l (sp)+,d6/a0/a4", "\tlea -9(a0),a0"])
+    return lines
+
+
+# The and/or cells: the template (and 0Fh, or al) and its two patches
+# (and 0Fh, or ah; and F0h, or al).
+ANDOR = {"80a7ww0f0887ww": (0x0F, "al"), "80a7ww0f08a7ww": (0x0F, "ah"),
+         "80a7wwf00887ww": (0xF0, "al")}
+
+
 def _ret_cell(base: str, window: tuple[int, int]) -> list[str]:
     return ["\tmove.w -1(a2,d4.w),d7", "\tsubq.w #2,d4", "\trts"]
 
@@ -130,7 +172,8 @@ FORMS = {
     "2e8b1eww2e8e1eww": (["mov bx, word cs:[0x1234]", "mov ds, word cs:[0x1234]"],
                          _reload_cell),
     "c3": (["ret"], _ret_cell),
-}
+} | {form: ([f"and byte ds:[bx+0x1234], {hex(imm)}", f"or byte ds:[bx+0x1234], {src}"],
+            _andor_cell(imm, src, k)) for k, (form, (imm, src)) in enumerate(ANDOR.items())}
 
 
 def _parse(form: str) -> tuple[bytes, list[int]]:
@@ -161,16 +204,19 @@ def _check(form: str) -> tuple[bytes, list[int]]:
 
 
 def preserves_flags(forms: list[str]) -> bool:
-    """Prove flag identity from every decoded instruction of the matched forms.
-    Checking empty and full live sets establishes no reads and no definitions;
-    unsupported forms still fail through the normal decoder check."""
+    """A call's return site's live flags pass through a walk over the matched
+    forms unchanged: no decoded instruction reads a flag (an empty live set
+    stays empty), and none defines one (a full set stays full) unless its form
+    stores every flag it defines (the and/or cells, ANDOR: the return site
+    then sees the caller's flags or the cells'). Unsupported forms still fail
+    through the normal decoder check."""
     for form in forms:
         code, _ = _check(form)
         pos = 0
         while pos < len(code):
             i = decode.decode(code, pos, pos)
-            if any(flags.transfer(i, set(live), program=True) != live
-                   for live in (set(), set(flags.ALL))):
+            lives = (set(),) if form in ANDOR else (set(), set(flags.ALL))
+            if any(flags.transfer(i, set(live), program=True) != live for live in lives):
                 return False
             pos += i.size
     return True
@@ -194,8 +240,8 @@ def tables(label: str, first_ip: int, last_ip: int) -> list[str]:
     clear."""
     n = (span(first_ip, last_ip) + 3) & ~3
     return ["\tcnop\t0,4", f"{label}_rec:\tds.l\t{n}", "\tds.l\t1", f"{label}_cov:\tds.b\t{n}",
-            f"{label}_tmp:\tds.w\t{n // 4 + 1}", f"{label}_plant:\tds.w\t1",
-            f"{label}_lo:\tds.w\t1", f"{label}_hi:\tds.w\t1"]
+            f"{label}_tmp:\tds.w\t{n // 4 + 1}", f"{label}_plant:\tds.w\t1"] + (
+            [f"{label}_lo:\tds.w\t1", f"{label}_hi:\tds.w\t1"] if SMC_WINDOW else [])
 
 
 def expose(labels: list[str]) -> list[str]:
@@ -211,7 +257,7 @@ def walk(label: str, cs: str, first_ip: int, last_ip: int, forms: list[str],
     guest return IP pushed, like the call target it replaces. `window`: the
     lowest segment whose window reaches a region and the lowest above it that
     reaches none (limit 0: no cache)."""
-    if not window[1] or set(forms) != CACHED:
+    if not window[1] or (set(forms) != CACHED if SMC_WINDOW else not CACHED <= set(forms)):
         return exact(label, cs, first_ip, last_ip, forms, window)
     return cached(label, cs, first_ip, last_ip, window) + exact(
         f"{label}_x", cs, first_ip, last_ip, forms, window)
@@ -268,7 +314,7 @@ def cached(label: str, cs: str, first_ip: int, last_ip: int, window: tuple[int, 
               ".reload:\tmoveq #0,d5", "\tmove.w d6,d5", "\tneg.l d5",
              f"\tmove.w (-{base}-1,a6,d5.l),d3", "\tmoveq #0,d5", "\tmove.w (6,a0,d7.w*4),d5",
              "\tneg.l d5", "\tmoveq #0,d6", f"\tmove.w (-{base}-1,a6,d5.l),d6",
-             "\tmove.w d6,G_DS(a6)", "\tmove.w d6,d5", *ems_check("d5", ".e2"), "\tlsl.l #4,d6", "\tlea -$7fff(a6),a3",
+             "\tmove.w d6,G_DS(a6)", "\tmove.w d6,d5", *(ems_check("d5", ".e2") if EMS else []), "\tlsl.l #4,d6", "\tlea -$7fff(a6),a3",
              "\tsuba.l d6,a3", "\tmove.w #$7fff,d1", "\tsub.w d3,d1", f"\tadd.w #{len(rel)},d7",
              f"\tcmp.w #{hx(window[1])},d5", "\tbcc .next",
              *([f"\tcmp.w #{hx(window[0])},d5", "\tbcs .next"] if window[0] else []),
@@ -281,11 +327,21 @@ def cached(label: str, cs: str, first_ip: int, last_ip: int, window: tuple[int, 
              ".s0:\tmoveq #-1,d2", "\tbra .s1"]     # the planted RET lies before the entry
     lines += [f"{label}_xo:\tadd.w #{hx(first_ip)},d7", f"\tbra {label}_x",
               # a dropped cache: cleared when no segment reaches a region
-              f"{label}_reset:", *window_reset(label, window), *_clear(label, n),
+              *_labelled(f"{label}_reset", window_reset(label, window)),
+              *(_clear(label, n) if SMC_WINDOW else [
+                  f"\tlea {label}_rec,a0", f"\tmove.w #{hx(n * 5 // 4)},d6",
+                  ".c:\tclr.l (a0)+", "\tdbra d6,.c"]),
               "\tmoveq #-1,d6", f"\tmove.w #$ffff,{label}_plant", f"\tbra {label}_go"]
     lines += _decode(label, lin, last, mov, rel, rfixed, n)
     lines += _hooks(label, lin, span(first_ip, last_ip))
     return lines
+
+
+def _labelled(label: str, lines: list[str]) -> list[str]:
+    """`label` on its own line (smc_window), else on the first instruction's."""
+    if SMC_WINDOW or not lines:
+        return [f"{label}:", *lines]
+    return [f"{label}:{lines[0]}", *lines[1:]]
 
 
 def _clear(label: str, n: int) -> list[str]:
@@ -347,9 +403,10 @@ def _decode(label: str, lin: str, last: int, mov: bytes, rel: bytes, rfixed: lis
                "\tmove.l d0,(a2,d5.w*4)", f"\tmove.w {-w2 - 1}(a4),(6,a2,d5.w*4)",
                f"\tadd.w #{len(rel)},d5", "\tbra .dl",
                # the extent the next clear covers (_clear)
-               f".de:\tcmp.w {label}_hi,d5", "\tbls.s .eh", f"\tmove.w d5,{label}_hi",
-               f".eh:\tmove.w #{hx(n)},d6", "\tsub.w d7,d6", f"\tcmp.w {label}_lo,d6", "\tbls.s .el",
-               f"\tmove.w d6,{label}_lo", ".el:\tcmpa.l a3,a5", "\tbeq.s .dx",
+               *([f".de:\tcmp.w {label}_hi,d5", "\tbls.s .eh", f"\tmove.w d5,{label}_hi",
+                  f".eh:\tmove.w #{hx(n)},d6", "\tsub.w d7,d6", f"\tcmp.w {label}_lo,d6", "\tbls.s .el",
+                  f"\tmove.w d6,{label}_lo", ".el:\tcmpa.l a3,a5"] if SMC_WINDOW else
+                 [".de:\tcmpa.l a3,a5"]), "\tbeq.s .dx",
                ".df:\tmove.w -(a5),d6", "\tbsr.s .chain", "\tcmpa.l a3,a5", "\tbne.s .df",
                "\tmove.w d7,d6",
                ".do:\tsubq.w #4,d6", "\tbmi.s .dx", "\ttst.l (a2,d6.w*4)", "\tble.s .dx",
@@ -405,10 +462,10 @@ def exact(label: str, cs: str, first_ip: int, last_ip: int, forms: list[str],
             off = fixed[p]
             if p + 1 < len(fixed) and fixed[p + 1] == off + 1:
                 lines += [f"\tcmp.w #{hx(code[off + 1] << 8 | code[off])},{-off}(a0)",
-                          f"\tbne {nxt if p == 0 else '.stop'}"]
+                          f"\tbne {nxt if p == 0 or not SMC_WINDOW else '.stop'}"]
                 p += 2
             else:
-                lines += [f"\tcmp.b #{hx(code[off])},{1 - off}(a0)", f"\tbne {nxt if p == 0 else '.stop'}"]
+                lines += [f"\tcmp.b #{hx(code[off])},{1 - off}(a0)", f"\tbne {nxt if p == 0 or not SMC_WINDOW else '.stop'}"]
                 p += 1
         body = FORMS[form][1](base, window)
         lines += body

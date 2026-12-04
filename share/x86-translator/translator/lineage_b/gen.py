@@ -37,8 +37,9 @@ from . import cfg, emit, image, irq, port, support
 from .sem import lift
 
 VERSION = port.VERSION
-DRIVER = port.need("DRIVER")        # the translated loaded driver
-DRIVERS = port.need("DRIVERS")      # the drivers a build may translate
+DRIVER = port.get("DRIVER")         # the translated loaded driver, or None
+DRIVERS = port.get("DRIVERS")       # the drivers a build may translate
+PLINK = port.OPTIONS["overlays"] == "plink"
 AUDIT = image.REPO / "tests/audit.csv"
 SUPPORT = "support"
 POLLS = "poll-points.csv"
@@ -113,6 +114,9 @@ def listing(u: cfg.Unit) -> bytes:
     for off in sorted(u.insns):
         n = u.insns[off]
         out.append(f"{u.name}+{off:05X} {u.cs[off]:04X}:{n.ip:04X} {n.raw.hex():<14} {n}")
+        if off in u.manager_calls and PLINK:   # the manager's call and its overlay word
+            out.append(f"    ; PLINK manager call, overlay {u.manager_calls[off]}")
+            continue
         if off in u.manager_calls:
             out.append(f"    ; overlay manager thunk, segment {u.manager_calls[off]}")
         out.extend(f"    {o}" for o in lift(n))
@@ -254,9 +258,9 @@ def audit(total: Counter, per: dict[str, Counter]) -> int:
     with AUDIT.open() as f:
         rows = list(csv.DictReader(f))
     # a row naming the build's driver replaces the shared row of its counter
-    expected = {r["counter"]: (int(r["expected"]), r["reason"]) for r in rows if not r["driver"]}
+    expected = {r["counter"]: (int(r["expected"]), r["reason"]) for r in rows if not r.get("driver")}
     expected.update({r["counter"]: (int(r["expected"]), r["reason"]) for r in rows
-                     if r["driver"] == DRIVER})
+                     if r.get("driver") == DRIVER})
     cols = ("guest instructions", "68k lines", "CCR fused", "flag store", "flag merge",
             "flag load", "return check", "dispatcher exit", "stop_unknown site")
     print(f"{'module':13}" + "".join(f"{c.split()[0][:10]:>11}" for c in cols))

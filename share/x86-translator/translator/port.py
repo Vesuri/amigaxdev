@@ -46,8 +46,9 @@ class PortError(Exception):
 # Each option and the values the translator implements.
 OPTION_VALUES = {
     "cpu": ("8086", "8086+186"),    # 8086 only, or with the 80186 forms (decode.py)
-    "overlays": ("none", "stubs", "thunks"),  # none, a stub-based manager (stub cells and its
-                                    # trap), or the game's own manager reached through thunks
+    "overlays": ("none", "stubs", "thunks", "plink"),  # none, a stub-based manager (stub
+                                    # cells and its trap), the game's own manager reached
+                                    # through thunks, or PLINK (`call far manager; dw id`)
     "interrupts": ("async",),       # asynchronous, behind the handler footprint proof
     "drivers": (True, False),       # loaded drivers translated as modules
     "ems": (False, "loads", "es-guard"),  # the EMS page-frame model (lower.py EMS_GUARD)
@@ -62,13 +63,16 @@ MODEL_NAMES = ("ROOT", "SCOPE", "X86_SCOPE", "OUT_OF_SCOPE", "REF", "Module", "l
 OPTION_NAMES = {
     ("overlays", "stubs"): ((), ("STUBS", "overlays", "root_code_segs", "ROOT_CODE_END")),
     ("overlays", "thunks"): ((), ("MANAGER_SEG", "OVL_AREA", "OVL_TABLE", "segments", "thunks")),
+    ("overlays", "plink"): ((), ("MANAGER", "OVL_TABLE", "thunks", "link_owners")),
 }
-# A lineage_b module (VARIANT_DEFAULTS) -> the port names it needs.
-LINEAGE_B_NAMES = {
+# A lineage_b module (VARIANT_DEFAULTS) -> the port names it needs, and those it needs
+# with drivers=True (the one translated driver).
+LINEAGE_B_NAMES = {"irq": ("irq_facts",)}
+LINEAGE_B_DRIVER_NAMES = {
     "cfg": ("DRIVER",),
     "emit": ("DRIVER", "driver_layout"),
     "gen": ("DRIVER", "DRIVERS"),
-    "irq": ("DRIVER", "irq_facts"),
+    "irq": ("DRIVER",),
 }
 # A canonical module -> the model names only it needs (not required while the module
 # comes from lineage_b).
@@ -100,8 +104,26 @@ VARIANT_DEFAULTS: dict = {
     "irq_joined_consts": True,      # constant arguments split a joined context (CTX_LIMIT times)
     "irq_kept_facts": True,         # constant-address facts kept across calls from the handler
                                     # body, set by constant-address stores, apart by class
+    "irq_huge_pointers": True,      # lineage_b: a segment plus a carry keeps its class
+    "irq_known_low_byte": True,     # lineage_b: a known low byte under an unknown high one
+                                    # stays known (`q`)
     "irq_narrow": True,             # a low byte's compare bounds its word; a fixed-class word
                                     # compared as a number
+    # sem.py (and lineage_b lower.py)
+    "far_pointer_unwrapped": False, # far CALL/JMP [m]: the segment word at linear offset+2
+    # lineage_b only: the default is the lineage's own (its later) behaviour
+    "vram_window": True,            # video stores marked where the segment's window meets
+                                    # the frame, DS outside vram-ds.csv and SS unmarked
+    "atomic_shift": True,           # a constant-address byte shift as one CAS loop
+    "far_pair_long": True,          # a constant-address far pointer read as one long
+    "dispatch_chain_sizes": False,  # compare chains size their own branches
+    "far_complete_stops": True,     # a complete far target set stops on any other target
+    "smc_window": True,             # the cell cache: a segment window (low and limit), the
+                                    # clear over the decoded extent, hooks skip a dropped cache
+    "module_sections": True,        # one code section per module in program.s
+    "async_handler_table": True,    # program.s irq0_async_handler (the proved INT 08h handler)
+    "compute_resume_reach": False,  # only a compute row's resumes its body does not reach
+                                    # join the hook's flag liveness
 }
 # Optional facts and their defaults.
 DEFAULTS = {
@@ -111,6 +133,11 @@ DEFAULTS = {
     "BIOS_ENTRY": None,     # linear address of the BIOS INT 08h handler a timer handler chains to
     "BIOS_INT15": None,     # linear address of the BIOS INT 15h a keyboard hook chains to
     "VRAM_PLANT": False,    # lineage_b: the video DS fallback's plant (lower.py)
+    "DRIVER": None,         # lineage_b, drivers=True: the one translated loaded driver
+    "DRIVERS": (),          # lineage_b, drivers=True: the drivers a build may translate
+    "EGA_MODULES": (),      # lineage_b: modules whose ES/DS operands go to the EGA model
+    "FRAME_DRIVERS": (),    # lineage_b, plink: graphics drivers; a return from a call into
+                            # one through its thunks publishes a frame
 }
 
 
@@ -171,9 +198,11 @@ def check(p) -> list[str]:
     only = {n for m, names in CANONICAL_MODEL_NAMES.items() if m in lineage for n in names}
     bad += [f"port.MODEL.{n}" for n in MODEL_NAMES if n not in only and not hasattr(model, n)]
     for m in lineage:
-        bad += [f"port.{n} (lineage_b {m})" for n in LINEAGE_B_NAMES.get(m, ()) if not hasattr(p, n)]
-    if opts.get("overlays") == "thunks" and not {"cfg", "emit"} <= set(lineage):
-        bad.append("port.OPTIONS['overlays'] = 'thunks' (implemented by lineage_b cfg and emit only)")
+        names = LINEAGE_B_NAMES.get(m, ()) + (LINEAGE_B_DRIVER_NAMES.get(m, ()) if opts.get("drivers") else ())
+        bad += [f"port.{n} (lineage_b {m})" for n in names if not hasattr(p, n)]
+    for v in ("thunks", "plink"):
+        if opts.get("overlays") == v and not {"cfg", "emit"} <= set(lineage):
+            bad.append(f"port.OPTIONS['overlays'] = {v!r} (implemented by lineage_b cfg and emit only)")
     for (k, v), (names, mnames) in OPTION_NAMES.items():
         if opts.get(k) == v:
             bad += [f"port.{n} (option {k}={v!r})" for n in names if not hasattr(p, n)]

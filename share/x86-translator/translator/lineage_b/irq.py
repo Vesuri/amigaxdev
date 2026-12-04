@@ -80,7 +80,7 @@ from .lower import CC_READS, DRVSEG, LOADSEG
 from .sem import lift
 
 M = image.M
-DRIVER = port.need("DRIVER")         # the translated loaded driver, relocated at DRVSEG
+DRIVER = port.get("DRIVER")          # the translated loaded driver, relocated at DRVSEG (or None)
 # Ports a handler may touch (irq-ports.csv: port -> name), and the ones whose writes
 # reach a device model (`device`, rt_out8)
 PORTS = {int(r["port"], 16): r["name"] for r in image.rows("irq-ports.csv")}
@@ -107,6 +107,11 @@ CONST_TABLES = _F["CONST_TABLES"]
 CONST_BASE = _F["CONST_BASE"]
 SIGNATURES = 64                      # signatures per context and instruction before joining
 WIDEN = 6                            # joins that change a joined state before widening
+# A segment plus a carry keeps its class (port.VARIANTS "irq_huge_pointers")
+HUGE = port.variant("irq_huge_pointers")
+# A known low byte under an unknown high byte stays a half (`q`; port.VARIANTS
+# "irq_known_low_byte"), else the word is a range
+HALVES = port.variant("irq_known_low_byte")
 SELF_DEPTH = 1                       # levels of one call site the proof follows (re-entry: an exit row)
 REGS = ("ax", "bx", "cx", "dx", "si", "di", "bp", "sp", "cs", "ds", "es", "ss", "flagsx")
 HALF = {"al": ("ax", 0), "ah": ("ax", 1), "bl": ("bx", 0), "bh": ("bx", 1),
@@ -231,7 +236,7 @@ def combine(lo, hi):
         return ("e", lo[1])
     if lo[0] in TAINT or hi[0] in TAINT:
         return ("p", lo, hi)
-    if lo[0] == "c" and hi[0] != "c":
+    if lo[0] == "c" and hi[0] != "c" and HALVES:
         return ("q", lo, hi)    # a known low byte the range would lose (mov al,[bp+7]; cbw in
                                 # a register that held a segment); a known high byte stays a range
     a, b = rng(lo, 8), rng(hi, 8)
@@ -364,7 +369,9 @@ class Handler:
 
     def para_class(self, n, para):
         m = self.prog.units[n[0]].module
-        if para == self.prog.units[n[0]].cs[n[1]] or para * 16 < len(m.data):  # its load image
+        lo, hi = getattr(m, "link_lo", 0), getattr(m, "link_hi", 0)
+        if para == self.prog.units[n[0]].cs[n[1]] or para * 16 < len(m.data) \
+                or lo <= para * 16 < hi:    # its load image (an overlay's: in its link space)
             return ("s", frozenset({para_name(n[0], para)}))
         self.err(n, f"relocated segment {para:04X} outside {n[0]}")
         return X
@@ -893,7 +900,7 @@ class Handler:
                 return ("sp", vals[0][1] + d)
             self.err(n, f"{op} on SP")
             return X
-        if op == "add" and w == 16 and len(vals) == 2:
+        if op == "add" and w == 16 and len(vals) == 2 and HUGE:
             # huge pointers (MS C __huge): a segment, or a word loaded from memory,
             # plus a handler-defined carry (times 1000h) keeps its type: a segment of
             # its class, or the word (typed by SEGMENT_WORDS where a segment register

@@ -49,11 +49,22 @@ OVERLAY_FILES = tuple(m for m in image.SCOPE if m not in (M.ROOT, DRIVER))
 SYNC_SYMBOL = port.get("SYNC_SYMBOL")
 RET, UNKNOWN, SMC = "ret", "unknown", "smc"
 TERMINAL = {"jmp", "jmpf", "ret", "retf", "iret", "hlt"}
+# The overlay scheme (port.OPTIONS["overlays"]): "plink" or "thunks" (cfg.py)
+PLINK = cfg.PLINK
+# The EMS model (port.OPTIONS["ems"]): "es-guard", or none
+EMS = bool(port.OPTIONS["ems"])
+# The modules whose ES/DS operands go to the EGA model (port.EGA_MODULES), and the
+# graphics drivers a return from a call into which publishes a frame (port.FRAME_DRIVERS)
+EGA_MODULES = tuple(port.get("EGA_MODULES"))
+FRAME_DRIVERS = tuple(port.get("FRAME_DRIVERS"))
 RUNTIME = ("rt_int", "rt_irq", "rt_fault", "rt_halt", "rt_trap", "rt_in8", "rt_in16", "rt_out8", "rt_out16",
            "rt_ret_mismatch", "rt_ret_far_mismatch", "rt_dispatch_near", "rt_dispatch_far", "rt_stop_unknown",
-           "rt_vram_mark", "rt_vram_mark_short", "rt_vdrv_depth", "rt_vdrv_return", "rt_irq_pending", "rt_ems_es",
-           "rt_ems_seg", "rt_ems_ds", "rt_ems_ds_leave", "rt_vram_ds",
-           "rt_ems_es_miss", "rt_ems_ds_miss", "rt_ems_cache_es", "rt_ems_cache_ds")
+           "rt_vram_mark") + (("rt_vram_mark_short",) if port.variant("vram_window") else ()) + (
+           "rt_vdrv_depth", "rt_vdrv_return", "rt_irq_pending") + (
+           ("rt_ems_es", "rt_ems_seg", "rt_ems_ds", "rt_ems_ds_leave", "rt_vram_ds",
+            "rt_ems_es_miss", "rt_ems_ds_miss", "rt_ems_cache_es", "rt_ems_cache_ds") if EMS else ()) + (
+           ("rt_ega_read8", "rt_ega_read16", "rt_ega_write8", "rt_ega_write16", "rt_ega_string")
+           if EGA_MODULES else ())
 # G3 native replacements (annotations/hle.csv): runtime service rt_hle_<service>
 # at a range's first instruction; NE skips the range to the instruction after
 # `last`, EQ runs the guest code. `args`: up to two guest word registers, in
@@ -419,6 +430,9 @@ class Program:
         self.compute_exits: dict[tuple[str, int], tuple] = {}
         self.compute_entries: dict[tuple[str, int], tuple] = {}   # row -> re-entry hooks
         self.compute_through: dict[tuple[str, int], tuple] = {}   # row -> exits it may run past
+        # device rows: compute rows of an EGA_MODULES module whose bodies may `out` to
+        # the EGA model
+        self.device_rows: set[tuple[str, int]] = set()
         self.entry_of: dict[tuple[str, int], tuple] = {}   # re-entry -> (row, d7 index)
         for r in image.rows("hle.csv"):
             mod, first, last = r["module"], int(r["first"], 16), int(r["last"], 16)
@@ -469,8 +483,14 @@ class Program:
                 self.compute_entries[(mod, first)] = entries
                 for k, e in enumerate(entries):
                     self.entry_of[e] = ((mod, first), 1 + k)
-            if kind not in {'hook', 'compute'}:
+            if kind not in {'hook', 'compute'} | ({'device'} if EGA_MODULES else set()):
                 raise LowerError(f'hle.csv: unknown kind {kind}')
+            if kind == 'device':
+                if mod not in EGA_MODULES or r.get('end') or args or not r.get('reason') or not r.get('oracle'):
+                    raise LowerError('hle.csv: a device row is an EGA driver routine with reason/oracle, '
+                                     'no args, end or continuation')
+                self.device_rows.add((mod, first))
+                self.compute_rows.add((mod, first))
             if kind == 'compute':
                 if args or not r.get('reason') or not r.get('oracle'):
                     raise LowerError('hle.csv: compute needs reason/oracle and no args')
@@ -479,15 +499,20 @@ class Program:
                     self.compute_end[(mod, first)] = int(r['end'], 16)
             elif r.get('end'):
                 raise LowerError(f"hle.csv: {mod}+{first:05X} end needs kind compute")
-        int0 = [r for r in image.rows("entries.csv") if r["reason"].startswith("INT 00h")]
+        # the guest's INT 00h handler: an entries.csv row `INT 00h`, else the MS C
+        # run-time's (runtime.csv __cintDIV)
+        int0 = [r for r in image.rows("entries.csv") if r["reason"].startswith("INT 00h")] or \
+            [r for r in image.rows("runtime.csv") if r["name"] == "__cintDIV"]
         self.int0 = (int0[0]["module"], int(int0[0]["offset"], 16)) if int0 else None
         # D16: self-modified regions, each lowered as one cell walk
         self.smc_forms = image.smc_forms()
         self.walk_preserves_flags = all(smc.preserves_flags(forms)
                                         for forms in self.smc_forms.values())
         self.cell_regions()
-        # D9: jumps into the per-frame graphics call (none until P5 finds it)
-        self.driver_jumps: set[int] = set()
+        # D9: the `jmp far` of each PLINK thunk into a graphics driver (thunk: call far
+        # manager, dw id, jmp far); none under "thunks"
+        self.driver_jumps: set[int] = {at + 7 for at, mod, _ in M.thunks(image.load())
+                                       if mod in FRAME_DRIVERS} if PLINK else set()
         self.build_edges()
         # D8 poll points: where tests and the reference take a pending hardware
         # interrupt (production: at the CIA tick). The I8 sync points and, so the
@@ -516,7 +541,8 @@ class Program:
                                                     n in self.compute_endpoints,
                                                     self.compute_exits.get(n, ()),
                                                     self.compute_entries.get(n, ()),
-                                                    through=self.compute_through.get(n, ()))
+                                                    through=self.compute_through.get(n, ()),
+                                                    device=n in self.device_rows)
                                for n in self.compute_rows}
         # RC5: nothing observes a row's intermediate state, so the loop heads and
         # the sync accesses its excludes admit (`row-access`) in its body leave the
@@ -572,7 +598,7 @@ class Program:
         for mod, u in self.units.items():
             for off, i in u.insns.items():
                 n = (mod, off)
-                nxt = off + i.size
+                nxt = off + i.size + (2 if PLINK and off in u.manager_calls else 0)
                 fall = (mod, nxt) if i.op not in TERMINAL else None
                 s: list = []
                 op = i.op
@@ -719,11 +745,44 @@ class Program:
             out |= self.live_in.get(r, self.undecoded_live(r))
         return out
 
+    def passes_flags(self, t, cache: dict) -> bool:
+        """Entry t saves FLAGS first and every return it reaches restores them
+        just before (`pushf` ... `popf; retf`): the PLINK manager."""
+        rets = self.reach(t, cache)[0]
+        return (self.node_insn(t).op == "pushf" and bool(rets) and
+                all(self.node_insn(r).op == "retf" and (r[0], r[1] - 1) in self.succ
+                    and self.node_insn((r[0], r[1] - 1)).op == "popf" for r in rets))
+
     def liveness(self) -> None:
         nodes = sorted(self.succ, key=lambda n: (n[0], -n[1]))
         for n in nodes:
             self.live_in[n] = set()
+        # overlays="plink": a manager call (thunk: call far manager, dw id, jmp far)
+        # whose manager passes FLAGS through reads what its own return site reads, not
+        # the union over every thunk's target (each driver entry would make its
+        # flags live at every overlay call).
+        cache: dict = {}
+        self.flag_passing = {c: site for c, site, targets in getattr(self, "calls", ())
+                             if c[1] in self.units[c[0]].manager_calls and targets
+                             and all(t not in (RET, UNKNOWN, SMC) and self.passes_flags(t, cache)
+                                     for t in targets)} if PLINK else {}
         entries = [e for e in self.dispatch if e in self.live_in]
+        # compute_resume_reach: a compute row's native resumes with the flags the
+        # original body leaves there; a resume the body reaches from the hook already
+        # passes its liveness back through that body (flags the body defines on every
+        # path are the native's, not the caller's). Only a resume the body does not
+        # reach joins the hook's liveness.
+        jumps = {}
+        reach = port.variant("compute_resume_reach")
+        for n in getattr(self, "compute_rows", ()) if reach else ():
+            seen, todo = {n}, [n]
+            while todo:
+                for s in self.succ.get(todo.pop(), ()):
+                    if s in self.live_in and s not in seen:
+                        seen.add(s)
+                        todo.append(s)
+            rs = [self.hle[n][0], *self.compute_resumes.get(n, ())]
+            jumps[n] = [r for r in rs if r not in seen]
         changed = True
         while changed:
             changed = False
@@ -733,7 +792,7 @@ class Program:
             self.unknown_live = unknown
             for n in nodes:
                 out = set()
-                for s in self.succ[n]:
+                for s in () if n in self.flag_passing else self.succ[n]:
                     if s == RET:
                         out |= self.ret_live_of(n)
                     elif s == UNKNOWN:
@@ -746,16 +805,21 @@ class Program:
                                 if n in self.call_site and self.walk_preserves_flags else ALL)
                     else:
                         out |= self.live_in[s]
+                if n in self.flag_passing:
+                    out = set(self.live_in[self.flag_passing[n]])
                 i = self.node_insn(n)
                 new = transfer(i, out, program=True)
                 if n in self.saves:
                     new = (new - ALL) | out | self.live_out.get(self.saves[n], set())
-                if n in self.hle:   # the hook may skip to the resume instruction
+                if n in jumps:
+                    for r in jumps[n]:
+                        new |= self.live_in[r]
+                elif n in self.hle:   # the hook may skip to the resume instruction
                     new |= self.live_in[self.hle[n][0]]
                 # A re-entry keeps its own liveness: the native defines every
                 # flag live at a resume it reaches from there (a re-entry is a
                 # call's return site; the union would flow into the callee).
-                for r in self.compute_resumes.get(n, ()):
+                for r in () if reach else self.compute_resumes.get(n, ()):
                     new |= self.live_in[r]
                 self.live_out[n] = out
                 if new != self.live_in[n]:
@@ -822,6 +886,8 @@ class Program:
                 for _, seg, first, n in self.cells]
         self.smc_bounds = (min(a for a, _ in lins), max(b for _, b in lins)) if lins else (1, 0)
         self.smc_limit = (self.smc_bounds[1] >> 4) + 1 if lins else 0
+        if lins and self.smc_bounds[0] > 0x10000 and not port.variant("smc_window"):
+            raise LowerError("cell cache: a segment check from below is not lowered")
         # a segment below this one ends its window (the byte past it too) before the cells
         self.smc_seg_lo = max(0, (self.smc_bounds[0] - 0x10000 + 15) >> 4) if lins else 0
         self.smc_window = (self.smc_seg_lo, self.smc_limit)
@@ -835,7 +901,7 @@ class Program:
         out = []
         for lab, seg, first, n in self.cells:
             other = next(m for m in TAG if lab.startswith(TAG[m] + "_"))
-            if other != mod and other in OVERLAY_FILES and mod in OVERLAY_FILES:
+            if not PLINK and other != mod and other in OVERLAY_FILES and mod in OVERLAY_FILES:
                 continue
             delta = (cs - seg) * 16 - first
             if delta < n and delta + 0x10000 >= 0:
@@ -847,7 +913,8 @@ class Program:
         lo, hi = self.smc_bounds
         code = smc.expose([lab for lab, *_ in self.cells]) + [
             "\tcnop\t0,4", f"smc_lo:\tdc.l\t{hx(lo)}", f"smc_hi:\tdc.l\t{hx(hi)}",
-            f"smc_seg_limit:\tdc.w\t{hx(self.smc_limit)}", f"smc_seg_lo:\tdc.w\t{hx(self.smc_seg_lo)}"]
+            f"smc_seg_limit:\tdc.w\t{hx(self.smc_limit)}"] + (
+            [f"smc_seg_lo:\tdc.w\t{hx(self.smc_seg_lo)}"] if port.variant("smc_window") else [])
         data = []
         for (mod, lo_, hi_) in sorted(self.smc_forms):
             u = self.units.get(mod)
@@ -886,7 +953,7 @@ class Program:
             if not u or off not in u.insns:
                 continue
             r = u.range_at(off).name
-            oid = int(r.split("#")[1]) + 1 if "#" in r else 0
+            oid = u.module.index + 1 if PLINK else int(r.split("#")[1]) + 1 if "#" in r else 0
             base = DRVSEG if mod == DRIVER else LOADSEG
             out.append((base + u.cs[off], u.ip_of(off), oid, loadseg(mod), u.cs[off],
                         int((mod, off) in self.far_rows), label(mod, off)))
@@ -902,27 +969,41 @@ class Program:
         if self.diagnostic_reps:
             lines.append("\txref\trt_replay_rep")
         lines += ["\txref\t" + s for s in sorted({s for _, s in self.hle.values()})]
-        lines += ["\txdef\tdispatch_table", "\txdef\tdispatch_count", "\txdef\tload_segment", "\txdef\tdriver_segment", "\txdef\tdriver_name", "\txdef\tdriver_layout", "\txdef\tirq0_async_handler", "\txdef\tpointer_guest",
-                  "\txdef\toverlay_table", "\txdef\tsmc_expose", "\txdef\tsmc_lo",
-                  "\txdef\tsmc_hi", "\txdef\tsmc_seg_limit", "\txdef\tsmc_seg_lo"]
+        lines += ["\txdef\tdispatch_table", "\txdef\tdispatch_count", "\txdef\tload_segment"]
+        if DRIVER:
+            lines += ["\txdef\tdriver_segment", "\txdef\tdriver_name", "\txdef\tdriver_layout"]
+        if port.variant("async_handler_table"):
+            lines += ["\txdef\tirq0_async_handler"]
+        lines += ["\txdef\tpointer_guest", "\txdef\toverlay_table", "\txdef\tsmc_expose", "\txdef\tsmc_lo",
+                  "\txdef\tsmc_hi", "\txdef\tsmc_seg_limit"]
+        if port.variant("smc_window"):
+            lines += ["\txdef\tsmc_seg_lo"]
         if len(self.cells) == 1:
             lines += ["\txdef\t" + a for a, _ in WALK_ALIASES]
         # One section per module: vasm sizes branches per section, and one
         # section holding every module does not converge (no cross-module
         # branches; calls between files are absolute and relocated).
-        for f in files:
-            lines += [f"\tsection\t.text.{f.split('.')[0].lower()},code", f'\tinclude\t"{f}"']
-        lines += ["\tsection\t.text,code"]
+        if port.variant("module_sections"):
+            for f in files:
+                lines += [f"\tsection\t.text.{f.split('.')[0].lower()},code", f'\tinclude\t"{f}"']
+            lines += ["\tsection\t.text,code"]
+        else:
+            lines += ["\tsection\t.text,code"]
+            lines += [f'\tinclude\t"{f}"' for f in files]
         code, data = self.smc_text()
         lines += code
         rows = self.dispatch_rows()
-        layout = port.need("driver_layout")()     # the effect capture's driver layout
-        lines += ["\tcnop\t0,4", "load_segment:\tdc.l\tLOADSEG", "driver_segment:\tdc.l\tDRVSEG\t; AX=4B03h must load driver_name here (dos.c)",
-                  f'driver_name:\tdc.b\t"{DRIVER}",0\t; the one music driver translated (image.DRIVER)', "\tcnop\t0,4",
-                  "driver_layout:\tdc.w\t" + ",".join(hx(v) for _, v in layout)
-                  + "\t; " + " ".join(n for n, _ in layout) + " (translator/driver.py CAPTURE; sfx.c)",
-                  "irq0_async_handler:\tdc.w\t" + self.async_handler() + "\t; the proved INT 08h handler (machine.c)",
-                  f"overlay_table:\tdc.l\t{hx(M.OVL_TABLE)}\t; descriptors, id 1 first (root offset)",
+        lines += ["\tcnop\t0,4", "load_segment:\tdc.l\tLOADSEG"]
+        if DRIVER:
+            layout = port.need("driver_layout")()     # the effect capture's driver layout
+            lines += ["driver_segment:\tdc.l\tDRVSEG\t; AX=4B03h must load driver_name here (dos.c)",
+                      f'driver_name:\tdc.b\t"{DRIVER}",0\t; the one music driver translated (image.DRIVER)', "\tcnop\t0,4",
+                      "driver_layout:\tdc.w\t" + ",".join(hx(v) for _, v in layout)
+                      + "\t; " + " ".join(n for n, _ in layout) + " (translator/driver.py CAPTURE; sfx.c)"]
+        if port.variant("async_handler_table"):
+            lines += ["irq0_async_handler:\tdc.w\t" + self.async_handler() + "\t; the proved INT 08h handler (machine.c)"]
+        lines += [f"overlay_table:\tdc.l\t{hx(M.OVL_TABLE)}\t; "
+                  + ("PLINK records" if PLINK else "descriptors") + ", id 1 first (root offset)",
                   "pointer_guest:" + ("\tdc.w\t" + ",".join(hx(o) for o in pointer_guest())
                                       if pointer_guest() else "\t; no pointer state (P5)"),
                   "\tcnop\t0,4", "dispatch_count:", f"\tdc.l\t{len(rows)}", "dispatch_table:"]
@@ -1077,7 +1158,8 @@ class Program:
                                             for lo, hi in smc_t)),
                    code_regions=self.code_regions(cs, mod), seg_limit=self.smc_limit, seg_lo=self.smc_seg_lo,
                    seg_repeat=label(mod, off) in self.seg_repeat,
-                   program=True, vram=mod in VRAM_MODULES, ems=True, atomic_carry=mod == DRIVER,
+                   program=True, vram=mod in VRAM_MODULES, ems=EMS, atomic_carry=mod == DRIVER,
+                   manager=PLINK and off in u.manager_calls, ega=mod in EGA_MODULES,
                    ems_ds=ems_kind == "guard", ems_restore=ems_kind == "restore",
                    ems_far_inside=far_inside, ems_exit_after=exit_after,
                    vram_ds=vram_ds, vram_far_inside=vram_far_inside, vram_exit_after=vram_exit_after,
@@ -1233,7 +1315,7 @@ class Program:
         i = u.insns[last]
         closed = i.op in TERMINAL and not opened
         if not closed and not opened:
-            nxt = last + i.size
+            nxt = last + i.size + (2 if PLINK and last in u.manager_calls else 0)
             if nxt not in u.insns:
                 lines.append(f"\tbra {smc_label(mod, nxt) if nxt in u.smc_entries else stop_label(mod, last)}")
                 closed = True

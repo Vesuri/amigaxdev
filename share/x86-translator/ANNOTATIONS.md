@@ -32,10 +32,12 @@ The second lineage (`VARIANTS["lineage_b"]`, below) needs more names, by module:
 
 | Name | Needed by | Meaning |
 |---|---|---|
-| `DRIVER` | `cfg`, `emit`, `gen`, `irq` | the one loaded driver the build translates (a module in `SCOPE`), at `LOADSEG` plus its `modules.csv` driver_seg (`DRVSEG`) |
-| `DRIVERS` | `gen` | every driver a build may translate: another one's module files in `build/gen` are moved to `.replaced/`, and a `tests/audit.csv` row whose `driver` column names `DRIVER` replaces the shared row of its counter |
+| `DRIVER` | `cfg`, `emit`, `gen`, `irq`; required with `drivers=True`, else None | the one loaded driver the build translates (a module in `SCOPE`), at `LOADSEG` plus its `modules.csv` driver_seg (`DRVSEG`) |
+| `DRIVERS` | `gen`; with `drivers=True`, else `()` | every driver a build may translate: another one's module files in `build/gen` are moved to `.replaced/`, and a `tests/audit.csv` row whose `driver` column names `DRIVER` replaces the shared row of its counter |
 | `driver_layout()` | `emit` | the runtime's driver layout, [(name, value)], as the table `driver_layout` in `program.s` |
 | `irq_facts()` | `irq` | the footprint proof's driver tables, a dict: `GAME_DS_SLOT` (module, paragraph, displacement) of the word holding the driver's DS (class `G`); `SEGMENT_WORDS` (class, displacement) -> the class of the segment the word holds; `GAME_DS_PARA`; `CLASS_ALIAS` class -> class; `SEGMENT_LOADS` (module, offset) -> the class of the segment word an indexed load reads; `IVT_SEGMENTS` the `mov es,ax` sites with AX = 0 that address the vector table; `DEAD_READS` (module, offset) -> the value of a read whose value reaches no use; `CONST_TABLES` (class, first, last) -> reason, words the driver image initialises and no code writes; `CONST_BASE` class -> its offset in the driver image |
+| `EGA_MODULES` | `lower`, `emit`, optional (`()`) | modules whose ES and DS memory operands may address EGA memory: a segment that may reach the A0000h window goes through the runtime's EGA model (`rt_ega_*`), and its OUTs are device writes |
+| `FRAME_DRIVERS` | `emit`, optional (`()`) | the display drivers whose code may run a frame (VGA and EGA): `hle.csv` kind `device` rows lie in them |
 | `VRAM_PLANT` | `lower`, optional (`False`) | the video DS fallback's diagnostic plant: ES stores unmarked as well, `vram-ds.csv` ignored (never a release) |
 
 `OPTIONS`:
@@ -43,7 +45,7 @@ The second lineage (`VARIANTS["lineage_b"]`, below) needs more names, by module:
 | Option | Values | Meaning |
 |---|---|---|
 | `cpu` | `"8086"`, `"8086+186"` | with `"8086"`, the decoder raises DecodeError on the 80186 forms it knows: `push imm`, `imul r,rm,imm`, shifts by an immediate (C0h/C1h), `enter`, `leave`, `outs`. `pusha`/`popa`, `bound`, `ins` and 0Fh are refused under both values. The semantics are a 386 in real mode either way: shift counts masked to 5 bits, `push sp` pushing the old value |
-| `overlays` | `"none"`, `"stubs"`, `"thunks"` | `"stubs"`: a stub-based manager (Borland VROOMM), with stub cells and its INT 3Fh trap. `"none"`: no overlay, no stub cells; the overlay rows of the dispatch table are empty. `"thunks"`: the game's own manager, reached through thunks in the root (a manager call, then a `jmp far` into the overlay area); the second lineage only (`lineage_b` `cfg`, `emit`) |
+| `overlays` | `"none"`, `"stubs"`, `"thunks"`, `"plink"` | `"stubs"`: a stub-based manager (Borland VROOMM), with stub cells and its INT 3Fh trap. `"none"`: no overlay, no stub cells; the overlay rows of the dispatch table are empty. `"thunks"`: the game's own manager, reached through thunks in the root (a manager call, then a `jmp far` into the overlay area); the second lineage only (`lineage_b` `cfg`, `emit`). `"plink"`: a PLINK-style overlay manager: a `call far MANAGER; dw id` before a `jmp far` into the overlay, whole overlay files at their link segments, a parent chain per overlay; the call skips its id word, the dispatch table's overlay ids are the modules' index plus 1, and the manager passes the caller's flags through; the second lineage only |
 | `interrupts` | `"async"` | hardware interrupts delivered asynchronously behind the handler footprint proof (`translator/irq.py`) |
 | `drivers` | `True`, `False` | loaded drivers translated as modules at their measured segments. `False` refuses `modules.csv` driver segments and `irq-gates.csv` rows |
 | `ems` | `False`, `"loads"`, `"es-guard"` | the EMS page-frame model. `"loads"`: every ES, DS and SS load whose window may meet the frame copies its pages in (`rt_ems_seg`). `"es-guard"`: each ES access guarded (`rt_ems_es`, its one-entry cache checked inline), DS and SS checked at their loads, and in `ems-ds.csv` code DS accesses guarded too (`rt_ems_ds`, `rt_ems_ds_leave`, `rt_ems_restore`). `False` refuses INT 67h in a handler and `ems-ds.csv` rows |
@@ -72,10 +74,27 @@ synthetic test port generates with every one away from its default as well as at
 | `sync_sizes` | `False` | unsized branches take the sizes vasm chose assembling the sync image |
 | `outline_unfused` | `False` | `outline-sites.csv` leaves out a jcc fused over the jump after it |
 | `lower_rep_short` | `False` | REP MOVS and STOS with a count up to `lower.REP_SHORT` run the element body |
+| `far_pointer_unwrapped` | `False` | far CALL/JMP [m] reads the segment word at linear base+offset+2, not at offset+2 modulo 64 KiB (LES/LDS still wrap) |
 | `irq_ctx_limit` | `16` | exact input contexts per function in the footprint proof before one joined one |
 | `irq_joined_consts` | `True` | `False`: constant arguments do not split a joined context |
 | `irq_kept_facts` | `True` | `False`: constant-address memory facts do not outlive calls, constant-address stores set no fact, and stores through other module classes kill facts |
 | `irq_narrow` | `True` | `False`: a low byte's compare does not bound its word, and a fixed-class word is not compared as a number |
+
+The second lineage's own variants: the default is its later behaviour.
+
+| Variant | Default | Away from the default |
+|---|---|---|
+| `vram_window` | `True` | `False`: a `VRAM_MODULES` store is marked only when its segment is A000h exactly, every such store is marked (no `vram-ds.csv`, SS too), always through `rt_vram_mark`, and a string store's mark follows the REP setup |
+| `atomic_shift` | `True` | `False`: a constant-address byte shift is a plain read-modify-write, not a CAS loop |
+| `far_pair_long` | `True` | `False`: a constant-address far pointer is read as two words |
+| `dispatch_chain_sizes` | `False` | compare chains of indirect targets size their own branches |
+| `far_complete_stops` | `True` | `False`: a far indirect transfer with a proved target set falls back to the runtime dispatcher, not a stop |
+| `smc_window` | `True` | `False`: the cell cache's segment check is the limit alone, a dropped cache is cleared whole, form compares after the first fall through to the next form, and the hooks take no dropped-cache test |
+| `module_sections` | `True` | `False`: `program.s` keeps the modules in one code section |
+| `async_handler_table` | `True` | `False`: no `irq0_async_handler` in `program.s` |
+| `compute_resume_reach` | `False` | every resume of a compute row joins its hook's flag liveness, also those its body reaches |
+| `irq_huge_pointers` | `True` | `False`: in the footprint proof a segment plus a carry is no segment of its class |
+| `irq_known_low_byte` | `True` | `False`: a known low byte under an unknown high one makes the word a range |
 
 ## The image model (`MODEL`)
 
@@ -115,6 +134,12 @@ Further names:
   descriptors), `segments(image)` (the overlay segments from the descriptors: index, file, link segment,
   file position, paragraphs, fixups, parent) and `thunks(image)` ([(root offset,
   descriptor index, target link segment, target offset)]).
+- **With `overlays="plink"`:** `MANAGER` (the manager entry's link (segment, offset): `call
+  far` to it, then the overlay's id word), `OVL_TABLE` (the root offset of the overlay
+  records), `thunks(modules)` ([(root offset, target module, target module offset)]) and
+  `link_owners(modules, linear)` (the modules whose link range holds a link linear
+  address). Each `Module` also has `index` (its overlay record's index, -1 for the root)
+  and `flags` (its record's flags word: the low 13 bits the parent's index plus 1).
 - **With `cfg` from `lineage_b`:** `code_ranges` is not needed.
 
 The image an EXEPACK'd program gives the translator is its unpacked image. The model
@@ -212,7 +237,8 @@ device), `irq-bounds.csv`, `irq-sync.csv`, `irq-stops.csv`, `irq-ds.csv`, and:
 | `ret-jumps.csv` | module, offset, target | near RETs that pop a continuation the routine pushed itself: the target's offset |
 | `vram-ds.csv` | module, first, last, kind | kind `mark`, in `VRAM_MODULES` code only: code whose stores through DS mark display rows; elsewhere a DS load meeting the frame marks it whole |
 | `ems-ds.csv` | module, first, last, kind | as above, and kind `keep`: code that keeps the DS guard's pages |
-| `hle.csv` | as above | an exit followed by `+`: the native may also run past it (`compute.validate` `through`) |
+| `hle.csv` | as above | an exit followed by `+`: the native may also run past it (`compute.validate` `through`). Kind `device`: a compute row in a `FRAME_DRIVERS` module whose body may OUT to the device model (`compute.validate` `device`) |
+| `runtime.csv` | module, offset, name | the INT 00h handler, when `entries.csv` has no `INT 00h` row: the row named `__cintDIV` |
 
 ### The project files the generator reads besides annotations
 
