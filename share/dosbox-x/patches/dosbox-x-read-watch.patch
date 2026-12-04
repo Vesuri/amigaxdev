@@ -1,0 +1,210 @@
+DOSREF_READ_WATCH=MODULE+HEX[-HEX],...|@HEX[-HEX]: aggregates of guest data reads in those ranges by reader (read-watch.csv); DOSREF_CODE_READS=1: of data reads landing in paragraphs that ran an instruction (code-reads.csv); DOSREF_READ_WATCH_EVENTS=N: the first N of each as events with the value read. Instruction fetches of the normal core are excluded.
+diff --git a/include/dosref_trace.h b/include/dosref_trace.h
+index f49ab64..f99f155 100644
+--- a/include/dosref_trace.h
++++ b/include/dosref_trace.h
+@@ -16,6 +16,9 @@ static inline bool DOSREF_Date(unsigned &year, unsigned &month, unsigned &day) {
+ }
+ 
+ extern bool dosref_active;
++/* DOSREF_READ_WATCH, DOSREF_CODE_READS: every guest data read goes to DOSREF_MemoryAccess
++ * (paging.h); the normal core's instruction fetches set dosref_fetching and are skipped. */
++extern bool dosref_read_hook, dosref_fetching;
+ /* DOSREF_POLLS: hardware interrupts only through DOSREF_IrqPoint (pic.cpp gate). */
+ extern bool dosref_irq_gate, dosref_irq_open;
+ /* IRQ0 edges that only the gate held while one was pending (pic.cpp
+diff --git a/include/paging.h b/include/paging.h
+index 03248c0..4a1151d 100644
+--- a/include/paging.h
++++ b/include/paging.h
+@@ -441,14 +441,14 @@ static INLINE PhysPt64 PAGING_GetPhysicalAddress64(const LinearPt linAddr) {
+ /* Special inlined memory reading/writing */
+ 
+ static INLINE uint8_t mem_readb_inline(const LinearPt address) {
+-	if (dosref_active && ((address >= 0xa0000u && address < 0xc0000u) || address < 0x400u)) DOSREF_MemoryAccess(false, address, 1);
++	if (dosref_active && ((address >= 0xa0000u && address < 0xc0000u) || address < 0x400u || dosref_read_hook)) DOSREF_MemoryAccess(false, address, 1);
+ 	const HostPt tlb_addr=get_tlb_read(address);
+ 	if (tlb_addr) return host_readb(tlb_addr+address);
+ 	else return (uint8_t)(get_tlb_readhandler(address))->readb(address);
+ }
+ 
+ static INLINE uint16_t mem_readw_inline(const LinearPt address) {
+-	if (dosref_active && ((address >= 0xa0000u && address < 0xc0000u) || address < 0x400u)) DOSREF_MemoryAccess(false, address, 2);
++	if (dosref_active && ((address >= 0xa0000u && address < 0xc0000u) || address < 0x400u || dosref_read_hook)) DOSREF_MemoryAccess(false, address, 2);
+ 	if ((address & 0xfff)<0xfff) {
+ 		const HostPt tlb_addr=get_tlb_read(address);
+ 		if (tlb_addr) return host_readw(tlb_addr+address);
+@@ -457,7 +457,7 @@ static INLINE uint16_t mem_readw_inline(const LinearPt address) {
+ }
+ 
+ static INLINE uint32_t mem_readd_inline(const LinearPt address) {
+-	if (dosref_active && ((address >= 0xa0000u && address < 0xc0000u) || address < 0x400u)) DOSREF_MemoryAccess(false, address, 4);
++	if (dosref_active && ((address >= 0xa0000u && address < 0xc0000u) || address < 0x400u || dosref_read_hook)) DOSREF_MemoryAccess(false, address, 4);
+ 	if ((address & 0xfff)<0xffd) {
+ 		const HostPt tlb_addr=get_tlb_read(address);
+ 		if (tlb_addr) return host_readd(tlb_addr+address);
+diff --git a/src/cpu/core_normal.cpp b/src/cpu/core_normal.cpp
+index 07e80b3..7646acb 100644
+--- a/src/cpu/core_normal.cpp
++++ b/src/cpu/core_normal.cpp
+@@ -125,23 +125,31 @@ static INLINE void FetchDiscardb() {
+ }
+ 
+ static INLINE uint8_t FetchPeekb() {
++	dosref_fetching=true;
+ 	uint8_t temp=LoadMb(core.cseip);
++	dosref_fetching=false;
+ 	return temp;
+ }
+ 
+ static INLINE uint8_t Fetchb() {
++	dosref_fetching=true;
+ 	uint8_t temp=LoadMb(core.cseip);
++	dosref_fetching=false;
+ 	core.cseip+=1;
+ 	return temp;
+ }
+ 
+ static INLINE uint16_t Fetchw() {
++	dosref_fetching=true;
+ 	uint16_t temp=LoadMw(core.cseip);
++	dosref_fetching=false;
+ 	core.cseip+=2;
+ 	return temp;
+ }
+ static INLINE uint32_t Fetchd() {
++	dosref_fetching=true;
+ 	uint32_t temp=LoadMd(core.cseip);
++	dosref_fetching=false;
+ 	core.cseip+=4;
+ 	return temp;
+ }
+diff --git a/src/misc/dosref_trace.cpp b/src/misc/dosref_trace.cpp
+index 9e12fd0..cb86d31 100644
+--- a/src/misc/dosref_trace.cpp
++++ b/src/misc/dosref_trace.cpp
+@@ -54,6 +54,7 @@
+ #include <vector>
+ 
+ bool dosref_active = false;
++bool dosref_read_hook = false, dosref_fetching = false;
+ bool dosref_irq_gate = false, dosref_irq_open = false;
+ 
+ extern HostPt MemBase;
+@@ -126,6 +127,13 @@ std::map<std::tuple<bool, uint8_t, uint16_t, uint32_t, Location>, uint64_t> port
+ std::map<std::tuple<bool, uint8_t, Location, uint32_t>, uint64_t> vga_accesses;
+ /* (writer, target linear, width, target at the time of the write) -> count */
+ std::map<std::tuple<Location, uint32_t, uint8_t, Location>, uint64_t> code_writes;
++/* DOSREF_READ_WATCH ranges (module 0: linear) and the data-read aggregates: reader, target,
++ * width. DOSREF_READ_WATCH_EVENTS=N logs the first N of each kind as events. */
++struct ReadRange { std::string module; uint32_t lo, hi; };
++std::vector<ReadRange> read_ranges;
++bool code_reads_on = false;
++unsigned read_events_max = 0, read_watch_events = 0, code_read_events = 0;
++std::map<std::tuple<Location, Location, uint8_t>, uint64_t> read_watch, code_reads;
+ std::map<uint16_t, OpenFile> files;
+ FILE *events = nullptr;
+ FILE *read_data = nullptr;
+@@ -439,6 +447,23 @@ void WriteOutputs() {
+ 		}
+ 		fclose(f);
+ 	}
++	if (dosref_read_hook) {
++		const std::pair<const char *, decltype(read_watch) *> outs[] = {{"read-watch.csv", &read_watch},
++		                                                              {"code-reads.csv", &code_reads}};
++		for (const auto &o : outs) {
++			if (o.second == &read_watch ? read_ranges.empty() : !code_reads_on) continue;
++			if (auto *f = fopen(Path(o.first).c_str(), "w")) {
++				fputs("reader_module,reader_offset,target_module,target_offset,width,count\n", f);
++				for (const auto &item : *o.second) {
++					WriteLocation(f, std::get<0>(item.first));
++					fputc(',', f);
++					WriteLocation(f, std::get<1>(item.first));
++					fprintf(f, ",%u,%llu\n", std::get<2>(item.first), (unsigned long long)item.second);
++				}
++				fclose(f);
++			}
++		}
++	}
+ 	if (auto *f = fopen(Path("summary.txt").c_str(), "w")) {
+ 		fprintf(f, "load_seg=0x%04x\ninstructions=%llu\nedges=%zu\n", load_seg,
+ 		        (unsigned long long)icount, edges.size());
+@@ -568,6 +593,31 @@ void Configure() {
+ 			code_files.push_back(ext);
+ 		}
+ 	}
++	for (const auto &spec : Split(getenv("DOSREF_READ_WATCH"), ',')) {
++		/* MODULE+HEX[-HEX] or @HEX[-HEX] (linear), inclusive */
++		ReadRange r;
++		std::string s = spec, range;
++		if (s[0] == '@') range = s.substr(1);
++		else {
++			const auto plus = s.find('+');
++			if (plus == std::string::npos || !plus) E_Exit("DOSREF: bad DOSREF_READ_WATCH range '%s'", spec.c_str());
++			r.module = s.substr(0, plus);
++			range = s.substr(plus + 1);
++		}
++		char *end = nullptr;
++		r.lo = r.hi = (uint32_t)strtoul(range.c_str(), &end, 16);
++		if (end == range.c_str()) E_Exit("DOSREF: bad DOSREF_READ_WATCH range '%s'", spec.c_str());
++		if (*end == '-') {
++			const char *hi = end + 1;
++			r.hi = (uint32_t)strtoul(hi, &end, 16);
++			if (end == hi || r.hi < r.lo) E_Exit("DOSREF: bad DOSREF_READ_WATCH range '%s'", spec.c_str());
++		}
++		if (*end) E_Exit("DOSREF: bad DOSREF_READ_WATCH range '%s'", spec.c_str());
++		read_ranges.push_back(r);
++	}
++	if (const char *v = getenv("DOSREF_CODE_READS")) code_reads_on = *v && strcmp(v, "0") != 0;
++	if (const char *v = getenv("DOSREF_READ_WATCH_EVENTS")) read_events_max = (unsigned)strtoul(v, nullptr, 10);
++	dosref_read_hook = !read_ranges.empty() || code_reads_on;
+ 	if (const char *dir = getenv("DOSREF_TRACE_DIR")) out_dir = dir;
+ 	mkdir(out_dir.c_str(), 0755);
+ 	if (const char *hold = getenv("DOSREF_KEY_HOLD")) key_hold = strtoull(hold, nullptr, 10);
+@@ -856,8 +906,46 @@ void DOSREF_Instruction(const uint32_t linear) {
+ 	}
+ }
+ 
++void ReadEvent(const char *kind, const Location &target, const uint32_t address, const uint8_t width) {
++	/* the value about to be read; never read the VGA window (reads load its latches) */
++	char value[16] = "-";
++	if (address < 0xa0000u || address >= 0xc0000u) {
++		in_interrupt_hook = true;
++		const uint32_t v = width == 1 ? mem_readb(address) : width == 2 ? mem_readw(address) : mem_readd(address);
++		in_interrupt_hook = false;
++		snprintf(value, sizeof value, "%0*x", width * 2, v);
++	}
++	Event(kind, "%s+0x%05x %05x w%u v=%s cs:ip=%04x:%04x ds=%04x es=%04x ss=%04x ms=%.3f",
++	      modules[target.module].name.c_str(), target.offset, address, width, value, SegValue(cs),
++	      (unsigned)reg_eip, SegValue(ds), SegValue(es), SegValue(ss), (double)PIC_FullIndex());
++}
++
++void ReadWatch(const uint32_t address, const uint8_t width) {
++	const Location target = Locate(address);
++	const Location *reader = nullptr;
++	Location here;
++	for (const auto &r : read_ranges) {
++		const bool linear = r.module.empty();
++		if (!linear && (!target.module || modules[target.module].name != r.module)) continue;
++		const uint32_t at = linear ? address : target.offset;
++		if (at > r.hi || at + width - 1 < r.lo) continue;
++		if (!reader) { here = CurrentLocation(); reader = &here; }
++		++read_watch[std::make_tuple(here, target, width)];
++		if (read_watch_events < read_events_max) { ++read_watch_events; ReadEvent("read_watch", target, address, width); }
++		break;
++	}
++	const uint32_t para = address >> 4;
++	if (code_reads_on && target.module && para < PARAGRAPHS && para_executed[para]) {
++		if (!reader) here = CurrentLocation();
++		++code_reads[std::make_tuple(here, target, width)];
++		if (code_read_events < read_events_max) { ++code_read_events; ReadEvent("code_read", target, address, width); }
++	}
++}
++
+ void DOSREF_MemoryAccess(const bool write, const uint32_t address, const uint8_t width) {
+ 	if (in_interrupt_hook) return;
++	if (!write && dosref_read_hook && !dosref_fetching) ReadWatch(address, width);
++	if (!write && address >= 0x400u && (address < 0xa0000u || address >= 0xc0000u)) return;
+ 	if (!write && address < 0x400u) {
+ 		/* DOSREF_WATCH=HEX: the first 50 reads of that interrupt-vector-table byte
+ 		 * ("watch" events with the reading instruction); paging.h passes reads below

@@ -17,3 +17,4 @@ dosbox-x-key-wait.patch
 dosbox-x-watch.patch
 dosbox-x-sb.patch
 dosbox-x-idle-irq.patch
+dosbox-x-read-watch.patch
