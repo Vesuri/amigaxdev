@@ -1,0 +1,999 @@
+; Runtime entries of the generated-code ABI: guest registers d0-d5/a4/a5 (SP/BP
+; mirrored: offset ^ 7FFFh), segment bases a1-a3 = a6 - seg*16 - 7FFFh, guest RAM
+; reversed below a6, d6/d7/a0 scratch. C (gcc, 68020 ABI) clobbers d0/d1/a0/a1 only.
+; The port's options, private IRQ stack and high-level entries: port_entry.i (port.h).
+
+	include	"port_entry.i"
+
+; State block offsets (the translator's state equates)
+G_IRQ	equ	9
+G_ES	equ	5
+G_SS	equ	3
+G_DS	equ	1
+G_DF	equ	12
+
+	xdef	rt_int
+	xdef	rt_irq
+	xdef	rt_irq_back
+	xdef	rt_irq_done
+	xdef	rt_irq_async
+	xdef	rt_irq_async_back
+	xdef	rt_irq_interrupt,rt_irq_interrupt_back
+	ifmacrod RT_DEV_DSP
+	xdef	rt_irq7_interrupt
+	endif
+	ifmacrod RT_IRQ1_GUEST
+	xdef	rt_irq1_interrupt
+	endif
+	xdef	rt_irq_abort
+	xdef	rt_exit
+	xdef	rt_exit_guest
+	xdef	rt_bios_int08
+	xdef	rt_bios_int15
+	xdef	rt_key_hook,rt_key_hook_back
+	xdef	rt_idle,rt_idle_poll
+	xdef	rt_fault
+	xdef	rt_halt
+	xdef	rt_trap
+	PORT_HLE_XDEF
+	xdef	rt_guest_call
+	xdef	rt_hle_pointer_tracked
+	xdef	rt_in8
+	xdef	rt_in16
+	xdef	rt_out8
+	xdef	rt_out16
+	xdef	rt_ret_mismatch
+	xdef	rt_ret_far_mismatch
+	xdef	rt_dispatch_near
+	xdef	rt_dispatch_far
+	xdef	rt_stop_unknown
+	xdef	rt_run_guest
+	xdef	rt_ega_read8,rt_ega_read16,rt_ega_write8,rt_ega_write16,rt_ega_string
+	xref	rt_ega_read_c
+	xref	rt_ega_write_c
+	xref	rt_ega_string_c
+	xref	rt_vga_fast,rt_vga_fast_planes,rt_vga_planes,rt_vga_dirty,rt_vga_blocks
+	xdef	rt_vram_mark
+	xdef	rt_ems_seg
+	xdef	rt_vdrv_return
+
+	xref	rt_r
+	xref	smc_expose
+	xref	smc_seg_limit
+	xref	rt_guest
+	xref	rt_idle_cs,rt_idle_ip,rt_idle_posted
+	xref	rt_entry_cs
+	xref	rt_entry_ip
+	xref	rt_deliver_cs
+	xref	rt_deliver_ip
+	xref	rt_deliver_code
+	xref	rt_int_c
+	xref	rt_irq_c
+	xref	rt_bios_int08_c
+	xref	rt_bios_int15_c
+	xref	rt_key_hook_enter
+	xref	rt_key_hook_leave
+	xref	rt_fault_c
+	xref	rt_halt_c
+	xref	rt_trap_c
+	xref	rt_port_in
+	xref	rt_port_out
+	xref	rt_lookup
+	xref	rt_ret_mismatch_c
+	xref	rt_stop_unknown_c
+	xref	rt_vram_rows
+	xref	rt_ems_segments
+	xref	rt_vram_top
+	xref	rt_vram_bottom
+	xref	rt_vdrv_depth
+	xref	rt_vram_stray
+	xref	rt_video_publish
+	xref	rt_opl
+	xref	rt_opl_index
+	xref	rt_opl_keyon
+	PORT_HLE_XREF
+	xref	rt_pointer_ds
+	xref	rt_pointer_tracked
+	xref	rt_irq0_enter
+	ifmacrod RT_DEV_DSP
+	xref	rt_irq7_enter
+	endif
+	ifmacrod RT_IRQ1_GUEST
+	xref	rt_irq1_enter
+	endif
+	xref	rt_irq0_leave
+	xref	rt_irq_saved
+	xref	rt_irq0_running
+	xref	rt_irq_mask
+	xref	rt_opl_pair
+	xref	rt_irq_interrupting
+
+	ifmacrod RT_REPLAY
+	xref rt_replay_enter,rt_replay_return,replay_idle
+	endif
+
+	section	.text,code
+
+; guest registers -> rt_r (SP and BP as offsets)
+save_regs:
+	move.l	a0,-(a7)
+	lea	rt_r,a0
+	movem.w	d0-d5/a4-a5,(a0)
+	eori.w	#$7fff,8(a0)
+	eori.w	#$7fff,10(a0)
+	movea.l	(a7)+,a0
+	rts
+
+; rt_r and the state-block segments -> guest registers (upper words
+; undefined: sign-extended) and segment bases. A segment whose window
+; reaches a self-modified region drops the cell caches.
+load_regs:
+	lea	rt_r,a0
+	movem.w	(a0),d0-d5/a4-a5
+	eori.w	#$7fff,d4
+	eori.w	#$7fff,d5
+	moveq	#0,d7
+	move.w	G_ES(a6),d7
+	bsr.s	seg_check
+	lsl.l	#4,d7
+	lea	-$7fff(a6),a1
+	suba.l	d7,a1
+	moveq	#0,d7
+	move.w	G_SS(a6),d7
+	bsr.s	seg_check
+	lsl.l	#4,d7
+	lea	-$7fff(a6),a2
+	suba.l	d7,a2
+	moveq	#0,d7
+	move.w	G_DS(a6),d7
+	bsr.s	seg_check
+	lsl.l	#4,d7
+	lea	-$7fff(a6),a3
+	suba.l	d7,a3
+	rts
+seg_check:
+	cmp.w	smc_seg_limit,d7
+	bcc.s	.ok
+	jsr	smc_expose
+.ok:	rts
+
+; Software interrupt: d6 = CS << 16 | vector, d7 = next IP. A machine service
+; runs in C; a vector the guest owns runs its handler on the frame C pushed.
+rt_int:
+	ifmacrod RT_REPLAY
+	jsr rt_replay_enter
+	endif
+	addq.b	#1,rt_irq_mask		; services hold the platform's tick (machine.c)
+	bsr	save_regs
+	move.l	d7,-(a7)
+	move.l	d6,-(a7)
+	jsr	rt_int_c
+	addq.l	#8,a7
+deliver_or_return:
+	subq.b	#1,rt_irq_mask
+	move.l	d0,-(a7)
+	bsr	load_regs
+	move.l	(a7)+,d7
+	bne.s	deliver_int
+rt_exit:	; back to generated code (a host harness: service returns)
+	ifmacrod RT_REPLAY
+	jsr rt_replay_return
+	endif
+	rts
+deliver_int:	; a software interrupt's guest handler: its IRET may return elsewhere
+	move.l	d7,-(a7)		; (an overlay manager's INT re-runs the stub entry,
+	moveq	#0,d6			; or enters the overlay at a redirected return):
+	move.w	rt_deliver_cs,d6	; then re-dispatched there
+	moveq	#0,d7
+	move.w	rt_deliver_ip,d7
+	movea.l	rt_deliver_code,a0
+	jsr	(a0)
+	cmp.l	(a7)+,d7
+	beq	rt_exit_guest
+	addq.l	#4,a7			; the generated caller's return: the INT is done
+	ifmacrod RT_REPLAY
+	jsr rt_replay_return
+	endif
+	bra	rt_ret_far_mismatch
+deliver_guest:	; d7 = CS << 16 | IP of the pushed frame; the handler's IRET pops it
+	move.l	d7,-(a7)
+	moveq	#0,d6
+	move.w	rt_deliver_cs,d6
+	moveq	#0,d7
+	move.w	rt_deliver_ip,d7
+	movea.l	rt_deliver_code,a0	; rt_lookup's far entry (deliver)
+	jsr	(a0)
+	cmp.l	(a7),d7
+	bne	rt_ret_far_stop		; a hardware interrupt comes back where it struck
+	addq.l	#4,a7
+rt_exit_guest:
+	ifmacrod RT_REPLAY
+	jsr rt_replay_return
+	endif
+	rts
+
+; Poll point with G_IRQ set: d6 = CS << 16 (| 1 at a loop head), d7 = its IP.
+; Posted interrupts run in order: IRQ0's guest handler through rt_irq_async,
+; another guest handler on the frame C pushed, then the next; BIOS handlers
+; in C.
+; rt_irq_c changes no guest register but SP (the frame it pushes) and no
+; segment, so only C's d0/d1/a1 are kept around it and SP reloaded (rt_r
+; stays current for a stop's register dump).
+rt_irq:
+	addq.b	#1,rt_irq_mask
+	bsr	save_regs
+	movem.l	d0-d1/a1,-(a7)
+	move.l	d7,-(a7)
+	move.l	d6,-(a7)
+	jsr	rt_irq_c
+	addq.l	#8,a7
+	movea.l	d0,a0
+	movem.l	(a7)+,d0-d1/a1
+	cmpa.w	#0,a0
+	beq.s	irq_done
+	movem.l	d6-d7,-(a7)
+	cmpa.w	#1,a0
+	bne.s	.guest
+	bsr	rt_irq_async
+	bra.s	rt_irq_back
+.guest:	subq.b	#1,rt_irq_mask
+	move.w	rt_r+8,d4		; SP below the frame, mirrored
+	eori.w	#$7fff,d4
+	move.l	a0,d7
+	bsr	deliver_guest		; the guest handler, IRET checked
+rt_irq_back:				; back at the poll point (host run: next interrupt)
+	movem.l	(a7)+,d6-d7
+	tst.b	G_IRQ(a6)
+	bne.s	rt_irq			; more posted at this poll point
+	rts
+irq_done:
+	subq.b	#1,rt_irq_mask
+rt_irq_done:				; BIOS handlers only (host run: a service in the
+	rts				; keyboard intercept starts a new interval)
+
+; IRQ0: the guest handler of IVT 08h on the private
+; guest stack IRQ_SS:IRQ_SP (runtime.h RT_IRQ_SS/RT_IRQ_SP) below a frame whose
+; CS:IP is the sentinel its IRET (or the BIOS chain's) must pop; the 68k
+; registers, the state block and rt_r are saved around it and restored, so
+; the interrupted stack is not touched. Sync mode: from rt_irq at a poll point
+; (guest registers live, flags in the state block).
+	PORT_IRQ_STACK
+rt_irq_async:
+	st	rt_irq0_running		; before anything is saved (the platform's tick)
+	subq.b	#1,rt_irq_mask		; rt_irq's
+	movem.l	d0-d7/a0-a5,-(a7)
+	bsr	save_regs
+	lea	rt_irq_saved,a0		; state block, then rt_r
+	move.l	1(a6),(a0)+
+	move.l	5(a6),(a0)+
+	move.l	9(a6),(a0)+
+	move.l	13(a6),(a0)+
+	lea	rt_r,a1
+	move.l	(a1)+,(a0)+
+	move.l	(a1)+,(a0)+
+	move.l	(a1)+,(a0)+
+	move.l	(a1)+,(a0)+
+	move.w	#IRQ_SS,G_SS(a6)	; the private stack
+	move.w	#IRQ_SP,rt_r+8
+	jsr	rt_irq0_enter		; frame, IF = TF = 0, the handler at rt_deliver_*
+	bsr	load_regs
+	move.l	#IRQ_SS<<16|IRQ_SP,d7	; the sentinel
+	bsr	deliver_guest		; the guest handler, IRET checked
+rt_irq_async_back:			; (host run: the handler returned)
+irq_restore:
+	lea	rt_irq_saved,a0
+	move.l	(a0)+,1(a6)
+	move.l	(a0)+,5(a6)
+	move.l	(a0)+,9(a6)
+	move.l	(a0)+,13(a6)
+	lea	rt_r,a1
+	move.l	(a0)+,(a1)+
+	move.l	(a0)+,(a1)+
+	move.l	(a0)+,(a1)+
+	move.l	(a0)+,(a1)+
+	jsr	rt_irq0_leave		; G_IRQ re-armed from what is posted
+	movem.l	(a7)+,d0-d7/a0-a5
+	rts
+
+; Asynchronous IRQ0: the platform tick's interrupt runs the handler at once
+; when rt_irq0_ready allows it, over whatever ran (generated code, a native
+; row, the field task): no guest registers are live in 68k registers to save
+; into rt_r, which is kept as it is; the handler reads interrupted registers
+; only to save them (the translator's footprint proof). The SS base is the
+; private stack's; the handler loads DS and ES before it uses them. C calling
+; convention. rt_irq7_interrupt: the same for INT 0Fh, the DSP block's IRQ 7
+; (RT_DEV_DSP: machine.c rt_irq7_ready, rt_irq7_enter), and rt_irq1_interrupt
+; for INT 09h, the program's own keyboard handler (RT_IRQ1_GUEST:
+; rt_irq1_ready, rt_irq1_enter); a3 holds the entry until it is called.
+	ifmacrod RT_IRQ1_GUEST
+rt_irq1_interrupt:
+	movem.l	d2-d7/a2-a6,-(a7)
+	lea	rt_irq1_enter,a3
+	bra.s	irq_interrupt
+	endif
+	ifmacrod RT_DEV_DSP
+rt_irq7_interrupt:
+	movem.l	d2-d7/a2-a6,-(a7)
+	lea	rt_irq7_enter,a3
+	bra.s	irq_interrupt
+	endif
+rt_irq_interrupt:
+	movem.l	d2-d7/a2-a6,-(a7)
+	lea	rt_irq0_enter,a3
+irq_interrupt:
+	movea.l	rt_guest,a6
+	st	rt_irq0_running
+	st	rt_irq_interrupting
+	pea	irq_interrupt_back(pc)	; irq_restore returns here
+	movem.l	d0-d7/a0-a5,-(a7)	; the frame irq_restore pops
+	move.l	a7,irq_interrupt_sp
+	lea	rt_irq_saved,a0
+	move.l	1(a6),(a0)+
+	move.l	5(a6),(a0)+
+	move.l	9(a6),(a0)+
+	move.l	13(a6),(a0)+
+	lea	rt_r,a1
+	move.l	(a1)+,(a0)+
+	move.l	(a1)+,(a0)+
+	move.l	(a1)+,(a0)+
+	move.l	(a1)+,(a0)+
+	move.w	#IRQ_SS,G_SS(a6)
+	move.w	#IRQ_SP,rt_r+8
+	jsr	(a3)			; rt_irq0_enter, rt_irq7_enter or rt_irq1_enter
+	lea	rt_r,a0
+	movem.w	(a0),d0-d5/a4-a5
+	eori.w	#$7fff,d4
+	eori.w	#$7fff,d5
+	lea	-$7fff-IRQ_SS*16(a6),a2
+	move.l	#IRQ_SS<<16|IRQ_SP,d7
+	bsr	deliver_guest
+rt_irq_interrupt_back:			; (host run: the handler returned)
+	bra	irq_restore
+irq_interrupt_back:
+	sf	rt_irq_interrupting
+	movem.l	(a7)+,d2-d7/a2-a6
+	rts
+
+; A stop inside the interrupt's handler run (machine.c rt_stop): back to
+; rt_irq_interrupt's frame, the interrupted state restored; the stop is raised
+; again at the next poll.
+rt_irq_abort:
+	movea.l	irq_interrupt_sp,a7
+	movea.l	rt_guest,a6
+	bra	irq_restore
+
+; The BIOS INT 08h handler, reached by a guest handler chaining to the vector
+; it replaced (jmp far): the tick, then IRET; d7.l = popped CS:IP for the
+; return check of the code that delivered the interrupt.
+rt_bios_int08:
+	bsr	save_regs
+	jsr	rt_bios_int08_c
+	move.l	d0,-(a7)
+	bsr	load_regs
+	move.l	(a7)+,d7
+	rts
+
+; The BIOS INT 15h, reached by a guest INT 15h intercept chaining to the
+; vector it replaced (jmp far): AH=4Fh, then IRET; d7.l = popped CS:IP.
+rt_bios_int15:
+	bsr	save_regs
+	jsr	rt_bios_int15_c
+	move.l	d0,-(a7)
+	bsr	load_regs
+	move.l	(a7)+,d7
+	rts
+
+; The BIOS INT 09h's INT 15h to a guest keyboard intercept (input.c
+; bios_int09), C calling convention, from C with rt_r current (rt_irq_c at a
+; poll point; rt_int_c at a production service entry). The state block and
+; rt_r are saved on the 68k stack; rt_key_hook_enter pushes the reference's
+; frames on the interrupted stack and selects the handler; its IRET is
+; checked against the INT 15h frame; rt_key_hook_leave takes AL and CF; the
+; restore is the stub's pop ax and IRET.
+rt_key_hook:
+	movem.l	d2-d7/a2-a6,-(a7)
+	movea.l	rt_guest,a6
+	lea	-32(a7),a7
+	movea.l	a7,a0
+	move.l	1(a6),(a0)+
+	move.l	5(a6),(a0)+
+	move.l	9(a6),(a0)+
+	move.l	13(a6),(a0)+
+	lea	rt_r,a1
+	move.l	(a1)+,(a0)+
+	move.l	(a1)+,(a0)+
+	move.l	(a1)+,(a0)+
+	move.l	(a1)+,(a0)+
+	jsr	rt_key_hook_enter	; d0 = the INT 15h frame's CS:IP
+	move.l	d0,-(a7)
+	bsr	load_regs
+	move.l	(a7)+,d7
+	bsr	deliver_guest		; the guest handler, IRET checked
+rt_key_hook_back:			; (host run: the handler returned)
+	bsr	save_regs
+	jsr	rt_key_hook_leave
+	movea.l	a7,a0
+	move.l	(a0)+,1(a6)
+	move.l	(a0)+,5(a6)
+	move.l	(a0)+,9(a6)
+	move.l	(a0)+,13(a6)
+	lea	rt_r,a1
+	move.l	(a0)+,(a1)+
+	move.l	(a0)+,(a1)+
+	move.l	(a0)+,(a1)+
+	move.l	(a0)+,(a1)+
+	lea	32(a7),a7
+	movem.l	(a7)+,d2-d7/a2-a6
+	rts
+
+; DOS's console wait in sync builds (input.c rt_key_wait), C calling
+; convention, from a service with rt_r current: the interrupts the reference
+; took in DOSBox-X's INT 28h idle stub (its HLT with IF set), delivered by
+; rt_irq as at a poll point with the stub's CS:IP (rt_idle_cs, rt_idle_ip).
+; A host harness posts them at rt_idle_poll, a replay image in replay_idle;
+; d0 = 1 if one was posted.
+rt_idle:
+	movem.l	d2-d7/a2-a6,-(a7)
+	ifmacrod RT_REPLAY
+	pea	1.w			; a pass: posts the reference's next idle interrupt
+	jsr	replay_idle		; (the port's replay)
+	addq.l	#4,a7
+	endif
+	movea.l	rt_guest,a6
+	bsr	load_regs
+	moveq	#0,d7
+	move.w	rt_idle_ip,d7
+	moveq	#0,d6
+	move.w	rt_idle_cs,d6
+	swap	d6
+rt_idle_poll:				; (host run: the reference's next idle interrupt)
+	tst.b	G_IRQ(a6)
+	sne	rt_idle_posted
+	beq.s	.none
+.deliver:
+	jsr	rt_irq
+	ifmacrod RT_REPLAY
+	movem.l	d0-d1/a0-a1,-(a7)	; the rest of the reference's group in this pass:
+	clr.l	-(a7)			; the guest registers stay live (load_regs would
+	jsr	replay_idle		; re-run seg_check), C's scratch kept
+	addq.l	#4,a7
+	move.l	d0,d6
+	movem.l	(a7)+,d0-d1/a0-a1
+	tst.l	d6
+	beq.s	.none
+	moveq	#0,d7
+	move.w	rt_idle_ip,d7
+	moveq	#0,d6
+	move.w	rt_idle_cs,d6
+	swap	d6
+	bra.s	.deliver
+	endif
+.none:	bsr	save_regs
+	moveq	#1,d0
+	and.b	rt_idle_posted,d0
+	movem.l	(a7)+,d2-d7/a2-a6
+	rts
+
+; Divide error: d6 = CS << 16 | 0, d7 = IP of the faulting instruction; the
+; generated code re-executes it after the guest INT 00h handler returns.
+rt_fault:
+	addq.b	#1,rt_irq_mask
+	bsr	save_regs
+	move.l	d7,-(a7)
+	move.l	d6,-(a7)
+	jsr	rt_fault_c
+	addq.l	#8,a7
+	bra	deliver_or_return
+
+rt_halt:
+	bsr	save_regs
+	move.l	d7,-(a7)
+	jsr	rt_halt_c
+
+; The port's high-level entries (port_entry.i).
+	PORT_HLE_CODE
+
+; A guest far call from C: the translated far entry rt_deliver_code
+; (rt_deliver_cs:ip) with the guest registers of rt_r and the state block;
+; its far return (RETF or IRET) must pop the sentinel CS:IP, the argument.
+; The guest registers back in rt_r. C calling convention.
+rt_guest_call:
+	movem.l	d2-d7/a2-a6,-(a7)
+	movea.l	rt_guest,a6
+	bsr	load_regs
+	move.l	48(a7),d7		; the sentinel (load_regs clobbers d7)
+	bsr	deliver_guest
+	bsr	save_regs
+	movem.l	(a7)+,d2-d7/a2-a6
+	rts
+
+; HLE pointer_tracked (RT_POINTER_SPRITE): the pointer tracker's exit, DS = the
+; guest's data segment; the lead's motion applied (pointer.c). Observe only: EQ.
+; Registers preserved.
+rt_hle_pointer_tracked:
+	move.w	G_DS(a6),rt_pointer_ds
+	movem.l	d0-d1/a0-a1,-(a7)
+	jsr	rt_pointer_tracked
+	movem.l	(a7)+,d0-d1/a0-a1
+	cmp.w	d7,d7
+	rts
+
+; TF set by POPF/IRET: d7 = IP of the instruction.
+rt_trap:
+	bsr	save_regs
+	move.l	d7,-(a7)
+	jsr	rt_trap_c
+
+; Ports: d7 port, d6 value (out) / result (in).
+rt_in8:
+	movem.l	d0-d1/a1,-(a7)
+	pea	8.w
+	bra.s	port_in
+rt_in16:
+	movem.l	d0-d1/a1,-(a7)
+	pea	16.w
+port_in:
+	addq.b	#1,rt_irq_mask
+	move.l	d7,-(a7)
+	jsr	rt_port_in
+	addq.l	#8,a7
+	subq.b	#1,rt_irq_mask
+	move.l	d0,d6
+	movem.l	(a7)+,d0-d1/a1
+	rts
+
+; OPL byte writes at the Sound Blaster's 228h/229h (and per channel the key-on
+; edges, B0-B8 bit 5 rising; the timer control register 4 in ports.c with
+; RT_DEV_OPL_TIMERS) and the PIC's non-specific EOI here (ports.c); d7 and a0
+; clobbered.
+rt_out8:
+	cmp.w	#$229,d7
+	beq.s	.opl_data
+	cmp.w	#$228,d7
+	beq.s	.opl_index
+	cmp.w	#$20,d7
+	bne.s	.port
+	cmp.b	#$20,d6
+	bne.s	.port
+	rts
+.opl_index:
+	move.b	d6,rt_opl_index
+	tst.b	rt_irq0_running
+	bne.s	.opl_handler
+	st	rt_opl_pair		; the main thread's pair holds the platform's tick
+.opl_handler:
+	rts
+.opl_data:
+	ifmacrod RT_DEV_OPL_TIMERS
+	cmp.b	#4,rt_opl_index
+	beq.s	.port			; the timers' control (ports.c opl_timers)
+	endif
+	tst.b	rt_irq0_running
+	bne.s	.opl_pair_done
+	sf	rt_opl_pair
+.opl_pair_done:
+	lea	rt_opl,a0
+	moveq	#0,d7
+	move.b	rt_opl_index,d7
+	cmp.b	#$b0,d7
+	blo.s	.opl_store
+	cmp.b	#$b8,d7
+	bhi.s	.opl_store
+	btst	#5,d6
+	beq.s	.opl_store
+	btst	#5,(a0,d7.w)
+	bne.s	.opl_store
+	move.b	d6,(a0,d7.w)
+	lea	rt_opl_keyon-$b0,a0
+	addq.b	#1,(a0,d7.w)
+	rts
+.opl_store:
+	move.b	d6,(a0,d7.w)
+	rts
+.port:	movem.l	d0-d1/a1,-(a7)
+	pea	8.w
+	bra.s	port_out
+rt_out16:
+	movem.l	d0-d1/a1,-(a7)
+	pea	16.w
+port_out:
+	addq.b	#1,rt_irq_mask
+	move.l	d6,-(a7)
+	move.l	d7,-(a7)
+	jsr	rt_port_out
+	lea	12(a7),a7
+	subq.b	#1,rt_irq_mask
+	movem.l	(a7)+,d0-d1/a1
+	rts
+
+; EMS model (ems.c, the translator's segment-load check): after an ES, DS or SS load of D001h or
+; above, the frame pages its window meets are copied in. Every register kept;
+; the callers keep the CCR.
+rt_ems_seg:
+	movem.l	d0-d1/a0-a1,-(a7)
+	addq.b	#1,rt_irq_mask
+	jsr	rt_ems_segments
+	subq.b	#1,rt_irq_mask
+	movem.l	(a7)+,d0-d1/a0-a1
+	rts
+
+; Indirect transfer outside the compiled compare chain: d6 CS, d7 IP. Jumps to
+; the translated entry (a jsr caller's return address stays on a7).
+rt_dispatch_near:
+	movem.l	d0-d1/a1,-(a7)
+	moveq	#0,d0
+	bra.s	dispatch
+rt_dispatch_far:	; stops at a row no far transfer may enter
+	movem.l	d0-d1/a1,-(a7)
+	moveq	#1,d0
+dispatch:
+	addq.b	#1,rt_irq_mask		; rt_lookup's cache
+	move.l	d0,-(a7)
+	move.l	d7,-(a7)
+	move.l	d6,-(a7)
+	jsr	rt_lookup
+	lea	12(a7),a7
+	subq.b	#1,rt_irq_mask
+	movea.l	d0,a0
+	movem.l	(a7)+,d0-d1/a1
+	jmp	(a0)
+
+; A far return (RETF, IRET; CS:IP packed in d7) to another site than its call's:
+; an overlay manager may redirect the returns into an overlay it moves or evicts,
+; so it continues there through the far rows (rt_dispatch_far stops at an address
+; without one). The return already left the native frame.
+rt_ret_far_mismatch:
+	moveq	#0,d6
+	swap	d7
+	move.w	d7,d6
+	clr.w	d7
+	swap	d7
+	bra	rt_dispatch_far
+; Return site reached with another guest IP (d7) / CS (d6): stops.
+rt_ret_far_stop:
+	move.l	d7,d6
+	swap	d6
+rt_ret_mismatch:
+	bsr	save_regs
+	move.l	d6,-(a7)
+	move.l	d7,-(a7)
+	jsr	rt_ret_mismatch_c
+
+; Transfer into code that is not translated: d7 IP, d6 CS (when known).
+rt_stop_unknown:
+	bsr	save_regs
+	move.l	d6,-(a7)
+	move.l	d7,-(a7)
+	jsr	rt_stop_unknown_c
+
+; The VGA device entries (vga.c, RT_VIDEO_PLANAR).
+; VGA memory operands at the video memory sites (the translator's VGA device
+; lowering): a0 = the operand's first byte (linear address
+; a6 - a0). A read puts the model's bytes (latches loaded) there before the
+; instruction, a write passes the bytes it stored to the model; an operand
+; outside A0000h-AFFFFh returns at once. Every register and the CCR kept.
+rt_ega_read8:
+	move.w	ccr,-(a7)
+	move.l	d7,-(a7)
+	moveq	#1,d7
+	bra.s	ega_read
+rt_ega_read16:
+	move.w	ccr,-(a7)
+	move.l	d7,-(a7)
+	moveq	#2,d7
+ega_read:
+	movem.l	d0-d1/a0-a1,-(a7)
+	move.l	a6,d0
+	sub.l	a0,d0			; linear
+	move.l	d0,d1
+	sub.l	#$9ffff,d1		; a word at 9FFFFh reaches the window
+	cmp.l	#$10001,d1
+	bcc.s	ega_done
+	move.l	d7,-(a7)
+	move.l	d0,-(a7)
+	jsr	rt_ega_read_c
+	addq.l	#8,a7
+	bra.s	ega_done
+rt_ega_write8:
+	move.w	ccr,-(a7)
+	move.l	d7,-(a7)
+	moveq	#1,d7
+	bra.s	ega_write
+rt_ega_write16:
+	move.w	ccr,-(a7)
+	move.l	d7,-(a7)
+	moveq	#2,d7
+ega_write:
+	movem.l	d0-d1/a0-a1,-(a7)
+	move.l	a6,d0
+	sub.l	a0,d0
+	move.l	d0,d1
+	sub.l	#$9ffff,d1
+	cmp.l	#$10001,d1
+	bcc.s	ega_done
+	move.l	d7,-(a7)
+	move.l	d0,-(a7)
+	jsr	rt_ega_write_c
+	addq.l	#8,a7
+ega_done:
+	movem.l	(a7)+,d0-d1/a0-a1
+	move.l	(a7)+,d7
+	move.w	(a7)+,ccr
+	rts
+
+; A string instruction at a video memory site with a segment that may reach
+; VGA memory: d7 = op | width << 8 | rep << 16 | source segment << 24, a0 = the
+; instruction as lowered. vga.c runs it when an element reaches A0000h-
+; AFFFFh (AX, CX, SI, DI updated; other registers and the CCR kept), else
+; it continues at a0 with every register and the CCR as at entry.
+; The common case first, here: one STOSB, or one MOVSB from DS with DS
+; wholly outside the window, to ES = A000h while the write logic is a plain
+; store to the map mask's planes (vga.c rt_vga_fast): the four plane bytes of
+; offset DI as one long, as vga.c vga_write; DI (and SI) stepped by DF.
+rt_ega_string:
+	move.w	ccr,-(a7)
+	tst.b	rt_vga_fast
+	beq	.general
+	cmp.w	#$a000,G_ES(a6)
+	bne	.general
+	move.l	d6,-(a7)
+	cmp.l	#$101,d7		; STOSB
+	beq.s	.stos
+	cmp.l	#$100,d7		; MOVSB, DS source
+	bne	.general_d6
+	move.w	G_DS(a6),d6
+	sub.w	#$9001,d6
+	cmp.w	#$1fff,d6		; DS 9001h-AFFFh reaches the window
+	bcs	.general_d6
+	move.w	#$7fff,d6
+	sub.w	a4,d6
+	move.b	0(a3,d6.w),d6		; DS:SI
+	bsr.s	.cell
+	tst.b	G_DF(a6)
+	bne.s	.movs_back
+	addq.w	#1,a4
+	addq.w	#1,a5
+	bra.s	.fast_done
+.movs_back:
+	subq.w	#1,a4
+	subq.w	#1,a5
+	bra.s	.fast_done
+.stos:
+	move.b	d0,d6			; AL
+	bsr.s	.cell
+	tst.b	G_DF(a6)
+	bne.s	.stos_back
+	addq.w	#1,a5
+	bra.s	.fast_done
+.stos_back:
+	subq.w	#1,a5
+.fast_done:
+	move.l	(a7)+,d6
+	move.w	(a7)+,ccr
+	rts
+; d6.b to the selected planes of offset DI, its group marked; d7 clobbered.
+.cell:
+	andi.l	#$ff,d6
+	move.l	d6,d7
+	lsl.l	#8,d7
+	or.l	d7,d6
+	move.l	d6,d7
+	swap	d7
+	or.l	d7,d6			; the byte in all four planes
+	move.l	a0,-(a7)
+	movea.l	rt_vga_planes,a0
+	moveq	#0,d7
+	move.w	a5,d7
+	lsl.l	#2,d7
+	adda.l	d7,a0
+	move.l	rt_vga_fast_planes,d7
+	and.l	d7,d6
+	not.l	d7
+	and.l	(a0),d7
+	or.l	d6,d7
+	move.l	d7,(a0)
+	move.b	#1,rt_vga_dirty
+	move.w	a5,d7
+	lsr.w	#3,d7
+	lea	rt_vga_blocks,a0
+	st	0(a0,d7.w)		; vga.c rt_vga_blocks: DI's group written
+	movea.l	(a7)+,a0
+	rts
+.general_d6:
+	move.l	(a7)+,d6
+.general:
+	movem.l	d0-d7/a0-a6,-(a7)
+	bsr	save_regs
+	move.l	d7,-(a7)
+	jsr	rt_ega_string_c
+	addq.l	#4,a7
+	tst.l	d0
+	movem.l	(a7)+,d0-d7/a0-a6	; the CCR stays tst's
+	beq.s	.plain
+	move.w	rt_r,d0			; AX, CX, SI, DI as the instruction left them
+	move.w	rt_r+2,d1
+	movea.w	rt_r+12,a4
+	movea.w	rt_r+14,a5
+	move.w	(a7)+,ccr
+	rts
+.plain:
+	move.w	(a7)+,ccr
+	addq.l	#4,a7			; the return address (no CCR change)
+	jmp	(a0)
+
+; Enter the guest at rt_entry_cs:rt_entry_ip with the registers in rt_r and
+; the state block. Returns only if the guest's outermost frame returns.
+rt_run_guest:
+	movem.l	d2-d7/a2-a6,-(a7)
+	movea.l	rt_guest,a6
+	bsr	load_regs
+	moveq	#0,d6
+	move.w	rt_entry_cs,d6
+	moveq	#0,d7
+	move.w	rt_entry_ip,d7
+	jsr	rt_dispatch_far
+	movem.l	(a7)+,d2-d7/a2-a6
+	rts
+
+; Display. Before a graphics driver store to segment A000h: bytes
+; [d7.w, d7.w + d6.l) (the offset wraps at 64 KiB) widen the changed rows,
+; clipped to the 320x200 frame. Per row (rt_vram_rows) the changed columns
+; [lo, hi), hi = 0 for none; a store spanning rows marks them whole.
+; d6/d7/a0 clobbered.
+rt_vram_mark:
+	tst.w	rt_vdrv_depth
+	bne.s	.inside
+	move.l	(a7),-(a7)		; the generated store's return address,
+	sub.l	#rt_vram_mark,(a7)	; as an offset any build's map names
+	jsr	rt_vram_stray		; video memory outside a driver call
+.inside:
+	movem.l	d0-d2,-(a7)
+	and.l	#$ffff,d7
+	move.l	d7,d0
+	add.l	d6,d0			; end, exclusive
+	cmp.l	#$10000,d0
+	bls.s	.last
+	sub.l	#$10000,d0		; wrapped: [d7, 64 KiB), then [0, d0)
+	move.l	d0,-(a7)
+	move.l	#$10000,d0
+	bsr.s	vram_span
+	moveq	#0,d7
+	move.l	(a7)+,d0
+.last:	bsr.s	vram_span
+	movem.l	(a7)+,d0-d2
+	rts
+
+; [d7, d0) with d0 <= 64 KiB
+vram_span:
+	cmp.l	#64000,d0
+	bls.s	.clip
+	move.l	#64000,d0
+.clip:	cmp.l	d0,d7
+	bhs.s	.done
+	subq.l	#1,d0			; last byte
+	lea	vram_row(pc),a0		; offset / 320 = (offset >> 6) / 5
+	move.w	d7,d1
+	lsr.w	#6,d1
+	moveq	#0,d2
+	move.b	(a0,d1.w),d2		; first row
+	move.w	d2,d1
+	lsl.w	#6,d1
+	sub.w	d1,d7
+	lsl.w	#2,d1
+	sub.w	d1,d7			; first column
+	move.w	d0,d1
+	lsr.w	#6,d1
+	moveq	#0,d6
+	move.b	(a0,d1.w),d6		; last row
+	move.w	d6,d1
+	lsl.w	#6,d1
+	sub.w	d1,d0
+	lsl.w	#2,d1
+	sub.w	d1,d0			; last column
+	cmp.w	rt_vram_top,d2
+	bhs.s	.top
+	move.w	d2,rt_vram_top
+.top:	cmp.w	rt_vram_bottom,d6
+	blo.s	.bottom
+	move.w	d6,d1
+	addq.w	#1,d1
+	move.w	d1,rt_vram_bottom
+.bottom:
+	lea	rt_vram_rows,a0
+	lea	(a0,d2.l*4),a0		; row entry: lo.w, hi.w
+	cmp.w	d2,d6
+	bne.s	.rows
+	addq.w	#1,d0			; column end
+	tst.w	2(a0)
+	beq.s	.new
+	cmp.w	(a0),d7
+	bhs.s	.lo
+	move.w	d7,(a0)
+.lo:	cmp.w	2(a0),d0
+	bls.s	.done
+	move.w	d0,2(a0)
+.done:	rts
+.new:	move.w	d7,(a0)+
+	move.w	d0,(a0)
+	rts
+.rows:	sub.w	d2,d6			; rows - 1
+.row:	move.l	#320,(a0)+		; lo 0, hi 320
+	dbf	d6,.row
+	rts
+
+vram_row:	; row of each 64-byte block of the frame: k / 5
+	dc.b	0,0,0,0,0,1,1,1,1,1,2,2,2,2,2,3,3,3,3,3
+	dc.b	4,4,4,4,4,5,5,5,5,5,6,6,6,6,6,7,7,7,7,7
+	dc.b	8,8,8,8,8,9,9,9,9,9,10,10,10,10,10,11,11,11,11,11
+	dc.b	12,12,12,12,12,13,13,13,13,13,14,14,14,14,14,15,15,15,15,15
+	dc.b	16,16,16,16,16,17,17,17,17,17,18,18,18,18,18,19,19,19,19,19
+	dc.b	20,20,20,20,20,21,21,21,21,21,22,22,22,22,22,23,23,23,23,23
+	dc.b	24,24,24,24,24,25,25,25,25,25,26,26,26,26,26,27,27,27,27,27
+	dc.b	28,28,28,28,28,29,29,29,29,29,30,30,30,30,30,31,31,31,31,31
+	dc.b	32,32,32,32,32,33,33,33,33,33,34,34,34,34,34,35,35,35,35,35
+	dc.b	36,36,36,36,36,37,37,37,37,37,38,38,38,38,38,39,39,39,39,39
+	dc.b	40,40,40,40,40,41,41,41,41,41,42,42,42,42,42,43,43,43,43,43
+	dc.b	44,44,44,44,44,45,45,45,45,45,46,46,46,46,46,47,47,47,47,47
+	dc.b	48,48,48,48,48,49,49,49,49,49,50,50,50,50,50,51,51,51,51,51
+	dc.b	52,52,52,52,52,53,53,53,53,53,54,54,54,54,54,55,55,55,55,55
+	dc.b	56,56,56,56,56,57,57,57,57,57,58,58,58,58,58,59,59,59,59,59
+	dc.b	60,60,60,60,60,61,61,61,61,61,62,62,62,62,62,63,63,63,63,63
+	dc.b	64,64,64,64,64,65,65,65,65,65,66,66,66,66,66,67,67,67,67,67
+	dc.b	68,68,68,68,68,69,69,69,69,69,70,70,70,70,70,71,71,71,71,71
+	dc.b	72,72,72,72,72,73,73,73,73,73,74,74,74,74,74,75,75,75,75,75
+	dc.b	76,76,76,76,76,77,77,77,77,77,78,78,78,78,78,79,79,79,79,79
+	dc.b	80,80,80,80,80,81,81,81,81,81,82,82,82,82,82,83,83,83,83,83
+	dc.b	84,84,84,84,84,85,85,85,85,85,86,86,86,86,86,87,87,87,87,87
+	dc.b	88,88,88,88,88,89,89,89,89,89,90,90,90,90,90,91,91,91,91,91
+	dc.b	92,92,92,92,92,93,93,93,93,93,94,94,94,94,94,95,95,95,95,95
+	dc.b	96,96,96,96,96,97,97,97,97,97,98,98,98,98,98,99,99,99,99,99
+	dc.b	100,100,100,100,100,101,101,101,101,101,102,102,102,102,102,103,103,103,103,103
+	dc.b	104,104,104,104,104,105,105,105,105,105,106,106,106,106,106,107,107,107,107,107
+	dc.b	108,108,108,108,108,109,109,109,109,109,110,110,110,110,110,111,111,111,111,111
+	dc.b	112,112,112,112,112,113,113,113,113,113,114,114,114,114,114,115,115,115,115,115
+	dc.b	116,116,116,116,116,117,117,117,117,117,118,118,118,118,118,119,119,119,119,119
+	dc.b	120,120,120,120,120,121,121,121,121,121,122,122,122,122,122,123,123,123,123,123
+	dc.b	124,124,124,124,124,125,125,125,125,125,126,126,126,126,126,127,127,127,127,127
+	dc.b	128,128,128,128,128,129,129,129,129,129,130,130,130,130,130,131,131,131,131,131
+	dc.b	132,132,132,132,132,133,133,133,133,133,134,134,134,134,134,135,135,135,135,135
+	dc.b	136,136,136,136,136,137,137,137,137,137,138,138,138,138,138,139,139,139,139,139
+	dc.b	140,140,140,140,140,141,141,141,141,141,142,142,142,142,142,143,143,143,143,143
+	dc.b	144,144,144,144,144,145,145,145,145,145,146,146,146,146,146,147,147,147,147,147
+	dc.b	148,148,148,148,148,149,149,149,149,149,150,150,150,150,150,151,151,151,151,151
+	dc.b	152,152,152,152,152,153,153,153,153,153,154,154,154,154,154,155,155,155,155,155
+	dc.b	156,156,156,156,156,157,157,157,157,157,158,158,158,158,158,159,159,159,159,159
+	dc.b	160,160,160,160,160,161,161,161,161,161,162,162,162,162,162,163,163,163,163,163
+	dc.b	164,164,164,164,164,165,165,165,165,165,166,166,166,166,166,167,167,167,167,167
+	dc.b	168,168,168,168,168,169,169,169,169,169,170,170,170,170,170,171,171,171,171,171
+	dc.b	172,172,172,172,172,173,173,173,173,173,174,174,174,174,174,175,175,175,175,175
+	dc.b	176,176,176,176,176,177,177,177,177,177,178,178,178,178,178,179,179,179,179,179
+	dc.b	180,180,180,180,180,181,181,181,181,181,182,182,182,182,182,183,183,183,183,183
+	dc.b	184,184,184,184,184,185,185,185,185,185,186,186,186,186,186,187,187,187,187,187
+	dc.b	188,188,188,188,188,189,189,189,189,189,190,190,190,190,190,191,191,191,191,191
+	dc.b	192,192,192,192,192,193,193,193,193,193,194,194,194,194,194,195,195,195,195,195
+	dc.b	196,196,196,196,196,197,197,197,197,197,198,198,198,198,198,199,199,199,199,199
+	even
+
+; A graphics driver call returned here (a `call far [mem]` into a driver the
+; translator names, or a game's own per-frame graphics call the port
+; annotates), d7.l = the popped CS:IP for the caller's return check, kept. The
+; outermost return publishes what the call drew: rows a driver marked, or the
+; VGA planes written.
+rt_vdrv_return:
+	subq.w	#1,rt_vdrv_depth
+	bne.s	.inner
+	tst.w	rt_vram_bottom
+	bne.s	.publish
+	tst.b	rt_vga_dirty
+	beq.s	.inner
+.publish:
+	movem.l	d0-d1/a0-a1,-(a7)
+	jsr	rt_video_publish
+	movem.l	(a7)+,d0-d1/a0-a1
+.inner:	rts
+
+
+	section	.bss,bss
+	cnop	0,4
+irq_interrupt_sp:
+	ds.l	1

@@ -1,0 +1,899 @@
+/* Machine model: the guest memory and CPU state the reference machine (DOSBox-X) presents
+ * at the program's entry, the EXEC of the port's executable, interrupt and fault delivery
+ * and the dispatch lookup. The reference's values are the port's (port_config.h,
+ * port_data.c): its snapshots at the entry, checked by its host harness against later
+ * snapshots and the service log. */
+#include "runtime.h"
+#include "platform.h"
+
+struct rt_regs rt_r;
+uint8_t *rt_guest;
+uint16_t rt_entry_cs, rt_entry_ip;
+uint16_t rt_deliver_cs, rt_deliver_ip;
+void *rt_deliver_code;      /* the handler's translated entry (rt_lookup, far) */
+
+/* The environment, the interrupt vectors, the BIOS data area and INT 15h AH=C0h's
+ * configuration table at the entry (port.h RT_PORT_DATA_MACHINE). */
+#define RT_PORT_DATA_MACHINE
+#include "port_data.c"
+#undef RT_PORT_DATA_MACHINE
+
+static void put_bytes(uint32_t a, const void *src, uint32_t n)
+{
+    const uint8_t *s = src;
+    while (n--) {
+        wr8(a++, *s++);
+    }
+}
+
+static void mcb(uint16_t seg, char type, uint16_t owner, uint16_t paras, const char *name)
+{
+    uint32_t a = lin(seg, 0);
+    wr8(a, (uint8_t)type);
+    wr16(a + 1, owner);
+    wr16(a + 3, paras);
+    put_bytes(a + 8, name, 8);
+}
+
+/* DOS 5 PSP as DOSBox-X builds it for EXEC from the shell. */
+static void psp(uint16_t seg)
+{
+    static const uint8_t jft[20] = {1, 1, 1, 0, 2, 0xff, 0xff, 0xff, 0xff, 0xff,
+                                    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+    uint32_t p = lin(seg, 0);
+    wr16(p + 0x00, 0x20cd);                   /* INT 20h */
+    wr16(p + 0x02, RT_TOP_SEG);
+    put_bytes(p + 0x05, "\x9a\xf0\xfe\x1d\xf0", 5);  /* reference CP/M far call */
+    wr16(p + 0x0a, RT_PSP_INT22_OFF); wr16(p + 0x0c, RT_PSP_INT22_SEG);
+    wr16(p + 0x0e, RT_PSP_INT23_OFF); wr16(p + 0x10, RT_PARENT_PSP);
+    wr16(p + 0x12, RT_PSP_INT24_OFF); wr16(p + 0x14, RT_PARENT_PSP);
+    wr16(p + 0x16, RT_PARENT_PSP);
+    put_bytes(p + 0x18, jft, sizeof jft);
+    wr16(p + 0x2c, RT_ENV_SEG);
+    wr16(p + 0x2e, RT_PSP_SAVED_SP); wr16(p + 0x30, RT_PSP_SAVED_SS);  /* the shell's SS:SP */
+    wr16(p + 0x32, 20);
+    wr16(p + 0x34, 0x18); wr16(p + 0x36, seg);
+    wr16(p + 0x38, 0xffff); wr16(p + 0x3a, 0xffff);
+    wr16(p + 0x40, 0x0005);                   /* DOS version 5.0 */
+    put_bytes(p + 0x50, "\xcd\x21\xcb", 3);
+    for (int f = 0; f < 2; ++f) {       /* FCBs 1 and 2: no arguments */
+        uint32_t fcb = p + 0x5c + 0x10 * f;
+        for (int k = 1; k < 12; ++k) {
+            wr8(fcb + k, ' ');
+        }
+    }
+    wr8(p + 0x80, 0);                   /* empty command tail */
+    wr8(p + 0x81, '\r');
+}
+
+static void fail_read(int32_t got, int32_t want)
+{
+    if (got != want) {
+        rt_stop(RT_PORT_EXE " short read", (uint32_t)got, (uint32_t)want);
+    }
+}
+
+/* EXEC of the port's executable at PSP + 10h (the reference load segment). */
+static void exec_root(uint16_t psp_seg)
+{
+    uint8_t h[0x1c];
+    uint16_t load = psp_seg + 0x10;
+    int32_t f = plat_open(RT_PORT_EXE, 0);
+    if (f < 0) {
+        rt_stop(RT_PORT_EXE " not found", 0, 0);
+    }
+    fail_read(plat_read(f, h, sizeof h), sizeof h);
+#define HW(o) ((uint16_t)(h[o] | h[(o) + 1] << 8))
+    if (HW(0) != 0x5a4d) {
+        rt_stop(RT_PORT_EXE " is not MZ", HW(0), 0);
+    }
+    /* DOSBox-X reads whole pages: the last-page count (1E0h) is not applied, so
+     * the bytes after the load module up to the page's end are in RAM too (an
+     * overlay header there, MEASURED in a port's lockstep) */
+    uint32_t size = HW(4) * 512u - HW(8) * 16u;
+    plat_seek(f, HW(8) * 16, 0);
+    uint8_t *image = rt_span_w(lin(load, 0), size);
+    fail_read(plat_read(f, image, size), (int32_t)size);
+    rt_span_order(image, size);
+    plat_seek(f, HW(0x18), 0);
+    for (uint16_t k = 0; k < HW(6); ++k) {
+        uint8_t r[4];
+        fail_read(plat_read(f, r, 4), 4);
+        uint32_t a = lin(load + (r[2] | r[3] << 8), r[0] | r[1] << 8);
+        wr16(a, rd16(a) + load);
+    }
+    plat_close(f);
+    /* reference EXEC register state */
+    rt_r.ax = 0; rt_r.bx = 0; rt_r.cx = 0x00ff; rt_r.dx = psp_seg;
+    rt_r.si = HW(0x14); rt_r.di = HW(0x10); rt_r.bp = RT_EXEC_BP; rt_r.sp = HW(0x10);
+    G_SS = load + HW(0x0e);
+    G_ES = G_DS = psp_seg;
+    rt_entry_cs = load + HW(0x16);
+    rt_entry_ip = HW(0x14);
+#undef HW
+}
+
+#if defined(RT_BIOS_ROM_NOISE_SEED) && !defined(RT_SYNC)
+/* The BIOS ROM segment F000h: a driver may sample its bytes, as a PC's ROM of the period
+ * gave them code and data. Production fills it from a seeded xorshift32, the same bytes
+ * every start; the BIOS bytes the runtime models (the configuration table, the model byte)
+ * are written over it in rt_start. Sync builds keep zero: host lockstep loads the reference
+ * machine's ROM. */
+static void bios_rom_noise(void)
+{
+    uint32_t x = RT_BIOS_ROM_NOISE_SEED;
+    for (uint32_t a = 0xf0000; a < 0x100000; ++a) {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        wr8(a, (uint8_t)(x >> 24));
+    }
+}
+#endif
+
+void rt_start(uint8_t *mem)
+{
+    rt_guest = mem + RT_GUEST_BYTES - 1;
+    for (uint32_t k = 1; k <= RT_STATE_BYTES; ++k) {
+        rt_guest[k] = 0;
+    }
+    rt_fill(0, 0, RT_GUEST_BYTES);
+#if defined(RT_BIOS_ROM_NOISE_SEED) && !defined(RT_SYNC)
+    bios_rom_noise();
+#endif
+    for (uint32_t k = 0; k < sizeof vectors / sizeof vectors[0]; ++k) {
+        wr16(vectors[k].vector * 4, vectors[k].off);
+        wr16(vectors[k].vector * 4 + 2, vectors[k].seg);
+    }
+    put_bytes(lin(RT_EMS_DRIVER_SEG, 0x0a), "EMMXXXX0", 8);  /* EMS driver name at INT 67h:000Ah */
+    for (uint32_t k = 0; k < sizeof bda / sizeof bda[0]; ++k) {
+        put_bytes(bda[k].at, bda[k].bytes, bda[k].n);
+    }
+    put_bytes(lin(RT_BIOS_CONFIG_SEG, 0), config_table, sizeof config_table);
+    uint16_t psp_seg = (uint16_t)load_segment - 0x10;
+    mcb(RT_ENV_SEG - 1, 'M', psp_seg, RT_ENV_PARAS, RT_PORT_MCB_NAME);
+    put_bytes(lin(RT_ENV_SEG, 0), environment, sizeof environment);
+    mcb(psp_seg - 1, 'Z', psp_seg, RT_TOP_SEG - psp_seg, RT_PORT_MCB_NAME);  /* reference: no upper memory link */
+    wr8(lin(RT_MEDIA_SEG, RT_MEDIA_OFF), RT_MEDIA_BYTE);   /* drive C: media descriptor */
+    wr8(lin(0xf000, 0xfffe), RT_BIOS_MODEL);       /* the BIOS model byte */
+    psp(psp_seg);
+    rt_dos_init();
+    rt_input_init();
+    rt_video_init();
+    exec_root(psp_seg);
+    rt_set_flags_word(RT_EXEC_FLAGS);
+}
+
+/* FLAGS bit 2 (PF) | bit 1 per byte value: even parity */
+#define P2(n) n, n ^ 4, n ^ 4, n
+#define P4(n) P2(n), P2(n ^ 4), P2(n ^ 4), P2(n)
+#define P6(n) P4(n), P4(n ^ 4), P4(n ^ 4), P4(n)
+static const uint8_t parity_flags[256] = {P6(6), P6(2), P6(2), P6(6)};
+#undef P2
+#undef P4
+#undef P6
+
+/* FLAGS CF, OF, ZF, SF per CCR image (C, V, Z, N) */
+static const uint16_t ccr_flags[16] = {
+    0x000, 0x001, 0x800, 0x801, 0x040, 0x041, 0x840, 0x841,
+    0x080, 0x081, 0x880, 0x881, 0x0c0, 0x0c1, 0x8c0, 0x8c1,
+};
+
+uint16_t rt_flags_word(void)
+{
+    uint16_t f = ccr_flags[G_CCR & 15] | parity_flags[G_PF] | (G_AF & 0x10) |
+                 (G_TF ? 0x100 : 0) | (G_IF ? 0x200 : 0) | (G_DF ? 0x400 : 0);
+    return f | (G_FX & 0xf000);
+}
+
+void rt_set_flags_word(uint16_t f)
+{
+    if (f & 0x100) {
+        rt_stop("trap flag set in FLAGS image", f, 0);
+    }
+    G_CCR = (f & 0x01 ? CCR_C : 0) | (f & 0x800 ? 2 : 0) | (f & 0x40 ? CCR_Z : 0) |
+            (f & 0x80 ? 8 : 0);
+    G_PF = f & 0x04 ? 0 : 1;
+    G_AF = (uint8_t)(f & 0x10);
+    G_TF = (f & 0x100) != 0;
+    G_IF = (f & 0x200) != 0;
+    G_DF = (f & 0x400) != 0;
+    G_FX = f & 0xf000;
+    if (G_IF && rt_irq_pending) {
+        *(volatile uint8_t *)&G_IRQ = 1;
+    }
+}
+
+/* The CPU's interrupt frame below SS:SP (IP, CS, FLAGS), SP unchanged for a
+ * machine service; returns the frame's SP. */
+static uint16_t push_frame(uint16_t cs, uint16_t ip)
+{
+    uint16_t sp = rt_r.sp;
+    wr16(lin(G_SS, (uint16_t)(sp - 2)), rt_flags_word());
+    wr16(lin(G_SS, (uint16_t)(sp - 4)), cs);
+    wr16(lin(G_SS, (uint16_t)(sp - 6)), ip);
+    return (uint16_t)(sp - 6);
+}
+
+/* Vector target inside the program's memory: the guest owns it. */
+static int guest_vector(uint8_t vector)
+{
+    uint32_t t = lin(rd16(vector * 4 + 2), rd16(vector * 4));
+    uint32_t lo = lin(rt_psp(), 0);
+    return t >= lo && t < lin(rd16(lo + 2), 0);
+}
+
+void *rt_lookup(uint32_t cs, uint32_t ip, uint32_t far);
+
+/* Returns 0 when serviced, else CS << 16 | IP of the frame pushed for the
+ * guest handler at rt_deliver_cs:rt_deliver_ip (entry rt_deliver_code). */
+static uint32_t deliver(uint8_t vector, uint16_t cs, uint16_t ip)
+{
+    rt_r.sp = push_frame(cs, ip);
+    G_IF = 0;
+    G_TF = 0;
+    rt_deliver_ip = rd16(vector * 4);
+    rt_deliver_cs = rd16(vector * 4 + 2);
+    rt_deliver_code = rt_lookup(rt_deliver_cs, rt_deliver_ip, 1);
+    return (uint32_t)cs << 16 | ip;
+}
+
+int rt_guest_vector(uint8_t vector)
+{
+    return guest_vector(vector);
+}
+
+/* -- the BIOS INT 09h's INT 15h (input.c bios_int09, rt_entry.s rt_key_hook) -- */
+
+uint16_t rt_hook_cs, rt_hook_ip;
+uint8_t rt_hook_al, rt_hook_cf;
+#define BIOS_SEG 0xf000
+
+/* On the interrupted stack as the reference's: the IRQ frame, the stub's push
+ * ax, then the INT 15h frame with IF and TF clear and CF set; AH = 4Fh, AL the
+ * scan code. Returns the frame's CS:IP. */
+uint32_t rt_key_hook_enter(void)
+{
+    rt_r.sp = push_frame(rt_hook_cs, rt_hook_ip);
+    G_IF = 0;
+    G_TF = 0;
+    rt_r.sp = (uint16_t)(rt_r.sp - 2);
+    wr16(lin(G_SS, rt_r.sp), rt_r.ax);
+    rt_r.ax = (uint16_t)(0x4f00 | rt_hook_al);
+    G_CCR |= CCR_C;
+    rt_irq0_running = 1;
+    rt_key_hook_running = 1;
+    return deliver(0x15, BIOS_SEG, RT_BIOS_INT09_INT15);
+}
+
+void rt_key_hook_leave(void)
+{
+    rt_hook_al = (uint8_t)rt_r.ax;
+    rt_hook_cf = G_CCR & CCR_C;
+    rt_irq0_running = 0;
+    rt_key_hook_running = 0;
+}
+
+/* jmp far to the BIOS INT 15h (a guest intercept chaining): AH=4Fh sets CF in
+ * the frame's flags (DOSBox-X CALLBACK_SCF), then IRET; returns CS << 16 | IP
+ * popped. */
+uint32_t rt_bios_int15_c(void)
+{
+    uint32_t sp = lin(G_SS, rt_r.sp);
+    uint16_t ip = rd16(sp), cs = rd16(sp + 2);
+    if (AH(rt_r.ax) != 0x4f) {
+        rt_unsupported("system function through the BIOS INT 15h entry", 0x15, cs, ip);
+    }
+    wr16(sp + 4, rd16(sp + 4) | 1);
+    rt_set_flags_word(rd16(sp + 4));
+    rt_r.sp = (uint16_t)(rt_r.sp + 6);
+    return (uint32_t)cs << 16 | ip;
+}
+
+static void bench_service(void);
+
+static void int15(uint16_t cs, uint16_t ip);
+static void int1a(uint16_t cs, uint16_t ip);
+
+uint32_t rt_int_c(uint32_t d6, uint32_t ip)
+{
+    uint8_t vector = (uint8_t)d6;
+    uint16_t cs = (uint16_t)(d6 >> 16);
+    if (guest_vector(vector)) {
+        return deliver(vector, cs, (uint16_t)ip);
+    }
+#ifndef RT_SYNC
+    /* Production: no keyboard interrupt; the keys typed since the last
+     * service with IF set (no handler running) are taken at its INT, as INT
+     * 09h would have taken them (with the game's INT 15h intercept). */
+    if (G_IF && !rt_irq0_running) {
+        rt_keyboard_drain(cs, (uint16_t)ip);
+    }
+#endif
+    push_frame(cs, (uint16_t)ip);
+    if (rt_bench) {
+        bench_service();
+    }
+    switch (vector) {
+#if RT_INT02_IRET
+    case 0x02:
+        /* INT 02h: the vector is DOS's IRET, returning two instructions on with every
+         * register unchanged. */
+        break;
+#endif
+    case 0x10: rt_int10(); break;
+    case 0x21: rt_int21(cs, (uint16_t)ip); break;
+    case 0x16: rt_int16(); break;
+    case 0x15: int15(cs, (uint16_t)ip); break;
+    case 0x1a: int1a(cs, (uint16_t)ip); break;
+    case 0x33: rt_int33(); break;
+    case 0x67: rt_int67(); break;
+    default: rt_unsupported("interrupt", vector, cs, (uint16_t)ip);
+    }
+    rt_ems_segments();      /* a service may have left ES, DS or SS at the frame */
+    return 0;
+}
+
+/* -- timer ------------------------------------------------------------ */
+
+/* Hardware interrupts posted by the platform (vector 08h tick, 09h key make,
+ * 89h key break), taken in order at poll points while the guest has IF set. */
+volatile uint8_t rt_irq_ring[RT_IRQ_RING];
+volatile uint16_t rt_irq_more[RT_IRQ_RING];    /* runtime.h: ticks counted onto an 08h entry */
+volatile uint32_t rt_irq_counted;               /* ticks counted onto an entry (fixtures) */
+volatile uint8_t rt_irq_tail;
+volatile uint8_t rt_irq_pending;
+static uint8_t irq_head;
+static const char *irq_stop_what;   /* a stop raised inside rt_irq_interrupt or a post */
+static uint32_t irq_stop_a, irq_stop_b;
+
+/* The oldest posted vector, taken: a tick entry with ticks counted onto it
+ * gives one of them and stays (runtime.h rt_irq_more). Only the head entry is
+ * read here, which rt_irq_post never counts onto. */
+static uint8_t irq_take(void)
+{
+    uint8_t slot = irq_head % RT_IRQ_RING;
+    uint8_t vector = rt_irq_ring[slot];
+    if (vector == 8 && rt_irq_more[slot]) {
+        --rt_irq_more[slot];
+    } else {
+        ++irq_head;
+    }
+    return vector;
+}
+
+void rt_irq_post(uint8_t vector)
+{
+    uint8_t last = (uint8_t)(rt_irq_tail - 1) % RT_IRQ_RING;
+    if (vector == 8 && (uint8_t)(rt_irq_tail - irq_head) >= 2 && rt_irq_ring[last] == 8 &&
+            rt_irq_more[last] != 0xffff) {
+        ++rt_irq_more[last];        /* counted onto the newest tick, not yet the head */
+        ++rt_irq_counted;
+    } else if ((uint8_t)(rt_irq_tail - irq_head) >= RT_IRQ_RING) {
+        if (!irq_stop_what) {       /* raised by rt_irq_c at the next poll */
+            irq_stop_what = "hardware interrupt posted to a full ring (vector, head)";
+            irq_stop_a = vector;
+            irq_stop_b = irq_head;
+        }
+    } else {
+        rt_irq_more[rt_irq_tail % RT_IRQ_RING] = 0;
+        rt_irq_ring[rt_irq_tail % RT_IRQ_RING] = vector;
+        ++rt_irq_tail;
+    }
+}
+
+/* -- frame bench (runtime.h) ------------------------------------------------ */
+
+uint8_t rt_bench;
+static uint16_t bench_share, bench_polls, bench_budget;
+static uint32_t bench_point;        /* CS << 16 | IP of the watched poll point */
+static uint32_t bench_due;          /* ticks not yet in the ring */
+static uint8_t bench_watching;
+
+/* Due ticks into the ring as far as it has room (rt_irq_c tops it up). */
+static void bench_post(void)
+{
+    if (!bench_due) {
+        return;
+    }
+    while (bench_due && (uint8_t)(rt_irq_tail - irq_head) < RT_IRQ_RING) {
+        rt_irq_more[rt_irq_tail % RT_IRQ_RING] = 0;   /* the bench appends, never counts */
+        rt_irq_ring[rt_irq_tail % RT_IRQ_RING] = 8;
+        ++rt_irq_tail;
+        --bench_due;
+    }
+    RT_RAISE_IRQ();
+}
+
+static void bench_ticks(uint32_t n)
+{
+    bench_due += n;
+    bench_post();
+}
+
+/* Every poll point calls rt_irq_c while the spin watch runs (rt_irq_pending
+ * stays set). */
+void rt_bench_watch(void)
+{
+    bench_watching = 1;
+    bench_budget = RT_BENCH_WATCH;
+    bench_point = 0;
+    bench_polls = 0;
+    RT_RAISE_IRQ();
+}
+
+/* rt_int_c: a runtime service ran. */
+static void bench_service(void)
+{
+    bench_share += RT_BENCH_FRAME_TICKS;
+    bench_ticks(bench_share / RT_BENCH_FRAME_SERVICES);
+    bench_share %= RT_BENCH_FRAME_SERVICES;
+    rt_bench_watch();
+}
+
+/* A loop-head poll visit with IF set (other sync points do not count: a loop
+ * may hold several): consecutive visits to one poll point are
+ * counted; a spin ticks every RT_BENCH_POLLS of them, leaving it ends the
+ * watch, other visits use up its budget. */
+static void bench_poll(uint32_t at)
+{
+    if (at != bench_point) {
+        if (bench_polls >= RT_BENCH_SPIN) {
+            bench_watching = 0;
+            return;
+        }
+        bench_point = at;
+        bench_polls = 0;
+    }
+    if (++bench_polls == RT_BENCH_POLLS) {
+        bench_polls = 0;
+        bench_ticks(1);
+    } else if (bench_polls < RT_BENCH_SPIN && !--bench_budget) {
+        bench_watching = 0;
+    }
+}
+
+#define BIOS_TICKS 0x46c
+#define BIOS_MIDNIGHT 0x470
+
+/* The reference BIOS handler: tick count with midnight wrap (INT 1Ch and EOI
+ * have no effect here: the vector is the BIOS IRET, the PIC is not modelled). */
+static void bios_tick(void)
+{
+    uint32_t t = rd32(BIOS_TICKS);
+    if (++t >= 0x1800b0) {
+        wr8(BIOS_MIDNIGHT, rd8(BIOS_MIDNIGHT) + 1);
+        t = 0;
+    }
+    wr32(BIOS_TICKS, t);
+}
+
+/* INT 1Ah AH=00h: the BIOS tick count in CX:DX, AL the midnight flag, which
+ * the read clears. */
+static void int15(uint16_t cs, uint16_t ip)
+{
+    if (AH(rt_r.ax) != 0xc0) {
+        rt_unsupported("system function", 0x15, cs, ip);
+    }
+    rt_r.ax = 0;    /* AH=0: supported; DOSBox-X clears AL too */
+    rt_r.bx = 0;
+    G_ES = RT_BIOS_CONFIG_SEG;
+    set_cf(0);
+}
+
+static void int1a(uint16_t cs, uint16_t ip)
+{
+    if (AH(rt_r.ax) != 0x00) {
+        rt_unsupported("time-of-day function", 0x1a, cs, ip);
+    }
+    uint32_t t = rd32(BIOS_TICKS);
+    rt_r.cx = (uint16_t)(t >> 16);
+    rt_r.dx = (uint16_t)t;
+    SET_AL(rt_r.ax, rd8(BIOS_MIDNIGHT));
+    wr8(BIOS_MIDNIGHT, 0);
+}
+
+/* IRQ0's handler runs (rt_irq_async / rt_irq_interrupt entry to
+ * rt_irq0_leave): the PIC holds IRQ0 and the lower IRQ1 in service until its
+ * EOI, so nothing posted is taken, even when a handler sets IF before its EOI;
+ * the single rt_irq_saved could not hold a nested entry. Held to the handler's
+ * return: an EOI precedes the IRET by register pops. */
+volatile uint8_t rt_irq0_running;
+/* The keyboard intercept runs (rt_key_hook): as a hardware interrupt's handler
+ * (rt_irq0_running) but on the interrupted stack, not IRQ0's private one. */
+volatile uint8_t rt_key_hook_running;
+/* Runtime services in progress (rt_entry.s entries); rt_opl_pair: the main
+ * thread wrote the OPL index and not yet the data; rt_irq_hold: a generated
+ * instruction that meets handler-written memory in more than one 68k access
+ * runs (the translator's interrupt-footprint proof: an x86 instruction is never
+ * interrupted). Each holds the platform's tick pending. */
+volatile uint8_t rt_irq_mask, rt_opl_pair, rt_irq_hold;
+volatile uint8_t rt_irq_interrupting;    /* inside rt_irq_interrupt (rt_stop) */
+/* IRQ0 deliveries: guest handler runs (both entries) and BIOS ticks, for
+ * fixtures comparing them with the ticks the platform posted or ran. */
+volatile uint32_t rt_irq0_runs, rt_irq0_bios;
+/* G_IRQ and rt_irq_pending from what is left: cleared before the ring is
+ * read (a post in between raises both again); with IF = 0 nothing is taken,
+ * so G_IRQ waits for IF. */
+static void irq_settle(void)
+{
+    volatile uint8_t *irq = &G_IRQ;
+    *irq = 0;
+    rt_irq_pending = 0;
+    if (irq_head != rt_irq_tail || bench_watching) {
+        rt_irq_pending = 1;
+        *irq = G_IF && !rt_irq0_running;
+    }
+    if (rt_present_due == 1) {      /* a vertical blank since rt_irq_c's check */
+        RT_RAISE_IRQ();
+    }
+}
+
+/* Posted interrupts in order until one runs a guest handler or none is
+ * left. IRQ0 with a guest handler returns 1 (rt_entry.s rt_irq_async runs it
+ * on the private stack, the interrupted state restored after it); another
+ * returns as rt_int_c does, the flags settled with its IF = 0: the handler's
+ * IRET re-arms G_IRQ when more are posted, and the glue polls again. */
+uint32_t rt_irq_c(uint32_t d6, uint32_t ip)
+{
+    uint16_t cs = (uint16_t)(d6 >> 16);
+    if (irq_stop_what) {
+        rt_stop(irq_stop_what, irq_stop_a, irq_stop_b);
+    }
+    if (rt_present_due == 1) {
+        rt_video_refresh();
+    }
+    if (bench_watching && G_IF && (d6 & 1)) {   /* a loop head (the poll stub's bit 0) */
+        bench_poll((d6 & 0xffff0000) | (uint16_t)ip);
+    }
+    while (G_IF && !rt_irq0_running && irq_head != rt_irq_tail) {
+        uint8_t irq = irq_take();
+        if (bench_due) {
+            bench_post();
+        }
+        uint8_t vector = irq & 0x7f;
+#if RT_DEV_DSP
+        if (vector == 0x0f) {       /* IRQ 7: the DSP block ended (platform.h plat_sb_block) */
+            if (!rt_sb_playing) {
+                rt_stop("IRQ 7 without a DSP block playing (CS, IP)", cs, ip);
+            }
+            if (rt_pic_masked(7)) {
+                rt_stop("IRQ 7 taken while the PIC masks it (CS, IP)", cs, ip);
+            }
+            --rt_sb_playing;
+        }
+#endif
+        if (vector == 8 && guest_vector(vector)) {
+            irq_settle();
+            return 1;               /* rt_irq_async */
+        }
+        if (guest_vector(vector)) {
+#if RT_IRQ1_GUEST
+            if (vector == 9) {
+                rt_keyboard_latch(cs, (uint16_t)ip);   /* the handler reads 60h */
+            }
+#endif
+            uint32_t frame = deliver(vector, cs, (uint16_t)ip);
+            irq_settle();
+            return frame;
+        }
+        if (vector == 9) {
+            rt_keyboard_irq(cs, (uint16_t)ip);  /* BIOS INT 09h: the next keyboard event */
+            continue;
+        }
+        /* DOSBox-X's external IRQ12 handler drains its mouse event queue.
+         * The supported INT33 surface never shows the DOS driver cursor or
+         * installs a callback; input state is already supplied by plat_mouse.
+         * Guest-installed vectors were dispatched above. Keep the exact IVT
+         * guard: an unknown external handler is still unsupported. */
+        if (vector == 0x74 && rd16(0x74 * 4) == RT_BIOS_INT74_OFF &&
+                rd16(0x74 * 4 + 2) == RT_BIOS_INT74_SEG) {
+            continue;
+        }
+        if (vector != 8 || rd16(8 * 4) != RT_BIOS_INT08_OFF || rd16(8 * 4 + 2) != RT_BIOS_INT08_SEG) {
+            rt_unsupported("hardware interrupt vector outside the program and the BIOS",
+                           vector, cs, (uint16_t)ip);
+        }
+        bios_tick();
+        ++rt_irq0_bios;
+    }
+    irq_settle();
+    return 0;
+}
+
+/* IRQ0 entry (rt_irq_async): G_SS:rt_r.sp is the private stack; the
+ * frame with the sentinel CS:IP and the interrupted flags, IF and TF clear
+ * (G_IRQ with them), the handler at rt_deliver_*. */
+uint8_t rt_irq_saved[RT_STATE_BYTES + sizeof(struct rt_regs)];
+
+void rt_irq0_enter(void)
+{
+    deliver(8, RT_IRQ_SS, RT_IRQ_SP);
+    G_IRQ = 0;
+    rt_irq0_running = 1;
+    ++rt_irq0_runs;
+}
+
+/* Asynchronous IRQ0: may the platform tick's interrupt run IRQ0's guest handler at
+ * once? IF set, no handler running, no runtime service or OPL index/data pair
+ * of the main thread in progress, nothing posted before it, and a guest
+ * vector; else the tick is posted for the next poll. */
+int rt_irq0_ready(void)
+{
+    return G_IF && !rt_irq0_running && !rt_irq_mask && !rt_opl_pair && !rt_irq_hold &&
+           irq_head == rt_irq_tail && !rt_bench && guest_vector(8);
+}
+
+/* Production (no poll checks): the platform's tick takes the oldest posted tick
+ * when IRQ0 could run but for the posted ones. Only ticks are posted there
+ * (keys drain at service entry), so the order is kept. */
+int rt_irq0_take(void)
+{
+    if (!G_IF || rt_irq0_running || rt_irq_mask || rt_opl_pair || rt_irq_hold || rt_bench ||
+            !guest_vector(8) || irq_head == rt_irq_tail ||
+            rt_irq_ring[irq_head % RT_IRQ_RING] != 8) {
+        return 0;
+    }
+    irq_take();
+    rt_irq_pending = irq_head != rt_irq_tail;
+    return 1;
+}
+
+#if RT_DEV_DSP
+/* Production IRQ 7 (the DSP block ended, platform.h plat_sb_block): the
+ * platform's block timer runs INT 0Fh's guest handler as IRQ0's, through
+ * rt_irq7_interrupt on the private stack, when IRQ0 could run with nothing
+ * posted before it (the order kept); else the timer tries again. The handlers
+ * must be in the translator's interrupt-footprint proof, which bounds what they
+ * read of the interrupted state. */
+volatile uint32_t rt_irq7_runs;
+volatile uint8_t rt_irq7_line;
+
+int rt_irq7_ready(void)
+{
+    return rt_irq7_line && rt_sb_playing && !rt_pic_masked(7) && G_IF && !rt_irq0_running && !rt_irq_mask && !rt_opl_pair &&
+           !rt_irq_hold && irq_head == rt_irq_tail && !rt_bench && guest_vector(0x0f);
+}
+
+void rt_irq7_enter(void)
+{
+    rt_irq7_line = 0;
+    --rt_sb_playing;            /* rt_irq7_ready: at least one owed */
+    deliver(0x0f, RT_IRQ_SS, RT_IRQ_SP);
+    G_IRQ = 0;
+    rt_irq0_running = 1;
+    ++rt_irq7_runs;
+}
+#endif
+
+#if RT_IRQ1_GUEST
+/* Production IRQ 1 (the program's own INT 09h handler, which reads port 60h):
+ * the platform's tick runs it as IRQ0's handler is (rt_irq1_interrupt), one
+ * keyboard event per interrupt in the controller's output (rt_keyboard_latch,
+ * as the sync builds' poll delivery), when IRQ0 could run with nothing posted
+ * before it (the order kept) and the PIC leaves IRQ 1 unmasked; else the event
+ * waits for the next tick. The handler must be in the translator's
+ * interrupt-footprint proof. */
+volatile uint32_t rt_irq1_runs;
+
+int rt_irq1_ready(void)
+{
+    return rt_key_pending() && guest_vector(0x09) && !rt_pic_masked(1) && G_IF && !rt_irq0_running &&
+           !rt_irq_mask && !rt_opl_pair && !rt_irq_hold && irq_head == rt_irq_tail && !rt_bench;
+}
+
+void rt_irq1_enter(void)
+{
+    rt_keyboard_latch(RT_IRQ_SS, RT_IRQ_SP);
+    deliver(0x09, RT_IRQ_SS, RT_IRQ_SP);
+    G_IRQ = 0;
+    rt_irq0_running = 1;
+    ++rt_irq1_runs;
+}
+#endif
+
+/* After the restore: re-arm from what is posted (runtime.h). */
+void rt_irq0_leave(void)
+{
+    rt_ems_segments();      /* the interrupted ES, DS and SS are back; maps may have run */
+    rt_irq0_running = 0;
+    *(volatile uint8_t *)&G_IRQ = G_IF && rt_irq_pending;
+}
+
+/* jmp far to the BIOS INT 08h entry: the tick, then the handler's IRET from
+ * SS:SP; returns CS << 16 | IP popped. */
+uint32_t rt_bios_int08_c(void)
+{
+    bios_tick();
+    uint32_t sp = lin(G_SS, rt_r.sp);
+    uint16_t ip = rd16(sp), cs = rd16(sp + 2);
+    rt_set_flags_word(rd16(sp + 4));
+    rt_r.sp += 6;
+    return (uint32_t)cs << 16 | ip;
+}
+
+uint32_t rt_fault_c(uint32_t d6, uint32_t ip)
+{
+    uint8_t vector = (uint8_t)d6;
+    uint16_t cs = (uint16_t)(d6 >> 16);
+    if (!guest_vector(vector)) {
+        rt_unsupported("fault without a guest handler", vector, cs, (uint16_t)ip);
+    }
+    return deliver(vector, cs, (uint16_t)ip);
+}
+
+void rt_halt_c(uint32_t ip)
+{
+    rt_stop("HLT", ip, 0);
+}
+
+/* No single-step delivery: a TF the guest sets stops. */
+void rt_trap_c(uint32_t ip)
+{
+    rt_stop("trap flag set by POPF/IRET at IP", ip, 0);
+}
+
+/* First table row at or above a CS:IP key (binary search). */
+static uint32_t first_row(uint32_t key)
+{
+    uint32_t lo = 0, hi = dispatch_count;
+    while (lo < hi) {
+        uint32_t mid = (lo + hi) / 2;
+        const struct rt_dispatch_row *r = &dispatch_table[mid];
+        if (((uint32_t)r->cs << 16 | r->ip) < key) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    return lo;
+}
+
+/* The row of `key` with overlay id `overlay` (0: root, drivers, stub cells). */
+static const struct rt_dispatch_row *find_row(uint32_t key, uint16_t overlay, uint32_t lo)
+{
+    for (; lo < dispatch_count; ++lo) {
+        const struct rt_dispatch_row *r = &dispatch_table[lo];
+        if (((uint32_t)r->cs << 16 | r->ip) != key) {
+            break;
+        }
+        if (r->overlay == overlay) {
+            return r;
+        }
+    }
+    return 0;
+}
+
+/* First table row at or above each recent CS:IP (the table is constant, so
+ * nothing invalidates it). */
+static struct {
+    uint32_t key, row1;     /* row1 = row + 1, 0 = empty */
+} lookup_cache[64];
+
+/* Overlays (a stub-based overlay manager): overlay code has rows under its stub's segment
+ * and its id; at run time it runs at a buffer segment, the word 10h of its stub (the
+ * manager's own residency record, 0 when out). A CS no static row has is looked up there. */
+static const struct rt_dispatch_row *overlay_row(uint32_t cs, uint32_t ip)
+{
+    for (uint32_t id = 1; id <= overlay_count; ++id) {
+        uint16_t stub = overlay_stubs[id - 1];
+        if (rd16(lin(stub, 0x10)) == (cs & 0xffff)) {
+            uint32_t key = (uint32_t)stub << 16 | (ip & 0xffff);
+            return find_row(key, (uint16_t)id, first_row(key));
+        }
+    }
+    return 0;
+}
+
+void *rt_lookup(uint32_t cs, uint32_t ip, uint32_t far)
+{
+    if ((cs & 0xffff) == RT_BIOS_INT08_SEG && (ip & 0xffff) == RT_BIOS_INT08_OFF) {
+        return rt_bios_int08;
+    }
+    if ((cs & 0xffff) == BIOS_SEG && (ip & 0xffff) == RT_BIOS_INT15_OFF) {
+        return rt_bios_int15;
+    }
+    uint32_t key = (cs & 0xffff) << 16 | (ip & 0xffff);
+    uint32_t lo;
+    uint32_t slot = (key ^ key >> 16) & 63;
+    if (lookup_cache[slot].row1 && lookup_cache[slot].key == key) {
+        lo = lookup_cache[slot].row1 - 1;
+    } else {
+        lo = first_row(key);
+        lookup_cache[slot].key = key;
+        lookup_cache[slot].row1 = lo + 1;
+    }
+    const struct rt_dispatch_row *r = find_row(key, 0, lo);
+    if (!r) {
+        r = overlay_row(cs, ip);
+    }
+    if (!r) {
+        rt_stop("dispatch: no translated entry at CS:IP", cs & 0xffff, ip & 0xffff);
+    }
+    if (far && !r->far) {
+        rt_stop("dispatch: far transfer to a near-only entry at CS:IP", cs & 0xffff,
+                ip & 0xffff);
+    }
+    return r->code;
+}
+
+void rt_ret_mismatch_c(uint32_t ip, uint32_t cs)
+{
+    rt_stop("return site reached with IP/CS", ip & 0xffff, cs & 0xffff);
+}
+
+void rt_stop_unknown_c(uint32_t ip, uint32_t cs)
+{
+    rt_stop("transfer into untranslated code IP/CS", ip & 0xffff, cs & 0xffff);
+}
+
+/* -- log and stop ------------------------------------------------------------ */
+
+static char *put_hex(char *p, uint32_t v, int digits)
+{
+    for (int k = digits - 1; k >= 0; --k) {
+        *p++ = "0123456789abcdef"[(v >> (4 * k)) & 15];
+    }
+    return p;
+}
+
+static char *put_str(char *p, const char *s)
+{
+    while (*s) {
+        *p++ = *s++;
+    }
+    return p;
+}
+
+void rt_log(const char *s)
+{
+    plat_log(s);
+}
+
+void rt_log_hex(const char *label, uint32_t v)
+{
+    char line[96], *p = put_str(line, label);
+    *p++ = ' ';
+    p = put_hex(p, v, 8);
+    *p = 0;
+    plat_log(line);
+}
+
+void rt_stop(const char *what, uint32_t a, uint32_t b)
+{
+    if (rt_irq_interrupting && !irq_stop_what) {
+        /* No log or exit at interrupt level: the next poll raises it. */
+        irq_stop_what = what;
+        irq_stop_a = a;
+        irq_stop_b = b;
+        rt_irq_pending = 1;
+        rt_irq_interrupting = 0;
+        rt_irq_abort();
+    }
+    char line[160], *p = put_str(line, RT_PORT_TAG "_STOP ");
+    p = put_str(p, what);
+    *p++ = ' ';
+    p = put_hex(p, a, 4);
+    *p++ = ' ';
+    p = put_hex(p, b, 4);
+    *p = 0;
+    plat_log(line);
+    plat_exit(2);
+}
+
+void rt_unsupported(const char *what, uint16_t vector, uint16_t cs, uint16_t ip)
+{
+    char line[160], *p = put_str(line, RT_PORT_TAG "_STOP unsupported ");
+    p = put_str(p, what);
+    p = put_str(p, " int ");
+    p = put_hex(p, vector, 2);
+    p = put_str(p, " ax=");
+    p = put_hex(p, rt_r.ax, 4);
+    p = put_str(p, " at ");
+    p = put_hex(p, cs, 4);
+    *p++ = ':';
+    p = put_hex(p, ip, 4);
+    *p = 0;
+    plat_log(line);
+    plat_exit(2);
+}
