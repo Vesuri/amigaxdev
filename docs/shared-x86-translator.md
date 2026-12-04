@@ -228,7 +228,7 @@ built for that from the start, and the new port uses them from its first generat
   shards balanced by their recorded cost.
 - **Three tiers**:
   - *change*: the selection above, run before each commit; minutes;
-  - *full*: every host gate, run in the background (`amiga_batch`) after a translator-wide
+  - *full*: every host gate, run in the background (`amiga_run`) after a translator-wide
     change, its results landing in the ledger;
   - *release*: the full emulator gates, before a release only.
 

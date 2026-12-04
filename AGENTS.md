@@ -29,8 +29,8 @@ The playbook's §0 rules apply here (`docs/playbooks/new-game-playbook.md`), in 
 - **Never `pkill fs-uae` or `pkill gdb`**: other projects run emulators at the same time.
 - **Parallelise tests and validations within `$AMIGA_JOBS`** (half the logical CPUs, from
   `share/env.sh`), never one job per core: other projects share the machine. Start them at
-  low priority: `amiga_run` (nice 10) always, `amiga_batch` (also the macOS background class)
-  for long unattended work without timing or host deadlines.
+  low priority: `amiga_run` (nice 10). Never the macOS background class
+  (`taskpolicy -b`): under load it starves the work.
 - Commits: author and committer `Vesa Halttunen <vesuri@jormas.com>`, unsigned,
   `core.hooksPath=/dev/null`, no Co-Authored-By or other trailers, one commit per coherent change.
 - When creating or cloning a personal repository, explicitly set repository-local

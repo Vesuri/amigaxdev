@@ -101,7 +101,7 @@ without edits.
 | `AMIGA_PYLIB` | `pylib` | the `amigaxdev` Python package (below) |
 | `AMIGA_GHIDRA_SCRIPTS` | `ghidra_scripts` | shared Ghidra scripts: `-scriptPath "ghidra_scripts;$AMIGA_GHIDRA_SCRIPTS"` |
 | `AMIGA_FRAMEWORK` | `framework` | the canonical framework the ports compare their copies with |
-| `AMIGA_JOBS` | half the logical CPUs, at least 1 | the parallel-job budget for tests and validations (`make -j"$AMIGA_JOBS"`, worker pools); the playbooks' §0 rule, which also starts them through `amiga_run` or `amiga_batch` |
+| `AMIGA_JOBS` | half the logical CPUs, at least 1 | the parallel-job budget for tests and validations (`make -j"$AMIGA_JOBS"`, worker pools); the playbooks' §0 rule, which also starts them through `amiga_run` |
 
 Paths without a directory are under `$AMIGA_SHARE`. The shared `env.sh` also puts
 `$AMIGA_SHARE/python/bin`, `$AMIGA_TOOLCHAIN/bin`, `$AMIGA_PREFIX` and the directory of
@@ -109,11 +109,11 @@ Paths without a directory are under `$AMIGA_SHARE`. The shared `env.sh` also put
 `fs-uae` (the native arm64 one) resolve to the shared copies. It takes amiga-debug's x86_64
 `$AMIGA_PREFIX/fs-uae` off `PATH`; a project that needs that build names it in `FSUAE`.
 
-It also defines two shell functions for starting tests and validations at low priority
-(children inherit it): `amiga_run CMD...` runs at nice 10, and `amiga_batch CMD...` adds the
-macOS background class (`taskpolicy -b`: efficiency cores only, throttled disk I/O) for long
-unattended work with no timing in it. The background class is not for real-time runs, timing
-measurements or commands with a host deadline. Python harnesses inherit the priority of the
+It also defines `amiga_run CMD...`, which starts tests, validations and builds at nice 10
+(children inherit it), so foreground work goes first. `amiga_batch` is the same. Don't use
+the macOS background class (`taskpolicy -b`): it confines work to the efficiency cores and
+throttles its disk I/O, so on a loaded machine a check gets a few percent of a core, and
+`taskpolicy -B` does not move a running process back out. Python harnesses inherit the priority of the
 command that started them.
 
 Other shared files have no variable of their own:

@@ -77,18 +77,12 @@ fi
 export AMIGA_JOBS
 
 # Priority for tests and validations, so the user's foreground work stays smooth; children
-# inherit it. amiga_run CMD...: nice 10, for every test, validation and build.
-# amiga_batch CMD...: also the macOS background class (efficiency cores, throttled I/O), for
-# long unattended work with no timing in it; never for real-time runs, timing measurements
-# or anything with a host deadline, which it can stretch many times over under load.
+# inherit it. amiga_run CMD...: nice 10, for every test, validation and build. Never the
+# macOS background class (taskpolicy -b): it confines work to the efficiency cores and
+# throttles its I/O, so under load a check runs at a few percent of a core, and taskpolicy -B
+# does not move a running process back out. amiga_batch is the same as amiga_run.
 amiga_run() { nice -n 10 "$@"; }
-amiga_batch() {
-  if command -v taskpolicy >/dev/null 2>&1; then
-    taskpolicy -b nice -n 10 "$@"
-  else
-    nice -n 10 "$@"
-  fi
-}
+amiga_batch() { nice -n 10 "$@"; }
 
 # PATH: the shared Python environment (Pillow, numpy, capstone, amitools), the cross tools,
 # vasm and friends, and the native arm64 FS-UAE.  Each is added once.  The x86_64 FS-UAE
