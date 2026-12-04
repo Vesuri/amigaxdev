@@ -123,6 +123,7 @@ test-shared-harness:
 	python3 scripts/test_ledger.py --sabotage
 	python3 scripts/test_vendor.py
 	python3 scripts/test_x86_affected.py
+	python3 scripts/lint_x86_translator.py
 
 test-release:
 	python3 scripts/test_release.py
