@@ -191,6 +191,47 @@ as now. The runtime's own contracts stay in
   driver. Each option generates, assembles with vasm and runs on the host 68020 core.
 - **A lint**: the canonical tree names no module file and no guest address outside `testport/`.
 
+### Fast iteration
+
+A small change must go from edit to verified in minutes, not hours. The shared tools are
+built for that from the start, and the new port uses them from its first generated routine:
+
+- **Results stand until their inputs change, mechanically.** A shared result ledger
+  (`amigaxdev.ledger`) keys every check by the digest of its declared inputs (files, tool
+  versions, its command line) and skips a check whose key has a recorded pass. It records each
+  pass's CPU time and bounds a run by CPU time, never wall-clock time, so load from other work
+  can't fail a check. `affected` lists the checks a rerun would run.
+- **Generation is incremental and parallel.**
+  - Each function's generated body is cached under a key of the translator tree, the options,
+    the function's bytes and the annotations it reads; an unchanged function is not lowered
+    again.
+  - Modules and functions are generated in parallel within `$AMIGA_JOBS`.
+  - The build checks G1 headers and never regenerates a second time to check itself: a
+    regeneration check runs once per input change and is recorded in the ledger.
+- **Checks are selected from the change, by tool, not by hand**
+  ([gate a change by what it can affect](reference/validation-harness.md#gate-a-change-by-what-it-can-affect)):
+  - `amigaxdev.x86tr affected [--since COMMIT]` compares generated bodies function by function
+    and lists the checks that cover the changed ones, and why;
+  - the differentials and block tests run on the changed functions' cases only;
+  - a whole-program run (host lockstep, an emulator milestone) runs only if its reference trace
+    executed a changed function, which the traces' executed bitmaps say;
+  - a change to a contract (the ABI, an option's semantics, the decoder or the IR) widens the
+    selection to everything that consumes it.
+
+  The selection keeps every selected check's oracle and tolerance; it never drops a check
+  because it passes.
+- **The cheapest discriminating check runs first**, and the selection stops at its first
+  failure: lint and unit tests, then the synthetic port, then the changed functions'
+  differentials, then host lockstep, and an emulator run only for what the host can't see.
+- **The tools themselves are profiled and made fast once**, in the shared tree, so every port
+  gains: the generator, the Unicorn harnesses (recorded x86 sides reused across 68k runs),
+  shards balanced by their recorded cost.
+- **Three tiers**:
+  - *change*: the selection above, run before each commit; minutes;
+  - *full*: every host gate, run in the background (`amiga_batch`) after a translator-wide
+    change, its results landing in the ledger;
+  - *release*: the full emulator gates, before a release only.
+
 ## A new port as the first user
 
 A new real-mode port that has not copied a translator takes the canonical tree as soon as
@@ -228,7 +269,9 @@ Steps 1–5 leave every port's generated bodies byte-identical; behaviour change
   - the sha256 of the body of every file `make gen` writes (the G1 body digest, and the side
     outputs);
   - the sha256 of the linked Amiga and host executables;
-  - the translator gates' results and case counts.
+  - the translator gates' results and case counts, recorded when the port migrates: its
+    tree is clean then and the gates run anyway, so the baseline itself runs only generation
+    and the builds.
 - **Classify the variants.** For each translator module, function and method, group the ports'
   copies by source hash and classify each variant as one of:
   - identical;
@@ -249,7 +292,8 @@ Steps 1–5 leave every port's generated bodies byte-identical; behaviour change
   `translator/port.py`.
 - **Clean the canonical tree.** Comments and docstrings cite the contract doc, not a port's
   docs, decision numbers or commits. Drop the provenance lines; git holds the history.
-- **Build** the test port, AmigaXDev's tests and `amigaxdev.x86tr`.
+- **Build** the test port, AmigaXDev's tests, `amigaxdev.x86tr`, the ledger, the generation
+  cache and `affected` ([fast iteration](#fast-iteration)), before the first port uses the tree.
 - **Check the base port in an export**: `fleet` with the canonical tree and the base port's
   `port/` (kept in AmigaXDev's `tmp/` until the migration) regenerates byte-identical bodies.
 - **Migrate the base port**, in the second phase: `sync`, `port/`, and its `gen` and `gen-check`

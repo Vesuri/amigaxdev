@@ -168,6 +168,19 @@ An option no port uses is deleted.
   must fail.
 - **A lint**: the tree names no game, no guest address and no executable outside `testport/`.
 
+### Fast iteration
+
+The runtime uses the translator plan's [fast iteration](shared-x86-translator.md#fast-iteration)
+tools: the ledger, the tiers and selection by tool. For a runtime change, `affected` selects:
+
+- the changed module's unit tests and the synthetic port's options that compile it;
+- the whole-program runs whose reference traces reach the changed code: the services, ports and
+  interrupts the traces' service logs and port aggregates record (a DSP change runs only the
+  milestones that touch the DSP);
+- everything, for a change to the ABI, `port.h` or the platform interface.
+
+Only changed objects are rebuilt, and a port's host and Amiga links reuse the rest.
+
 ## A new port as the first user
 
 A new real-mode port that has not copied a runtime takes the canonical tree:
