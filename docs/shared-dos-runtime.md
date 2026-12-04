@@ -112,7 +112,9 @@ executables stay byte-identical. The starting list:
 - **EMS**: none; map by copy; lazy frame with guards; lazy frame checked at segment loads.
 - **Video memory**: chained mode 13h; planar VGA; planar EGA. A changed-block present.
 - **Devices**: the gameport, the keyboard controller, the OPL timers and status, the DSP and
-  its 8237 channel, the PIT count.
+  its 8237 channel, the PIT count. The gameport's read count either runs with IF clear, or
+  with IF set and a tick check, where validation delivers IRQ0 at the read the reference
+  took it in ([the gameport](reference/dos-runtime.md)).
 - **Frame pacing**: none, or a pass limiter over the exact IRQ0, its rate taken from
   measurement; later a seam where a port runs its simulation at a fixed step and renders
   separately, interpolating between world steps. The interrupt timing the game sees stays exact

@@ -149,6 +149,13 @@ frames per 520 fields.
   count of reads, so the model answers by counting reads (one port: 17 + (p + 1000) × 942
   / 2000 at position p in thousandths, the reference's counts at any Amiga speed), FFh
   with no joystick connected. Take 201h from the reference in sync builds, like 60h.
+  A game may count with IF set and keep a sample only if its timer tick did not change
+  during the read (else the previous position stays): which reads an IRQ0 lands in then
+  depends on host timing. Under poll-point delivery that is fixed by where the poll points
+  are; under asynchronous delivery, validation replays the reference's outcome per read
+  (the read index within the run at which IRQ0 arrived, from the joystick runs and the
+  interrupt events) by delivering the tick at that read, and a free run accepts whatever
+  samples it drops, as real hardware does.
 - **A Sound Blaster** DSP, DMA and IRQ 7 model answers each port with the time-dependent
   bits named (DSP busy and ready, PIT channel 2's count, port 61h's refresh bit) and checks
   the rest in sync builds; each reference IRQ 7 needs a block playing in the model.
