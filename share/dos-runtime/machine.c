@@ -145,7 +145,9 @@ void rt_start(uint8_t *mem)
         wr16(vectors[k].vector * 4, vectors[k].off);
         wr16(vectors[k].vector * 4 + 2, vectors[k].seg);
     }
+#if RT_EMS
     put_bytes(lin(RT_EMS_DRIVER_SEG, 0x0a), "EMMXXXX0", 8);  /* EMS driver name at INT 67h:000Ah */
+#endif
     for (uint32_t k = 0; k < sizeof bda / sizeof bda[0]; ++k) {
         put_bytes(bda[k].at, bda[k].bytes, bda[k].n);
     }
@@ -315,6 +317,12 @@ uint32_t rt_int_c(uint32_t d6, uint32_t ip)
         bench_service();
     }
     switch (vector) {
+#if RT_INT20_EXIT
+    case 0x20:
+        /* INT 20h: terminate, as INT 21h AX=4C00h */
+        rt_log_hex(RT_PORT_TAG "_EXIT", 0);
+        plat_exit(0);
+#endif
 #if RT_INT02_IRET
     case 0x02:
         /* INT 02h: the vector is DOS's IRET, returning two instructions on with every
@@ -327,10 +335,14 @@ uint32_t rt_int_c(uint32_t d6, uint32_t ip)
     case 0x15: int15(cs, (uint16_t)ip); break;
     case 0x1a: int1a(cs, (uint16_t)ip); break;
     case 0x33: rt_int33(); break;
+#if RT_EMS
     case 0x67: rt_int67(); break;
+#endif
     default: rt_unsupported("interrupt", vector, cs, (uint16_t)ip);
     }
+#if RT_EMS
     rt_ems_segments();      /* a service may have left ES, DS or SS at the frame */
+#endif
     return 0;
 }
 
@@ -695,7 +707,9 @@ void rt_irq1_enter(void)
 /* After the restore: re-arm from what is posted (runtime.h). */
 void rt_irq0_leave(void)
 {
+#if RT_EMS
     rt_ems_segments();      /* the interrupted ES, DS and SS are back; maps may have run */
+#endif
     rt_irq0_running = 0;
     *(volatile uint8_t *)&G_IRQ = G_IF && rt_irq_pending;
 }

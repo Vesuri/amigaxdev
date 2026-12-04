@@ -37,7 +37,9 @@ G_DF	equ	12
 	xdef	rt_trap
 	PORT_HLE_XDEF
 	xdef	rt_guest_call
+	ifmacrod RT_POINTER_SPRITE
 	xdef	rt_hle_pointer_tracked
+	endif
 	xdef	rt_in8
 	xdef	rt_in16
 	xdef	rt_out8
@@ -48,13 +50,17 @@ G_DF	equ	12
 	xdef	rt_dispatch_far
 	xdef	rt_stop_unknown
 	xdef	rt_run_guest
+	ifmacrod RT_VIDEO_PLANAR
 	xdef	rt_ega_read8,rt_ega_read16,rt_ega_write8,rt_ega_write16,rt_ega_string
+	endif
 	xref	rt_ega_read_c
 	xref	rt_ega_write_c
 	xref	rt_ega_string_c
 	xref	rt_vga_fast,rt_vga_fast_planes,rt_vga_planes,rt_vga_dirty,rt_vga_blocks
 	xdef	rt_vram_mark
+	ifmacrod RT_EMS
 	xdef	rt_ems_seg
+	endif
 	xdef	rt_vdrv_return
 
 	xref	rt_r
@@ -510,6 +516,7 @@ rt_guest_call:
 ; HLE pointer_tracked (RT_POINTER_SPRITE): the pointer tracker's exit, DS = the
 ; guest's data segment; the lead's motion applied (pointer.c). Observe only: EQ.
 ; Registers preserved.
+	ifmacrod RT_POINTER_SPRITE
 rt_hle_pointer_tracked:
 	move.w	G_DS(a6),rt_pointer_ds
 	movem.l	d0-d1/a0-a1,-(a7)
@@ -517,6 +524,7 @@ rt_hle_pointer_tracked:
 	movem.l	(a7)+,d0-d1/a0-a1
 	cmp.w	d7,d7
 	rts
+	endif
 
 ; TF set by POPF/IRET: d7 = IP of the instruction.
 rt_trap:
@@ -542,15 +550,22 @@ port_in:
 	movem.l	(a7)+,d0-d1/a1
 	rts
 
-; OPL byte writes at the Sound Blaster's 228h/229h (and per channel the key-on
-; edges, B0-B8 bit 5 rising; the timer control register 4 in ports.c with
-; RT_DEV_OPL_TIMERS) and the PIC's non-specific EOI here (ports.c); d7 and a0
-; clobbered.
+; OPL byte writes at the Sound Blaster's 228h/229h, or the AdLib's 388h/389h with
+; RT_OPL_ADLIB (and per channel the key-on edges, B0-B8 bit 5 rising; the timer
+; control register 4 in ports.c with RT_DEV_OPL_TIMERS) and the PIC's non-specific
+; EOI here (ports.c); d7 and a0 clobbered.
 rt_out8:
+	ifmacrod RT_OPL_ADLIB
+	cmp.w	#$389,d7
+	beq.s	.opl_data
+	cmp.w	#$388,d7
+	beq.s	.opl_index
+	else
 	cmp.w	#$229,d7
 	beq.s	.opl_data
 	cmp.w	#$228,d7
 	beq.s	.opl_index
+	endif
 	cmp.w	#$20,d7
 	bne.s	.port
 	cmp.b	#$20,d6
@@ -609,6 +624,7 @@ port_out:
 ; EMS model (ems.c, the translator's segment-load check): after an ES, DS or SS load of D001h or
 ; above, the frame pages its window meets are copied in. Every register kept;
 ; the callers keep the CCR.
+	ifmacrod RT_EMS
 rt_ems_seg:
 	movem.l	d0-d1/a0-a1,-(a7)
 	addq.b	#1,rt_irq_mask
@@ -616,6 +632,7 @@ rt_ems_seg:
 	subq.b	#1,rt_irq_mask
 	movem.l	(a7)+,d0-d1/a0-a1
 	rts
+	endif
 
 ; Indirect transfer outside the compiled compare chain: d6 CS, d7 IP. Jumps to
 ; the translated entry (a jsr caller's return address stays on a7).
@@ -667,6 +684,7 @@ rt_stop_unknown:
 	jsr	rt_stop_unknown_c
 
 ; The VGA device entries (vga.c, RT_VIDEO_PLANAR).
+	ifmacrod RT_VIDEO_PLANAR
 ; VGA memory operands at the video memory sites (the translator's VGA device
 ; lowering): a0 = the operand's first byte (linear address
 ; a6 - a0). A read puts the model's bytes (latches loaded) there before the
@@ -820,6 +838,7 @@ rt_ega_string:
 	move.w	(a7)+,ccr
 	addq.l	#4,a7			; the return address (no CCR change)
 	jmp	(a0)
+	endif
 
 ; Enter the guest at rt_entry_cs:rt_entry_ip with the registers in rt_r and
 ; the state block. Returns only if the guest's outermost frame returns.
@@ -983,8 +1002,10 @@ rt_vdrv_return:
 	subq.w	#1,rt_vdrv_depth
 	bne.s	.inner
 	tst.w	rt_vram_bottom
+	ifmacrod RT_VIDEO_PLANAR
 	bne.s	.publish
 	tst.b	rt_vga_dirty
+	endif
 	beq.s	.inner
 .publish:
 	movem.l	d0-d1/a0-a1,-(a7)

@@ -17,10 +17,14 @@ extern struct rt_regs rt_r;
 extern uint8_t *rt_guest;          /* a6: TOP, guest linear 0 (reversed); state block above */
 
 /* RT_GUEST_BYTES (guest RAM) and RT_EMS_PAGES (EMS logical pages after it, ems.c) are the
- * port's (port_config.h). */
+ * port's (port_config.h); without RT_EMS there is no EMS store. */
 #define RT_STATE_BYTES 16u
 #define RT_EMS_PAGE 0x4000u
+#if RT_EMS
 #define RT_EMS_BYTES (RT_EMS_PAGES * RT_EMS_PAGE)
+#else
+#define RT_EMS_BYTES 0u
+#endif
 
 /* State block (the translator's state equates), native big-endian. */
 #define G_CCR  (rt_guest[16])      /* C=CF V=OF Z=ZF N=SF */
@@ -61,18 +65,23 @@ void rt_ems_segments(void);
 void rt_ems_sync(void);
 extern uint16_t rt_ems_mapped[4];
 extern uint8_t rt_ems_live[4];
+#if RT_EMS
 static inline void rt_frame(uint32_t a, uint32_t n)
 {
     if (n && a <= 0xeffffu && a + n > 0xe0000u) {
         rt_ems_touch(a, n);
     }
 }
+#else
+static inline void rt_frame(uint32_t a, uint32_t n) { (void)a; (void)n; }
+#endif
 static inline uint8_t rd8(uint32_t a) { rt_frame(a, 1); return *(rt_guest - a); }
 static inline void wr8(uint32_t a, uint8_t v) { rt_frame(a, 1); rt_wrote(a, 1); *(rt_guest - a) = v; }
 /* A guest word or dword is a native one ending at the guest address, at any alignment
  * (the 68020's; gcc would split it into bytes). */
 typedef uint16_t __attribute__((may_alias)) rt_u16;
 typedef uint32_t __attribute__((may_alias)) rt_u32;
+#ifdef __m68k__
 static inline uint16_t rd16(uint32_t a)
 {
     uint16_t v;
@@ -99,6 +108,32 @@ static inline void wr32(uint32_t a, uint32_t v)
     rt_wrote(a, 4);
     __asm__("move.l %1,%0" : "=m"(*(rt_u32 *)(rt_guest - a - 3)) : "d"(v));
 }
+#else
+/* A host build (the unit tests, scripts/test_dos_runtime.py): the same bytes one by one. */
+static inline uint16_t rd16(uint32_t a)
+{
+    rt_frame(a, 2);
+    const uint8_t *p = rt_guest - a - 1;
+    return (uint16_t)(p[0] << 8 | p[1]);
+}
+static inline void wr16(uint32_t a, uint16_t v)
+{
+    rt_frame(a, 2);
+    rt_wrote(a, 2);
+    uint8_t *p = rt_guest - a - 1;
+    p[0] = (uint8_t)(v >> 8);
+    p[1] = (uint8_t)v;
+}
+static inline uint32_t rd32(uint32_t a)
+{
+    return (uint32_t)rd16(a + 2) << 16 | rd16(a);
+}
+static inline void wr32(uint32_t a, uint32_t v)
+{
+    wr16(a, (uint16_t)v);
+    wr16(a + 2, (uint16_t)(v >> 16));
+}
+#endif
 static inline uint8_t *rt_span(uint32_t a, uint32_t n) { rt_frame(a, n); return rt_guest - a - n + 1; }
 /* A span the runtime stores into. */
 static inline uint8_t *rt_span_w(uint32_t a, uint32_t n) { rt_wrote(a, n); return rt_span(a, n); }
@@ -326,6 +361,9 @@ extern uint8_t rt_sb_speaker;       /* ports.c: DSP D1h on, D3h off (Paula speec
 extern uint8_t rt_joystick;
 extern volatile uint16_t rt_joystick_axis[2];
 extern volatile uint8_t rt_joystick_buttons;
+/* RT_GAMEPORT_TICKED: the 201h reads numbered from 1 over the run; the read numbered
+ * rt_joystick_tick_read (0: none) calls plat_joystick_tick (platform.h) first. */
+extern volatile uint32_t rt_joystick_reads, rt_joystick_tick_read;
 
 /* Hardware-sprite pointer (pointer.c). At each present, shown: the guest's pointer was
  * complete in VGA memory and is masked out of the frame; then its top-left pixel (position

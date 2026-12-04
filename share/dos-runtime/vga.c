@@ -15,17 +15,24 @@
  * the reference traced (the translator's VGA device lowering): an operand's guest RAM bytes
  * are the bounce (a read puts the model's byte there, a write takes the byte the
  * instruction stored), string instructions run here element by element. A word is two byte
- * accesses, low first, as DOSBox-X's. */
+ * accesses, low first, as DOSBox-X's.
+ *
+ * Without RT_VIDEO_PLANAR (chained mode 13h in guest RAM, video.c) only the registers are
+ * here: the same whitelist, the memory mode kept chained (bit 3; unchained stops), the CRTC
+ * start; the mode set's register values. */
 #include "runtime.h"
 #include "platform.h"
 
 #define VGA_BASE 0xa0000u
 #define VGA_WINDOW 0x10000u
 
+#if RT_VIDEO_PLANAR
 __attribute__((aligned(4))) uint8_t *rt_vga_planes;
+#endif
 __attribute__((aligned(4))) struct rt_vga_regs rt_vga_regs;   /* latch[] long-aligned */
 /* A port's native routines may read the sequencer index as the struct's first byte. */
 _Static_assert(__builtin_offsetof(struct rt_vga_regs, seq_index) == 0, "seq_index first");
+#if RT_VIDEO_PLANAR
 volatile uint8_t rt_vga_dirty;
 /* A byte per 8 plane offsets (32 pixels of an unchained row) written since
  * rt_vga_rows last ran; rt_vga_rows converts every row while `rows_valid` is 0
@@ -277,16 +284,26 @@ int rt_ega_string_c(uint32_t d)
     return 1;
 }
 
+#endif
+
 /* Sequencer (3C4h/3C5h), graphics controller (3CEh/3CFh) and CRTC (3D4h/3D5h). */
+#if RT_VIDEO_PLANAR
+#define DERIVE() derive()
+#define SEQ_MEMORY_OK(v) RT_VGA_SEQ_MEMORY_OK(v)
+#else
+/* Chained: no write logic to derive, and the memory stays chained (chain 4). */
+#define DERIVE() ((void)0)
+#define SEQ_MEMORY_OK(v) (RT_VGA_SEQ_MEMORY_OK(v) && ((v) & 8))
+#endif
 static void sequencer(uint8_t v)
 {
     struct rt_vga_regs *g = &rt_vga_regs;
     if (g->seq_index == 2 && !(v & 0xf0)) {
         g->map_mask = v;
-        derive();
-    } else if (g->seq_index == 4 && RT_VGA_SEQ_MEMORY_OK(v)) {
+        DERIVE();
+    } else if (g->seq_index == 4 && SEQ_MEMORY_OK(v)) {
         g->memory_mode = v;
-        derive();
+        DERIVE();
     } else {
         rt_stop("VGA sequencer register outside the surface (index, value)", g->seq_index, v);
     }
@@ -316,7 +333,7 @@ static void graphics(uint8_t v)
         break;
     case 8:
         g->bit_mask = v;
-        derive();
+        DERIVE();
         return;
     }
     rt_stop("VGA graphics register outside the surface (index, value)", g->gc_index, v);
@@ -378,6 +395,7 @@ int rt_vga_in(uint32_t port)
             port == 0x3c5 ? g->seq_index : port == 0x3cf ? g->gc_index : g->crtc_index);
 }
 
+#if RT_VIDEO_PLANAR
 /* The display state rt_vga_frame converts: chained, or unchained in byte
  * mode (a mode switch may pass through unchained memory with the BIOS's
  * doubleword CRTC between its writes). */
@@ -507,3 +525,23 @@ void rt_vga_mode(void)
     g->start = 0;
     derive();
 }
+#else
+/* INT 10h AX=0013h, chained: the registers as DOSBox-X's mode set leaves them (as the
+ * planar model's); video memory is guest RAM, cleared by the mode set (video.c). */
+void rt_vga_mode(void)
+{
+    struct rt_vga_regs *g = &rt_vga_regs;
+    g->map_mask = 0x0f;
+    g->memory_mode = 0x0e;
+    g->set_reset = g->enable_set_reset = g->color_compare = g->data_rotate = 0;
+    g->read_map = 0;
+    g->mode = 0x40;
+    g->misc = 0x05;
+    g->color_dont_care = 0x0f;
+    g->bit_mask = 0xff;
+    g->max_scan = 0x41;
+    g->underline = 0x40;
+    g->mode_control = 0xa3;
+    g->start = 0;
+}
+#endif

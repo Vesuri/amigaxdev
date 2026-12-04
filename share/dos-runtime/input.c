@@ -476,6 +476,12 @@ static uint8_t mouse_buttons;
  * showed the guest's pointer (a still menu presents nothing) or one within
  * RT_MOUSE_POINTER_FIELDS (a pointer moved by the motion). */
 #define MOUSE_FRAME_MS RT_MOUSE_FRAME_MS
+#if !RT_POINTER_SPRITE
+/* No guest pointer (port.h RT_POINTER_SPRITE 0): the lead's brackets and reads are none. */
+#define rt_pointer_open() ((void)0)
+#define rt_pointer_close() ((void)0)
+#define rt_pointer_read(mx, my) ((void)(mx), (void)(my))
+#endif
 #define MOUSE_POINTER_FIELDS RT_MOUSE_POINTER_FIELDS
 #define MOUSE_MOTION_MAX 2048            /* keeps the scaled product in 32 bits */
 uint8_t rt_mouse_scale;
@@ -502,7 +508,11 @@ static void mouse_scale(void)
     uint32_t now = rt_irq0_runs + rt_irq0_bios;
     uint32_t ticks = now - mouse_ticks;
     mouse_ticks = now;
+#if RT_POINTER_SPRITE
     if (!rt_mouse_scale || rt_pointer.shown || rt_fields - rt_pointer_field <= MOUSE_POINTER_FIELDS) {
+#else
+    if (!rt_mouse_scale) {
+#endif
         mouse_rest_x = mouse_rest_y = 0;
         return;
     }

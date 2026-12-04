@@ -1,5 +1,7 @@
-/* INT 67h EMS 4.0 as the reference machine (DOSBox-X) answers it. */
+/* INT 67h EMS 4.0 as the reference machine (DOSBox-X) answers it (port.h RT_EMS). */
 #include "runtime.h"
+
+#if RT_EMS
 
 #define EMS_FRAME 0xe000
 #define EMS_HANDLES 16
@@ -76,6 +78,7 @@ static void copy(uint8_t *d, const uint8_t *s)
         *d++ = *s++;
         --n;
     }
+#ifdef __m68k__
     if (n >= 32) {
         uint16_t k = n / 32 - 1;    /* dbra count, at most 511 */
         __asm__ volatile(
@@ -86,6 +89,13 @@ static void copy(uint8_t *d, const uint8_t *s)
             "dbra %2,1b"
             : "+a"(s), "+a"(d), "+d"(k) : : "memory");
     }
+#else
+    for (; n >= 32; n -= 32) {      /* a host build (the unit tests): the same bytes */
+        for (int k = 0; k < 32; ++k) {
+            *d++ = *s++;
+        }
+    }
+#endif
     for (n &= 31; n; --n) {
         *d++ = *s++;
     }
@@ -323,3 +333,4 @@ void rt_int67(void)
     }
     SET_AH(rt_r.ax, 0);
 }
+#endif

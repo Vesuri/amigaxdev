@@ -338,13 +338,13 @@ static void open_file(uint16_t cs, uint16_t ip)
     if (access > 2) {
         rt_unsupported("file access mode", 0x21, cs, ip);
     }
+#if RT_DOS_EMM_DEVICE
     const char *base = path;
     for (const char *c = path; *c; ++c) {
         if (*c == '/') {
             base = c + 1;
         }
     }
-#if RT_DOS_EMM_DEVICE
     int device = 1;     /* DOS finds a device by its name in any directory */
     for (int k = 0; k < 9 && device; ++k) {     /* the NUL included; stops at a mismatch */
         device = base[k] == "EMMXXXX0"[k];
@@ -641,6 +641,23 @@ static void allocate(void)
         seg += size + 1;
     }
 }
+
+#if RT_DOS_FREE_MEM
+/* AH=49h: the block at ES freed (DOSBox-X DOS_FreeMemory: its owner cleared, no merge;
+ * AH=48h merges free neighbours); error 9 for a segment below the first MCB or without
+ * a valid MCB below it. */
+static void free_memory(void)
+{
+    uint16_t seg = G_ES;
+    uint8_t type = seg > RT_ENV_SEG - 1 ? rd8(lin(seg - 1, 0)) : 0;
+    if (type != 'M' && type != 'Z') {
+        fail(9);
+        return;
+    }
+    wr16(lin(seg - 1, 1), 0);
+    set_cf(0);
+}
+#endif
 
 /* AH=4Ah: DOS 5 shrink/grow of the PSP's block with the next MCB. */
 static void resize(uint16_t cs, uint16_t ip)
@@ -958,6 +975,9 @@ void rt_int21(uint16_t cs, uint16_t ip)
 #if RT_DOS_WRITE_STRING
     case 0x09: write_string(); break;
 #endif
+#if RT_DOS_GET_DRIVE
+    case 0x19: SET_AL(rt_r.ax, rd8(DOS_SDA + 0x16)); break;    /* the current drive */
+#endif
     case 0x35:
         rt_r.bx = rd16(AL(rt_r.ax) * 4);
         G_ES = rd16(AL(rt_r.ax) * 4 + 2);
@@ -982,6 +1002,9 @@ void rt_int21(uint16_t cs, uint16_t ip)
     case 0x43: attributes(cs, ip); break;
     case 0x44: ioctl(cs, ip); break;
     case 0x48: allocate(); break;
+#if RT_DOS_FREE_MEM
+    case 0x49: free_memory(); break;
+#endif
     case 0x4a: resize(cs, ip); break;
     case 0x4e: find_first(cs, ip); break;
     case 0x4f: find_next_entry(); break;

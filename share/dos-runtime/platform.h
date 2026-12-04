@@ -61,6 +61,11 @@ void plat_sb_block(uint32_t linear, uint32_t length, uint32_t rate);
 /* The playing block halted (DSP D0h, DOSBox-X sblaster.cpp: MODE_DMA_PAUSE,
  * its end event removed): no IRQ 7 for it. */
 void plat_sb_halt(void);
+/* RT_GAMEPORT_TICKED: 201h read number `read` (ports.c, rt_joystick_tick_read) is about to
+ * be answered. A validation run posts IRQ0 here (rt_irq_post(8), RT_RAISE_IRQ) at the read
+ * the reference took it in, so the game's next poll point delivers it, and sets the next
+ * rt_joystick_tick_read; a free run leaves rt_joystick_tick_read 0. */
+void plat_joystick_tick(uint32_t read);
 /* Mouse counts since the last call (right and down positive) and the
  * buttons held (bit 0 left, 1 right, 2 middle). */
 uint32_t plat_mouse(int32_t *dx, int32_t *dy);

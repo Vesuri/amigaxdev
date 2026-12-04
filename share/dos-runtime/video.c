@@ -12,6 +12,10 @@
  * - A screen drawn or faded without a flip is shown at the boundary after a vertical blank,
  *   or as it stands at a vertical blank after a field with no boundary, unless a driver
  *   call published within RT_FRAME_UNFLIPPED_FIELDS fields.
+ * The video memory model is the port's (port.h RT_VIDEO_PLANAR): the planar VGA (vga.c),
+ * whose written groups are presented; or chained mode 13h in guest RAM, whose rows the
+ * graphics stores mark (rt_vram_mark) and of which only the 32-pixel groups whose pixels
+ * changed since the last present are presented (compared with the persistent frame).
  * A platform that counts vertical blanks may cap the loop at one pass per field
  * (rt_frame_cap). DAC block sets reach the platform at once, as on the VGA. The vertical
  * blank's work runs at a poll point or in the platform's field task (an interrupt); `busy`
@@ -20,6 +24,9 @@
 #include "platform.h"
 
 uint8_t rt_dac[768];            /* 6-bit R, G, B per entry */
+#if !RT_VIDEO_PLANAR
+static uint8_t whole;           /* chained: the next present passes every marked group on */
+#endif
 
 /* IBM VGA BIOS default 256-colour palette, entries 0-247; mode 13h set leaves
  * 248-255 as they were (zero from power-on). Checked against the reference
@@ -111,6 +118,9 @@ static void set_mode(void)
         wr8(a, 0);
     }
     rt_vga_mode();
+#if !RT_VIDEO_PLANAR
+    whole = 1;
+#endif
     for (int k = 0; k < 248 * 3; ++k) {
         rt_dac[k] = default_palette[k];
     }
@@ -139,7 +149,11 @@ static uint32_t publish_field;   /* rt_fields at the last publication (rt_video_
 static uint8_t dac_index, dac_component;  /* rt_dac_out, rt_dac_in */
 static uint8_t dac_changed;      /* port writes not yet shown (present) */
 static volatile uint8_t busy;    /* the main thread presents or sets the video mode or DAC */
+#if RT_VIDEO_PLANAR
 static struct plat_rect rects[200];
+#else
+static struct plat_rect rects[1001];   /* up to 5 runs of groups a row, the pointer's box */
+#endif
 /* Persistent guest-order pixels, plus 32 bytes of the C2P's lookahead. */
 static uint32_t frame[16000 + 8];
 
@@ -171,6 +185,7 @@ static void vram_all(void)
     rt_vram_bottom = 200;
 }
 
+#if RT_VIDEO_PLANAR
 /* The changed rows as rectangles of whole 32-pixel groups (the c2p's
  * unit), rows with equal columns merged; the marks are cleared. */
 static void present(void)
@@ -181,6 +196,7 @@ static void present(void)
     }
     int32_t n = 0;
     uint16_t box[4] = {0, 0, 0, 0};
+#if RT_POINTER_SPRITE
     if (rt_pointer.masked_y1) {
         box[0] = rt_pointer.masked_x0;
         box[1] = rt_pointer.masked_y0;
@@ -199,6 +215,7 @@ static void present(void)
         rt_vram_bottom = rt_vram_bottom > rt_pointer.masked_y1 ? rt_vram_bottom : rt_pointer.masked_y1;
         rt_pointer.masked_y1 = 0;
     }
+#endif
     for (int r = rt_vram_top; r < rt_vram_bottom; ++r) {
         RT_FIELD_POINT();
         struct vram_row *row = &rt_vram_rows[r];
@@ -223,10 +240,129 @@ static void present(void)
          * pointer's last box, from the VGA planes (vga.c rt_vga_rows). */
         rt_vga_dirty = 0;
         n = rt_vga_rows((uint8_t *)frame, rects, box);
+#if RT_POINTER_SPRITE
         rt_pointer_mask((uint8_t *)frame);
+#endif
         plat_present((const uint8_t *)frame, rects, n);
     }
 }
+
+#else
+/* Row r's 32-pixel groups in [x0, x1) whose guest pixels differ from the frame (all of
+ * them after a mode set), copied into it, as a mask of the row's groups (bit k: x 32k).
+ * Guest memory is reversed at a long-aligned TOP + 1 (runtime.h): the span's first long,
+ * byte-swapped, is the row's last four pixels. */
+static uint16_t changed_groups(int r, uint16_t x0, uint16_t x1)
+{
+    uint32_t o = (uint32_t)r * 320u + x0;
+    const uint32_t *s = (const uint32_t *)rt_span(0xa0000 + o, (uint32_t)(x1 - x0));
+    uint32_t *h = frame + (o + x1 - x0) / 4;
+    uint16_t mask = 0;
+    for (int k = x1 / 32 - 1; k >= x0 / 32; --k) {
+        uint32_t differ = whole;
+        for (int i = 0; i < 8; ++i) {
+            uint32_t v = __builtin_bswap32(*s++);
+            --h;
+            differ |= *h ^ v;
+            *h = v;
+        }
+        if (differ) {
+            mask |= (uint16_t)(1u << k);
+        }
+    }
+    return mask;
+}
+
+/* The marked rows' groups that changed since the last present, as rectangles of runs of
+ * changed groups (the c2p's unit), rows with the same groups merged; the marks are
+ * cleared. A present that changes no group leaves the blank due (a later publication may
+ * still show in it). Outside mode 13h nothing is shown. */
+static void present(void)
+{
+    if (dac_changed) {
+        dac_changed = 0;
+        plat_palette(rt_dac);
+    }
+#if RT_POINTER_SPRITE
+    /* The pointer masked at the last present: compared with VGA memory again (pointer.c). */
+    for (uint16_t y = rt_pointer.masked_y0; y < rt_pointer.masked_y1; ++y) {
+        struct vram_row *row = &rt_vram_rows[y];
+        uint16_t lo = rt_pointer.masked_x0, hi = rt_pointer.masked_x1;
+        row->lo = row->hi && row->lo < lo ? row->lo : lo;
+        row->hi = row->hi > hi ? row->hi : hi;
+    }
+    if (rt_pointer.masked_y1) {
+        rt_vram_top = rt_vram_top < rt_pointer.masked_y0 ? rt_vram_top : rt_pointer.masked_y0;
+        rt_vram_bottom = rt_vram_bottom > rt_pointer.masked_y1 ? rt_vram_bottom : rt_pointer.masked_y1;
+        rt_pointer.masked_y1 = 0;
+    }
+#endif
+    int shown = rd8(BDA_MODE) == 0x13;
+    if (shown && rt_vga_regs.start) {
+        rt_stop("CRTC start other than 0 in chained mode 13h", rt_vga_regs.start, 0);
+    }
+    int32_t n = 0, first = 0;
+    int last = -2;
+    uint16_t last_mask = 0;
+    for (int r = rt_vram_top; r < rt_vram_bottom; ++r) {
+        RT_FIELD_POINT();
+        struct vram_row *row = &rt_vram_rows[r];
+        if (!row->hi) {
+            continue;
+        }
+        uint16_t x0 = row->lo & ~31, x1 = (row->hi + 31) & ~31;
+        row->hi = 0;
+        uint16_t mask = shown ? changed_groups(r, x0, x1) : 0;
+        if (!mask) {
+            continue;
+        }
+        if (mask == last_mask && last == r - 1) {
+            for (int32_t k = first; k < n; ++k) {
+                rects[k].y1 = (uint16_t)(r + 1);
+            }
+        } else {
+            first = n;
+            for (uint16_t k = 0; k < 10;) {
+                if (!(mask >> k & 1)) {
+                    ++k;
+                    continue;
+                }
+                uint16_t e = (uint16_t)(k + 1);
+                while (e < 10 && (mask >> e & 1)) {
+                    ++e;
+                }
+                rects[n++] = (struct plat_rect){(uint16_t)(k * 32), (uint16_t)r, (uint16_t)(e * 32),
+                                                (uint16_t)(r + 1)};
+                k = e;
+            }
+            last_mask = mask;
+        }
+        last = r;
+    }
+    rt_vram_top = 200;
+    rt_vram_bottom = 0;
+    published = 0;
+    ready = 0;
+    if (shown) {
+        whole = 0;
+    }
+#if RT_POINTER_SPRITE
+    if (shown) {
+        /* The pointer's pixels masked in the frame, shown wherever they are. */
+        rt_pointer_mask((uint8_t *)frame);
+        if (rt_pointer.masked_y1) {
+            rects[n++] = (struct plat_rect){(uint16_t)(rt_pointer.masked_x0 & ~31), rt_pointer.masked_y0,
+                                            (uint16_t)((rt_pointer.masked_x1 + 31) & ~31),
+                                            rt_pointer.masked_y1};
+        }
+    }
+#endif
+    if (n) {
+        rt_present_due = 0;
+        plat_present((const uint8_t *)frame, rects, n);
+    }
+}
+#endif
 
 #if RT_FRAME_CRTC_START
 /* The CRTC start written (vga.c): the game flips to the page it drew, shown at
@@ -258,10 +394,16 @@ void rt_video_flush(void)
     if (busy || rt_vdrv_depth) {
         return;
     }
+#if RT_VIDEO_PLANAR
     if (!dac_changed && !(rd8(BDA_MODE) == 0x13 && rt_vga_planes && rt_vga_dirty &&
                           rt_vga_displayable())) {
         return;
     }
+#else
+    if (!dac_changed && !(rd8(BDA_MODE) == 0x13 && rt_vram_bottom)) {
+        return;
+    }
+#endif
     set_busy(1);
     present();
     set_busy(0);
@@ -282,8 +424,13 @@ static int framed(void)
  * PUBLISHED_FIELDS: then its frames are the presents. */
 static int unflipped(void)
 {
+#if RT_VIDEO_PLANAR
     return rd8(BDA_MODE) == 0x13 && rt_vga_planes && (rt_vga_dirty || dac_changed) &&
            rt_vga_displayable() && rt_fields - publish_field >= PUBLISHED_FIELDS;
+#else
+    return rd8(BDA_MODE) == 0x13 && (rt_vram_bottom || dac_changed) &&
+           rt_fields - publish_field >= PUBLISHED_FIELDS;
+#endif
 }
 
 /* After a vertical blank, at a poll point (rt_present_due 1) or in the field

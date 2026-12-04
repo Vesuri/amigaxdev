@@ -19,6 +19,8 @@
  * its last result while a write is open (`serial` odd). */
 #include "runtime.h"
 
+#if RT_POINTER_SPRITE
+
 /* pointer_guest order (the translator's pointer names) */
 enum { POINTER_X, POINTER_Y, POINTER_WIDTH, POINTER_HEIGHT, POINTER_HOT_X, POINTER_HOT_Y,
        POINTER_IMAGE, POINTER_X_MIN, POINTER_X_END, POINTER_Y_MIN, POINTER_Y_END, POINTER_BUFFER };
@@ -222,3 +224,4 @@ uint8_t rt_pointer_visible(uint8_t shown)
     }
     return visible;
 }
+#endif

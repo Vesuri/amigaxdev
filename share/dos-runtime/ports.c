@@ -1,7 +1,7 @@
-/* I/O ports as devices of the reference machine: PIC, PIT and AdLib, and those a port
- * selects (port.h RT_DEV_*): the keyboard controller, port 61h, the OPL timers, the gameport,
- * the Sound Blaster DSP and its DMA channel 1; the VGA registers (vga.c) and the DAC and
- * input status. Any other port stops. */
+/* I/O ports as devices of the reference machine: PIC, PIT and the OPL2 (at RT_OPL_BASE), and
+ * those a port selects (port.h RT_DEV_*): the keyboard controller, port 61h, the OPL timers,
+ * the gameport, the Sound Blaster DSP and its DMA channel 1; the VGA registers (vga.c) and
+ * the DAC and input status. Any other port stops. */
 #include "runtime.h"
 #include "platform.h"
 
@@ -25,7 +25,7 @@ int rt_pic_masked(uint8_t irq)
 static uint8_t pit_access[3] = {3, 3, 3}, pit_high[3];
 /* Counter latch (control word access 0): the count plat_pit_count gave and
  * the bytes of it still to read (2 lo/hi, 1 for access 1 or 2): channel 0
- * latched, then lo and hi read. */
+ * (any channel with RT_PIT_LATCH_ANY) latched, then lo and hi read. */
 static uint16_t pit_latched[3];
 static uint8_t pit_latch_left[3];
 static uint16_t pit_reload[3];
@@ -39,7 +39,7 @@ uint8_t rt_opl[256];
 uint8_t rt_opl_keyon[9];
 
 #if RT_DEV_OPL_TIMERS
-/* The OPL2 timers as the status port (228h) shows them, DOSBox-X's (adlib.cpp
+/* The OPL2 timers as the status port (RT_OPL_BASE) shows them, DOSBox-X's (adlib.cpp
  * Chip::Write register 4, Chip::Read): a started timer that is not masked has
  * overflowed at once here (bit 7 and its own bit 6 or 5, over the OPL2's 06h);
  * plat_dsp_status adds the device's timing, which only delays the flags. */
@@ -79,7 +79,7 @@ static uint8_t opl_status(void)
             v |= (uint8_t)(0x80 | 0x40 >> k);
         }
     }
-    return plat_dsp_status(0x228, v);
+    return plat_dsp_status(RT_OPL_BASE, v);
 }
 #endif
 /* The port's high-level entries' switches (port.h RT_PORT_DATA_PORTS). */
@@ -97,6 +97,12 @@ uint8_t rt_joystick;
 volatile uint16_t rt_joystick_axis[2];
 volatile uint8_t rt_joystick_buttons;
 static uint16_t joystick_latch[2], joystick_reads;
+#if RT_GAMEPORT_TICKED
+/* A game that counts its reads with IF set keeps a sample only if its tick did not change
+ * during the read: which read IRQ0 lands in depends on time, so the reads are numbered
+ * and the platform may deliver IRQ0 at a given one (platform.h plat_joystick_tick). */
+volatile uint32_t rt_joystick_reads, rt_joystick_tick_read;
+#endif
 
 static uint8_t joystick_in(void)
 {
@@ -116,9 +122,11 @@ static void pit_control(uint8_t v)
         rt_stop("PIT read-back command", v, 0);
     }
     if (access == 0) {
+#if !RT_PIT_LATCH_ANY
         if (ch != 0) {
             rt_stop("PIT latch of another channel than 0", v, 0);
         }
+#endif
         pit_latched[ch] = plat_pit_count(ch);
         pit_latch_left[ch] = pit_access[ch] == 3 ? 2 : 1;
         return;
@@ -407,7 +415,7 @@ uint32_t rt_port_in(uint32_t port, uint32_t width)
         case 0x22a: case 0x22c: case 0x22e: return dsp_in((uint16_t)port);
 #endif
 #if RT_DEV_OPL_TIMERS
-        case 0x228: return opl_status();
+        case RT_OPL_BASE: return opl_status();
 #endif
 #if RT_DEV_DSP
         case 0x226: return 0xff;    /* the reset port reads FFh (a reset's delay loop) */
@@ -415,7 +423,15 @@ uint32_t rt_port_in(uint32_t port, uint32_t width)
         case 0x3c9: return rt_dac_in();
         case 0x3da: return plat_vga_status();
 #if RT_DEV_GAMEPORT
+#if RT_GAMEPORT_TICKED
+        case 0x201:
+            if (++rt_joystick_reads == rt_joystick_tick_read) {
+                plat_joystick_tick(rt_joystick_reads);
+            }
+            return rt_joystick ? joystick_in() : 0xff;
+#else
         case 0x201: return rt_joystick ? joystick_in() : 0xff;  /* no joystick: axes never time out */
+#endif
 #endif
         }
     }
@@ -451,7 +467,7 @@ void rt_port_out(uint32_t port, uint32_t value, uint32_t width)
         case 0x226: case 0x22c: dsp_out((uint16_t)port, v); return;
 #endif
 #if RT_DEV_OPL_TIMERS
-        case 0x229:                 /* rt_out8 passes register 4 only */
+        case RT_OPL_BASE + 1:       /* rt_out8 passes register 4 only */
             if (rt_opl_index != 4) {
                 rt_stop("OPL data write outside rt_out8", rt_opl_index, v);
             }

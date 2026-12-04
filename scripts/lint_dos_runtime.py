@@ -9,7 +9,8 @@ Every text file is read: code, strings and comments. The rules, pragmatic rather
 complete:
 
 - No DOS file name: an uppercase 8.3 name with an executable, overlay, driver or data
-  extension (FOO.EXE, .COM, .OVL, .DRV, .ADV, .DAT, ...).
+  extension (FOO.EXE, .COM, .OVL, .DRV, .ADV, .DAT, ...); not checked in `example-port/`,
+  whose placeholder names are not a game's.
 - No build or log tag of a port: an uppercase prefix other than RT_, FM_ and PORT_ before
   _SYNC, _REPLAY, _RELEASE, _PLANT, _STOP or _EXIT, or starting an #ifndef header guard
   (XY_SYNC, XY_STOP, #ifndef XY_FOO_H, ...).
@@ -19,6 +20,10 @@ complete:
   - --names FILE: one token per line (# comments), e.g. a list kept under tmp/.
   A token matches as a whole word, case-sensitively for tokens of up to three
   characters, case-insensitively for longer ones.
+
+And a port's two option sets agree: every option rt_entry.s tests with `ifmacrod` (but
+RT_REPLAY, a build variant) is 1 in port_config.h exactly when port_entry.i defines its
+macro. Checked for the tree's example-port/ and for each --port DIR.
 """
 
 from __future__ import annotations
@@ -72,10 +77,10 @@ def token_pattern(tokens: set[str]) -> re.Pattern | None:
     return re.compile(r"(?<![A-Za-z0-9_])(?:" + "|".join(parts) + r")(?![A-Za-z0-9])")
 
 
-def lint_file(f: Path, names: re.Pattern | None) -> list[str]:
+def lint_file(f: Path, names: re.Pattern | None, dos_names: bool = True) -> list[str]:
     bad = []
     for k, line in enumerate(f.read_text(errors="replace").splitlines(), 1):
-        for m in DOS_NAME.finditer(line):
+        for m in DOS_NAME.finditer(line) if dos_names else ():
             bad.append(f"{f}:{k}: DOS file name {m.group(0)}")
         for m in list(TAG.finditer(line)) + list(GUARD.finditer(line)):
             if m.group(1) not in TAG_OK:
@@ -92,17 +97,44 @@ def lint(tree: Path, names: re.Pattern | None) -> list[str]:
         rel = f.relative_to(tree).parts
         if not f.is_file() or "testport" in rel or "__pycache__" in rel or f.suffix not in TEXT:
             continue
-        bad += lint_file(f, names)
+        bad += lint_file(f, names, "example-port" not in rel)
+    return bad
+
+
+ASM_OPTION = re.compile(r"^\s*ifmacrod\s+(RT_\w+)", re.M)
+
+
+def option_agreement(tree: Path, port: Path) -> list[str]:
+    """port_config.h's asm options against port_entry.i's macros."""
+    entry = tree / "rt_entry.s"
+    if not entry.is_file():
+        return []
+    options = set(ASM_OPTION.findall(entry.read_text())) - {"RT_REPLAY"}
+    cfg, asm = port / "port_config.h", port / "port_entry.i"
+    if not cfg.is_file() or not asm.is_file():
+        return [f"{port}: port_config.h or port_entry.i missing"]
+    ctext, atext = cfg.read_text(), asm.read_text()
+    bad = []
+    for name in sorted(options):
+        m = re.search(rf"^\s*#\s*define\s+{name}\s+(\d+)", ctext, re.M)
+        if not m:
+            bad.append(f"{cfg}: {name} undefined (rt_entry.s tests it)")
+            continue
+        macro = re.search(rf"^{name}\s+macro\b", atext, re.M) is not None
+        if (m.group(1) != "0") != macro:
+            bad.append(f"{asm}: {name} is {m.group(1)} in port_config.h but "
+                       f"{'a' if macro else 'no'} macro here")
     return bad
 
 
 def main(argv: list[str]) -> int:
-    tree, tokens = TREE, set()
+    tree, tokens, ports = TREE, set(), []
     args = list(argv)
     while args:
         a = args.pop(0)
         if a == "--port":
-            tokens |= port_tokens(Path(args.pop(0)))
+            ports.append(Path(args.pop(0)))
+            tokens |= port_tokens(ports[-1])
         elif a == "--names":
             tokens |= name_tokens(Path(args.pop(0)))
         else:
@@ -111,6 +143,8 @@ def main(argv: list[str]) -> int:
         print(f"{tree}: no such tree")
         return 2
     bad = lint(tree, token_pattern(tokens))
+    for port in ([tree / "example-port"] if (tree / "example-port").is_dir() else []) + ports:
+        bad += option_agreement(tree, port)
     for b in bad:
         print(b)
     print(f"DOS runtime lint: {len(bad)} violations ({len(tokens)} game-name tokens)")
