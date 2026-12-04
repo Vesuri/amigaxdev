@@ -6,6 +6,7 @@
 #define RT_PLATFORM_H
 
 #include <stdint.h>
+#include "port.h"
 
 /* Native runtime storage; allocation failure returns null. */
 void *plat_alloc(uint32_t bytes);
@@ -37,8 +38,13 @@ void plat_file_stamp(int32_t handle, uint32_t dos_time, uint32_t dos_date);
  * buffer[size]. */
 int32_t plat_dir_names(const char *dir, char *buffer, uint32_t size);
 /* Metadata of file or directory `path` (local calendar, DOS packed time/date;
- * attr 20h a file, 10h a directory with size 0); < 0 if it is missing. */
+ * with RT_DOS_FIND_DIRS attr 20h a file, 10h a directory with size 0); < 0 if it
+ * is missing. */
+#if RT_DOS_FIND_DIRS
 struct plat_file_info { uint32_t size; uint16_t dos_time, dos_date; uint8_t attr; };
+#else
+struct plat_file_info { uint32_t size; uint16_t dos_time, dos_date; };
+#endif
 int32_t plat_file_info(const char *path, struct plat_file_info *info);
 /* PIT channel 0 now fires every `divisor` input clocks (1..65536, 1193182 Hz):
  * per period the platform posts vector 08h (runtime.h rt_irq_ring). */

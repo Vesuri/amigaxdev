@@ -18,6 +18,7 @@
 
 #include "runtime.h"
 #include "platform.h"
+#include "fm_paula.h"
 
 /* -- the generated program's symbols ---------------------------------------------------- */
 #define LOAD 0x0851u     /* the environment MCB (RT_ENV_PARAS) then the PSP's at LOAD - 11h */
@@ -43,6 +44,7 @@ uint32_t rt_irq_c(uint32_t d6, uint32_t ip);
 void rt_irq0_enter(void);
 void rt_irq0_leave(void);
 uint32_t rt_bios_int08_c(void);
+void rt_video_publish(void);    /* rt_entry.s rt_vdrv_return (video.c) */
 uint32_t rt_port_in(uint32_t port, uint32_t width);         /* ports.c */
 void rt_port_out(uint32_t port, uint32_t value, uint32_t width);
 
@@ -579,7 +581,9 @@ static void test_files(void)
     dos(0x3f00);
     CHECK(!cf());
     CHECK_EQ(rt_r.ax, 10);
-    CHECK_EQ(rd8(lin(ds, buf + 9)), 9);
+    for (uint16_t k = 0; k < 10; ++k) {
+        CHECK_EQ(rd8(lin(ds, buf + k)), k);
+    }
     rt_r.bx = h;
     rt_r.cx = 0;
     rt_r.dx = 0x0102;
@@ -653,6 +657,53 @@ static void test_files(void)
     CHECK(!strcmp(dir, RT_PORT_DIR));
     dos(0x1900);
     CHECK_EQ(rt_r.ax & 0xff, 2);
+#if RT_DOS_DOT_PATHS
+    put_string(lin(ds, name), ".\\SUB\\..\\test.dat");
+    rt_r.dx = name;
+    dos(0x4300);
+    CHECK(!cf());
+    CHECK_EQ(rt_r.cx, 0x20);
+    put_string(lin(ds, name), "..\\TEST.DAT");
+    rt_r.dx = name;
+    STOPS(dos(0x4300));         /* above the game directory */
+#endif
+#if RT_DOS_STAMP_SP
+    put_string(lin(ds, name), "NEW.DAT");
+    rt_r.cx = 0;
+    rt_r.dx = name;
+    dos(0x3c00);
+    CHECK(!cf());
+    h = rt_r.ax;
+    rt_r.sp = 0x0400;
+    rt_r.bx = h;
+    rt_r.cx = 4;
+    rt_r.dx = buf;
+    dos(0x4000);
+    CHECK_EQ(rt_r.ax, 4);
+    rt_r.bx = h;
+    dos(0x3e00);                /* the stamp's nested frame below the call's 9 words */
+    CHECK(!cf());
+    CHECK_EQ(rd16(lin(rt_psp(), 0x2e)), 0x0400 - 6 - 6 - 18);
+#endif
+#if RT_DOS_DEVICE_REFS
+    {
+        static const uint8_t refs[] = RT_DOS_DEVICE_REFS_AT_START;
+        rt_r.bx = 0;            /* CON */
+        dos(0x3e00);
+        CHECK(!cf());
+        CHECK_EQ(rt_r.ax & 0xff, refs[1]);
+        rt_r.bx = 1;
+        dos(0x3e00);
+        CHECK_EQ(rt_r.ax & 0xff, refs[1] - 1);
+        rt_r.bx = 0;            /* closed */
+        dos(0x3e00);
+        CHECK(cf());
+        CHECK_EQ(rt_r.ax, 6);
+        rt_r.bx = 3;            /* AUX */
+        dos(0x3e00);
+        CHECK_EQ(rt_r.ax & 0xff, refs[0]);
+    }
+#endif
     puts("files: open, read, seek, close, attributes, IOCTL 00h, directory and drive");
 }
 
@@ -721,6 +772,27 @@ static void test_memory(void)
     puts("memory: shrink, first fit, free, merge, the chain to the top, errors 8 and 9");
 }
 
+/* With RT_FRAME_DRAWN the capped mouse poll waits for a field only after a publication
+ * since the previous poll; one with nothing drawn returns at once (else the alarm). */
+static void test_frame(void)
+{
+    start();
+    rt_r.ax = 0x0013;
+    rt_int10();
+    rt_frame_cap = 1;
+    rt_irq_mask = 1;
+    alarm(5);
+#if RT_FRAME_DRAWN
+    rt_fields = 1;
+    rt_video_publish();
+    rt_video_frame();           /* a new field: no wait */
+    rt_video_frame();           /* the same field, nothing drawn */
+    rt_video_frame();
+#endif
+    alarm(0);
+    puts("frame: a poll with nothing drawn returns at once");
+}
+
 /* INT 20h terminates as AX=4C00h. */
 static void test_int20(void)
 {
@@ -731,11 +803,41 @@ static void test_int20(void)
     puts("int20: the program's exit");
 }
 
+/* An effect of nine additive channels keyed on together at full level, in phase: each
+ * reaches 2 * 4084, nine 73512, past the 16-bit mix unless each channel's output is
+ * shifted (FM_EFFECT_FIXES); the peak in OPL units in *level either way. */
+static void test_fmfx(void)
+{
+    static const uint8_t op[9] = {0, 1, 2, 8, 9, 10, 16, 17, 18};
+    static uint8_t opl[256];
+    static struct fm_write w[18];
+    static int16_t buf[20000];
+    uint32_t n = 0, level = 0;
+    fm_init(calloc(1, FM_POOL_BYTES), FM_POOL_BYTES);
+    for (int c = 0; c < 9; ++c) {
+        for (int k = 0; k < 6; k += 3) {
+            opl[0x20 + op[c] + k] = 0x01;      /* multiple 1 */
+            opl[0x40 + op[c] + k] = 0x00;      /* full level */
+            opl[0x60 + op[c] + k] = 0xf0;      /* the fastest attack */
+            opl[0x80 + op[c] + k] = 0x0f;
+        }
+        opl[0xc0 + c] = 0x01;                  /* additive, no feedback */
+        w[n++] = (struct fm_write){0, (uint8_t)(0xa0 + c), 0x44};
+        w[n++] = (struct fm_write){0, (uint8_t)(0xb0 + c), 0x31};   /* key on, block 4 */
+    }
+    uint32_t len = fm_effect(opl, w, n, buf, sizeof buf / sizeof buf[0], &level);
+    CHECK(len > 0);
+#if FM_EFFECT_FIXES
+    CHECK(level >= 9 * 2 * 4000 && level <= 9 * 2 * 4095);
+#endif
+    puts("fmfx: nine additive channels at full level mixed without overflow");
+}
+
 static const struct { const char *name; void (*run)(void); } tests[] = {
     {"exec", test_exec}, {"pit", test_pit}, {"irq0", test_irq0}, {"kbc", test_kbc},
     {"gameport", test_gameport}, {"opl", test_opl}, {"dac", test_dac},
-    {"chained", test_chained}, {"files", test_files}, {"memory", test_memory},
-    {"int20", test_int20},
+    {"chained", test_chained}, {"frame", test_frame}, {"files", test_files}, {"memory", test_memory},
+    {"int20", test_int20}, {"fmfx", test_fmfx},
 };
 
 int main(int argc, char **argv)

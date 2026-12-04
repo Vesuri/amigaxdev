@@ -10,7 +10,9 @@ G_IRQ	equ	9
 G_ES	equ	5
 G_SS	equ	3
 G_DS	equ	1
+	ifmacrod RT_VIDEO_PLANAR
 G_DF	equ	12
+	endif
 
 	xdef	rt_int
 	xdef	rt_irq
@@ -40,6 +42,9 @@ G_DF	equ	12
 	ifmacrod RT_POINTER_SPRITE
 	xdef	rt_hle_pointer_tracked
 	endif
+	ifmacrod PORT_HLE_CALL_XDEF
+	PORT_HLE_CALL_XDEF
+	endif
 	xdef	rt_in8
 	xdef	rt_in16
 	xdef	rt_out8
@@ -59,7 +64,17 @@ G_DF	equ	12
 	xref	rt_vga_fast,rt_vga_fast_planes,rt_vga_planes,rt_vga_dirty,rt_vga_blocks
 	xdef	rt_vram_mark
 	ifmacrod RT_EMS
+	ifmacrod RT_EMS_GUARDS
+	xdef	rt_ems_es
+	xdef	rt_ems_es_miss
+	endif
 	xdef	rt_ems_seg
+	ifmacrod RT_EMS_GUARDS
+	xdef	rt_ems_restore
+	xdef	rt_ems_ds
+	xdef	rt_ems_ds_miss
+	xdef	rt_ems_ds_leave
+	endif
 	endif
 	xdef	rt_vdrv_return
 
@@ -74,6 +89,9 @@ G_DF	equ	12
 	xref	rt_deliver_ip
 	xref	rt_deliver_code
 	xref	rt_int_c
+	ifmacrod RT_INT67_FAST
+	xref	rt_int67_c,rt_bench
+	endif
 	xref	rt_irq_c
 	xref	rt_bios_int08_c
 	xref	rt_bios_int15_c
@@ -89,6 +107,15 @@ G_DF	equ	12
 	xref	rt_stop_unknown_c
 	xref	rt_vram_rows
 	xref	rt_ems_segments
+	ifmacrod RT_EMS_GUARDS
+	xref	rt_ems_es_c
+	xref	rt_ems_restore_c
+	xref	rt_ems_ds_c
+	xref	rt_ems_ds_left
+	xref	rt_ems_fast
+	xref	rt_ems_cache_es
+	xref	rt_ems_cache_ds
+	endif
 	xref	rt_vram_top
 	xref	rt_vram_bottom
 	xref	rt_vdrv_depth
@@ -97,6 +124,10 @@ G_DF	equ	12
 	xref	rt_opl
 	xref	rt_opl_index
 	xref	rt_opl_keyon
+	ifmacrod RT_OPL_CAPTURE
+	xref	rt_sfx_capturing
+	xref	rt_sfx_write
+	endif
 	PORT_HLE_XREF
 	xref	rt_pointer_ds
 	xref	rt_pointer_tracked
@@ -169,6 +200,15 @@ rt_int:
 	ifmacrod RT_REPLAY
 	jsr rt_replay_enter
 	endif
+	ifmacrod RT_INT67_FAST
+	cmpi.b	#$67,d6
+	bne.s	.full
+	PORT_INT67_VECTOR		; cmpi.l: IVT 67h (-$19f(a6)) the reference's driver
+	bne.s	.full
+	tst.b	rt_bench
+	beq.s	int67
+.full:
+	endif
 	addq.b	#1,rt_irq_mask		; services hold the platform's tick (machine.c)
 	bsr	save_regs
 	move.l	d7,-(a7)
@@ -177,6 +217,9 @@ rt_int:
 	addq.l	#8,a7
 deliver_or_return:
 	subq.b	#1,rt_irq_mask
+	ifmacrod RT_INT67_FAST
+deliver_or_return_all:
+	endif
 	move.l	d0,-(a7)
 	bsr	load_regs
 	move.l	(a7)+,d7
@@ -186,6 +229,28 @@ rt_exit:	; back to generated code (a host harness: service returns)
 	jsr rt_replay_return
 	endif
 	rts
+	ifmacrod RT_INT67_FAST
+; INT 67h with the vector the reference's driver (machine.c rt_int67_c): the
+; service changes AX, BX and DX only, unless keyboard interrupts ran at it
+int67:
+	addq.b	#1,rt_irq_mask
+	bsr	save_regs
+	move.l	a1,-(a7)		; ES's base (C may change d0-d1/a0-a1)
+	move.l	d7,-(a7)
+	move.l	d6,-(a7)
+	jsr	rt_int67_c
+	addq.l	#8,a7
+	movea.l	(a7)+,a1
+	subq.b	#1,rt_irq_mask
+	tst.l	d0
+	bne.s	.all
+	lea	rt_r,a0
+	movem.w	(a0),d0-d3		; AX CX DX BX (save_regs' order)
+	moveq	#0,d7
+	bra	rt_exit
+.all:	moveq	#0,d0
+	bra	deliver_or_return_all
+	endif
 deliver_int:	; a software interrupt's guest handler: its IRET may return elsewhere
 	move.l	d7,-(a7)		; (an overlay manager's INT re-runs the stub entry,
 	moveq	#0,d6			; or enters the overlay at a redirected return):
@@ -526,6 +591,11 @@ rt_hle_pointer_tracked:
 	rts
 	endif
 
+; The port's high-level entries that run C around the guest state (port_entry.i).
+	ifmacrod PORT_HLE_CALL_CODE
+	PORT_HLE_CALL_CODE
+	endif
+
 ; TF set by POPF/IRET: d7 = IP of the instruction.
 rt_trap:
 	bsr	save_regs
@@ -583,6 +653,10 @@ rt_out8:
 	cmp.b	#4,rt_opl_index
 	beq.s	.port			; the timers' control (ports.c opl_timers)
 	endif
+	ifmacrod RT_OPL_CAPTURE
+	tst.b	rt_sfx_capturing
+	bne	opl_capture
+	endif
 	tst.b	rt_irq0_running
 	bne.s	.opl_pair_done
 	sf	rt_opl_pair
@@ -608,6 +682,20 @@ rt_out8:
 .port:	movem.l	d0-d1/a1,-(a7)
 	pea	8.w
 	bra.s	port_out
+	ifmacrod RT_OPL_CAPTURE
+; A port's effect capture runs (RT_OPL_CAPTURE): the data write goes to rt_sfx_write.
+opl_capture:
+	movem.l	d0-d1/a0-a1,-(a7)
+	moveq	#0,d0
+	move.b	d6,d0
+	move.l	d0,-(a7)
+	move.b	rt_opl_index,d0
+	move.l	d0,-(a7)
+	jsr	rt_sfx_write
+	addq.l	#8,a7
+	movem.l	(a7)+,d0-d1/a0-a1
+	rts
+	endif
 rt_out16:
 	movem.l	d0-d1/a1,-(a7)
 	pea	16.w
@@ -621,14 +709,189 @@ port_out:
 	movem.l	(a7)+,d0-d1/a1
 	rts
 
-; EMS model (ems.c, the translator's segment-load check): after an ES, DS or SS load of D001h or
-; above, the frame pages its window meets are copied in. Every register kept;
-; the callers keep the CCR.
+	ifmacrod RT_EMS_GUARDS
+; EMS model with guards (RT_EMS_GUARDS, ems.c, the translator's guards): before an ES
+; access, and a DS access in the code the port lists, with d7.w the offset and d6.l the bytes
+; (0: the whole window), the segment's base register (a1, a3) = its plain base
+; plus the displacement (the access runs on the store page, or on the frame with
+; its pages copied in); after a DS or SS load, the frame pages its window meets
+; are copied in. Every other register kept; the callers keep d6, d7 and the CCR.
+; An access within one frame page, or two whose displacements are equal,
+; decides here from rt_ems_fast (ems.c refresh): the store displacement, 0 (live
+; or unmapped: the frame), or 1 (the C path, which copies it in). Whole windows,
+; wraps, accesses that meet the frame from below or span pages that differ take
+; the C path; an access above the frame runs plain.
+EMS_GUARD	macro			; \1 segment slot, \2 base register, \3 C path, \4 cache, \5 miss entry
+	; The cache (ems.c rt_ems_cache_es/ds): the same segment, an
+	; access within the offsets of the frame page the last displaced access lay in:
+	; its base. d6 and d7 are the caller's to restore (the translator's guard). Generated
+	; code checks the cache inline for an access that is no string's and enters at \5
+	; on a miss.
+	movea.w	\1(a6),\2		; a segment of D001h or above: never the empty 0
+	cmpa.w	\4,\2
+	bne.s	.miss\@
+	tst.l	d6			; the whole window: never cached
+	beq.s	.miss\@
+	and.l	#$ffff,d7
+	cmp.w	\4+2,d7
+	bcs.s	.miss\@
+	add.l	d7,d6			; the access's end
+	cmp.l	\4+4,d6
+	bhi.s	.miss2\@
+	movea.l	\4+8,\2
+	rts
+.miss2\@:
+	sub.l	d7,d6
+.miss\@:
+\5:
+	tst.l	d6			; the whole window
+	beq	.slow\@
+	movem.l	d0-d1/a0,-(a7)
+	moveq	#0,d1
+	move.w	d7,d1
+	move.l	d1,d0
+	add.l	d6,d0
+	cmp.l	#$10000,d0		; the access wraps at FFFFh
+	bhi	.slow2\@
+	moveq	#0,d0
+	move.w	\1(a6),d0
+	lsl.l	#4,d0
+	add.l	d1,d0
+	sub.l	#$e0000,d0		; its first byte, frame-relative
+	bcs	.slow2\@
+	cmp.l	#$10000,d0
+	bcc	.plain\@		; above the frame
+	move.l	d0,d1
+	add.l	d6,d1
+	subq.l	#1,d1			; its last byte
+	lsr.l	#8,d0			; page numbers (14 bits); d6 stays the
+	lsr.l	#6,d0			; byte count for the C path
+	lsr.l	#8,d1
+	lsr.l	#6,d1
+	cmp.l	#4,d1
+	bcc	.slow2\@		; past the frame's end
+	sub.l	d0,d1
+	beq	.one\@
+	subq.l	#1,d1
+	bne	.slow2\@		; three pages or more: the C path
+	lsl.w	#2,d0			; two pages: one displacement (ems.c store)
+	lea	rt_ems_fast,a0
+	move.l	4(a0,d0.w),d1
+	move.l	(a0,d0.w),d0
+	cmp.l	d0,d1
+	bne	.slow2\@
+	bra	.test\@
+.one\@:
+	lsl.w	#2,d0
+	addq.b	#1,rt_irq_mask		; no refresh between the table and the cache
+	lea	rt_ems_fast,a0
+	move.l	(a0,d0.w),d1
+	btst	#0,d1
+	bne	.unmask\@
+	; fill the cache: the offsets of frame page k (d0 = 4k) within the segment
+	lsl.l	#8,d0
+	lsl.l	#4,d0			; 4000h * k
+	add.l	#$e0000,d0		; the page's first byte
+	moveq	#0,d6
+	move.w	\1(a6),d6
+	lsl.l	#4,d6
+	sub.l	d6,d0			; its offset in the segment (negative: below it)
+	move.l	d0,d6
+	add.l	#$4000,d6		; the page's end
+	cmp.l	#$10000,d6
+	bls.s	.end\@
+	move.l	#$10000,d6
+.end\@:
+	move.l	d6,\4+4
+	tst.l	d0
+	bpl.s	.low\@
+	moveq	#0,d0
+.low\@:
+	move.w	d0,\4+2
+	move.l	d1,d6			; the displacement
+	movem.l	(a7)+,d0-d1/a0
+	moveq	#0,d7
+	move.w	\1(a6),d7
+	lsl.l	#4,d7
+	lea	-$7fff(a6),\2
+	suba.l	d7,\2
+	adda.l	d6,\2
+	move.l	\2,\4+8
+	move.w	\1(a6),\4		; valid from here
+	subq.b	#1,rt_irq_mask
+	rts
+.unmask\@:
+	subq.b	#1,rt_irq_mask
+	bra	.slow2\@
+.test\@:
+	btst	#0,d0
+	bne	.slow2\@
+	move.l	d0,d6			; the displacement
+	movem.l	(a7)+,d0-d1/a0
+	bra	.base\@
+.plain\@:
+	movem.l	(a7)+,d0-d1/a0
+	moveq	#0,d6
+	bra	.base\@
+.slow2\@:
+	movem.l	(a7)+,d0-d1/a0
+.slow\@:
+	movem.l	d0-d1/a0-a1,-(a7)
+	addq.b	#1,rt_irq_mask		; an interrupt's maps wait
+	move.l	d6,-(a7)
+	move.l	d7,-(a7)
+	jsr	\3
+	addq.l	#8,a7
+	subq.b	#1,rt_irq_mask
+	move.l	d0,d6
+	movem.l	(a7)+,d0-d1/a0-a1
+.base\@:
+	moveq	#0,d7
+	move.w	\1(a6),d7
+	lsl.l	#4,d7
+	lea	-$7fff(a6),\2
+	suba.l	d7,\2
+	adda.l	d6,\2
+	rts
+	endm
+rt_ems_es:
+	EMS_GUARD	G_ES,a1,rt_ems_es_c,rt_ems_cache_es,rt_ems_es_miss
+rt_ems_ds:
+	EMS_GUARD	G_DS,a3,rt_ems_ds_c,rt_ems_cache_ds,rt_ems_ds_miss
+; Listed code left with DS at D001h or above (the translator's exit): its frame
+; pages copied in, a3 the plain DS base. Every other register kept.
+rt_ems_ds_leave:
+	movem.l	d0-d1/d7/a0-a1,-(a7)
+	addq.b	#1,rt_irq_mask
+	jsr	rt_ems_ds_left
+	subq.b	#1,rt_irq_mask
+	moveq	#0,d7
+	move.w	G_DS(a6),d7
+	lsl.l	#4,d7
+	lea	-$7fff(a6),a3
+	suba.l	d7,a3
+	movem.l	(a7)+,d0-d1/d7/a0-a1
+	rts
+	endif
+; EMS model (ems.c): after an ES, DS or SS load of D001h or above (RT_EMS_GUARDS: DS or
+; SS), the frame pages its window meets are copied in. Every register kept; the callers
+; keep the CCR.
 	ifmacrod RT_EMS
 rt_ems_seg:
 	movem.l	d0-d1/a0-a1,-(a7)
 	addq.b	#1,rt_irq_mask
 	jsr	rt_ems_segments
+	subq.b	#1,rt_irq_mask
+	movem.l	(a7)+,d0-d1/a0-a1
+	rts
+	endif
+	ifmacrod RT_EMS_GUARDS
+; A restore row's POP DS loaded D001h or above (the port's listed restores):
+; ems.c rt_ems_restore_c. Every register kept, as rt_ems_seg.
+rt_ems_restore:
+	movem.l	d0-d1/a0-a1,-(a7)
+	addq.b	#1,rt_irq_mask
+	jsr	rt_ems_restore_c
 	subq.b	#1,rt_irq_mask
 	movem.l	(a7)+,d0-d1/a0-a1
 	rts

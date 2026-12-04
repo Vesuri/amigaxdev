@@ -19,9 +19,12 @@
  *
  * Without RT_VIDEO_PLANAR (chained mode 13h in guest RAM, video.c) only the registers are
  * here: the same whitelist, the memory mode kept chained (bit 3; unchained stops), the CRTC
- * start; the mode set's register values. */
+ * start; the mode set's register values. Without RT_DEV_VGA nothing is here: the VGA's
+ * registers are not modelled (ports.c stops on them). */
 #include "runtime.h"
 #include "platform.h"
+
+#if RT_DEV_VGA
 
 #define VGA_BASE 0xa0000u
 #define VGA_WINDOW 0x10000u
@@ -544,4 +547,5 @@ void rt_vga_mode(void)
     g->mode_control = 0xa3;
     g->start = 0;
 }
+#endif
 #endif

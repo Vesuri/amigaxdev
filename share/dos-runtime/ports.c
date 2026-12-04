@@ -14,10 +14,12 @@ static uint8_t pic_mask = RT_PIC_MASK;
 static uint8_t pic_mask2 = RT_PIC_MASK2;
 #endif
 
+#if RT_DSP_OWED || RT_IRQ1_GUEST
 int rt_pic_masked(uint8_t irq)
 {
     return pic_mask >> irq & 1;
 }
+#endif
 
 /* PIT: per channel the access mode of its control word (1 lo, 2 hi, 3 lo/hi)
  * and the lo/hi toggle; channel 0's reload (0 = 65536) sets the tick rate.
@@ -29,6 +31,10 @@ static uint8_t pit_access[3] = {3, 3, 3}, pit_high[3];
 static uint16_t pit_latched[3];
 static uint8_t pit_latch_left[3];
 static uint16_t pit_reload[3];
+/* The port's PIT hooks (port.h RT_PIT_LATCH_COUNT, RT_PORT_DATA_PIT). */
+#define RT_PORT_DATA_PIT
+#include "port_data.c"
+#undef RT_PORT_DATA_PIT
 uint32_t rt_pit_divisor = 0x10000;
 
 /* AdLib: index register, the written OPL2 register file and the key-on
@@ -127,7 +133,7 @@ static void pit_control(uint8_t v)
             rt_stop("PIT latch of another channel than 0", v, 0);
         }
 #endif
-        pit_latched[ch] = plat_pit_count(ch);
+        pit_latched[ch] = RT_PIT_LATCH_COUNT(ch);
         pit_latch_left[ch] = pit_access[ch] == 3 ? 2 : 1;
         return;
     }
@@ -164,9 +170,13 @@ static void pit_data(uint8_t ch, uint8_t v)
  * as the model stands; plat_dsp_status adds the device's timing. */
 static uint8_t dsp_reset, dsp_ready;
 static uint8_t dsp_command, dsp_args, dsp_arg[2];   /* a command awaiting argument bytes */
+#if RT_DSP_OWED
 /* The block rate in Hz; DOSBox-X's DSP_Reset sets 22050 until a 40h time
  * constant (a driver's IRQ test may play a 1-byte block before any). */
 static uint32_t dsp_rate = 22050;
+#else
+static uint8_t dsp_time_constant;   /* 0: none yet, a block stops */
+#endif
 uint8_t rt_sb_playing;      /* block ends owed: started, IRQ 7 not yet taken (machine.c) */
 uint8_t rt_sb_speaker;      /* D1h on, D3h off; off at reset (Paula speech volume) */
 
@@ -181,12 +191,14 @@ static uint8_t dsp_in(uint16_t port)
     uint8_t v;
     switch (port) {
     case 0x22e:                                      /* bit 7: data available */
+#if RT_DSP_OWED
         if (rt_irq7_line) {     /* acknowledges a raised IRQ 7 not yet taken (runtime.h) */
             rt_irq7_line = 0;
             if (rt_sb_playing) {
                 --rt_sb_playing;
             }
         }
+#endif
         v = dsp_ready ? 0xaa : 0x2a;
         break;
     case 0x22a:
@@ -210,6 +222,7 @@ static void dsp_dma_block(uint32_t length)
     if ((uint32_t)dma_count + 1 < length || (uint32_t)dma_address + length > 0x10000) {
         rt_stop("DSP block beyond DMA channel 1's count or page (count, length)", dma_count, length);
     }
+#if RT_DSP_OWED
     /* The block ends owed count. A block replacing one whose IRQ 7 is raised
      * and not yet taken (D0h leaves the line raised, below) owes both ends:
      * DOSBox-X's PIC still delivers the raised one (the pinned sblaster.cpp,
@@ -220,6 +233,18 @@ static void dsp_dma_block(uint32_t length)
     }
     ++rt_sb_playing;
     plat_sb_block((uint32_t)dma_page << 16 | dma_address, length, dsp_rate);
+#else
+    /* One block at a time, its IRQ 7 taken before the next starts. */
+    if (rt_sb_playing) {
+        rt_stop("DSP block while one plays (length)", length, 0);
+    }
+    if (dsp_time_constant == 0) {
+        rt_stop("DSP block without a time constant", length, 0);
+    }
+    rt_sb_playing = 1;
+    plat_sb_block((uint32_t)dma_page << 16 | dma_address, length,
+                  1000000u / (256u - dsp_time_constant));
+#endif
 }
 
 static void dsp_out(uint16_t port, uint8_t v)
@@ -230,7 +255,9 @@ static void dsp_out(uint16_t port, uint8_t v)
         } else if (v == 0 && dsp_reset) {
             dsp_reset = 0;
             dsp_ready = 1;
+#if RT_DSP_OWED
             dsp_rate = 22050;
+#endif
             rt_sb_speaker = 0;
         } else {
             rt_stop("DSP reset sequence", v, dsp_reset);
@@ -243,7 +270,11 @@ static void dsp_out(uint16_t port, uint8_t v)
             return;
         }
         if (dsp_command == 0x40) {
+#if RT_DSP_OWED
             dsp_rate = 1000000u / (256u - dsp_arg[0]);
+#else
+            dsp_time_constant = dsp_arg[0];
+#endif
         } else {            /* 14h: length - 1, lo then hi */
             dsp_dma_block((uint32_t)(dsp_arg[1] | dsp_arg[0] << 8) + 1);
         }
@@ -254,6 +285,7 @@ static void dsp_out(uint16_t port, uint8_t v)
     case 0x14: dsp_command = v; dsp_args = 2; return;    /* 8-bit single-cycle DMA output */
     case 0xd1: rt_sb_speaker = 1; return;                /* speaker on */
     case 0xd3: rt_sb_speaker = 0; return;                /* speaker off */
+#if RT_DSP_OWED
     case 0xd0:          /* halt DMA (DOSBox-X sblaster.cpp: MODE_DMA_PAUSE, the block's
                          * end event removed, no IRQ 7), as a driver halts a playing
                          * block before the next 40h and 14h. Continue (D4h) is not
@@ -269,6 +301,13 @@ static void dsp_out(uint16_t port, uint8_t v)
             plat_sb_halt();
         }
         return;
+#else
+    case 0xd0:          /* halt DMA: a halt while a block plays would cancel its IRQ 7 */
+        if (!rt_sb_playing) {
+            return;
+        }
+        rt_stop("DSP halt while a block plays", v, 0);
+#endif
     }
     rt_stop("unsupported DSP command", v, 0);
 }
@@ -395,10 +434,12 @@ uint32_t rt_port_in(uint32_t port, uint32_t width)
 {
     port &= 0xffff;
     if (width == 8) {
+#if RT_DEV_VGA
         int vga = rt_vga_in(port);    /* the VGA registers (vga.c) */
         if (vga >= 0) {
             return (uint32_t)vga;
         }
+#endif
         switch (port) {
         case 0x21: return pic_mask;
 #if RT_DEV_SLAVE_PIC
@@ -417,7 +458,7 @@ uint32_t rt_port_in(uint32_t port, uint32_t width)
 #if RT_DEV_OPL_TIMERS
         case RT_OPL_BASE: return opl_status();
 #endif
-#if RT_DEV_DSP
+#if RT_DEV_DSP && RT_DSP_OWED
         case 0x226: return 0xff;    /* the reset port reads FFh (a reset's delay loop) */
 #endif
         case 0x3c9: return rt_dac_in();
@@ -442,9 +483,11 @@ void rt_port_out(uint32_t port, uint32_t value, uint32_t width)
 {
     port &= 0xffff;
     uint8_t v = (uint8_t)value;
+#if RT_DEV_VGA
     if (rt_vga_out(port, value, width)) {  /* the VGA registers (vga.c) */
         return;
     }
+#endif
     if (width == 8) {
         switch (port) {
         case 0x21: pic_mask = v; return;

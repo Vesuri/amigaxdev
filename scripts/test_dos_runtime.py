@@ -3,7 +3,7 @@
 
     python3 scripts/test_dos_runtime.py [--sabotage] [--keep]
 
-The tree's C modules and scripts/test_dos_runtime.c (a host platform, the generated
+The tree's C modules, audio/fm_paula.c and scripts/test_dos_runtime.c (a host platform, the generated
 program's symbols stubbed, one function per test) are built with the host cc against the
 example port's profile (share/dos-runtime/example-port: no EMS, chained mode 13h, no
 pointer, no DSP, the AdLib at 388h, PIT latches on any channel, the gameport counted with
@@ -19,9 +19,14 @@ IF set). Each test runs in its own process in an empty game directory:
 - opl: the OPL2 status and timers at 388h/389h;
 - dac: 3C8h/3C9h writes, 3C7h/3C9h reads, an unchanged rewrite no change;
 - chained: chained mode 13h presents only the changed 32-pixel groups, pixels in order;
-- files: INT 21h open, read, seek, close, 43h, 44h IOCTL 00h, 47h and 19h on a temp dir;
+- frame: the capped mouse poll with nothing drawn since the last returns at once;
+- files: INT 21h open, read (stored four bytes at a time), seek, close, 43h, 44h IOCTL 00h,
+  47h and 19h on a temp dir; "." and ".." components, the time stamp's SS:SP, the device
+  handles' reference counts;
 - memory: INT 21h 4Ah, 48h, 49h over the MCB chain, errors 8 and 9;
-- int20: INT 20h terminates.
+- int20: INT 20h terminates;
+- fmfx: audio/fm_paula.c's effect render of nine additive channels at full level, each
+  channel's output shifted so that the 16-bit mix holds them.
 
 The profile also compiles (-Werror) in variants: the example as a sync build, with the
 planar VGA and the pointer, with EMS, the DSP and the other options, and a missing option
@@ -46,8 +51,8 @@ HARNESS = ROOT / "scripts/test_dos_runtime.c"
 CC = os.environ.get("CC", "cc")
 CFLAGS = ["-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror"]
 JOBS = max(1, int(os.environ.get("AMIGA_JOBS") or (os.cpu_count() or 2) // 2))
-TESTS = ("exec", "pit", "irq0", "kbc", "gameport", "opl", "dac", "chained", "files", "memory",
-         "int20")
+TESTS = ("exec", "pit", "irq0", "kbc", "gameport", "opl", "dac", "chained", "frame", "files",
+         "memory", "int20", "fmfx")
 
 # (file in the tree, old, new, the test that must fail)
 PLANTS = [
@@ -75,7 +80,15 @@ PLANTS = [
     ("video.c", "uint32_t v = __builtin_bswap32(*s++);", "uint32_t v = *s++;", "chained"),
     ("dos.c", "(int32_t)((uint32_t)rt_r.cx << 16 | rt_r.dx), AL(rt_r.ax));",
      "(int32_t)((uint32_t)rt_r.cx << 16 | rt_r.dx), 0);", "files"),
-    ("dos.c", "            *d-- = buf[k];\n", "            *d-- = (uint8_t)(buf[k] ^ 1);\n", "files"),
+    ("dos.c", "*(rt_u32 *)end = __builtin_bswap32(*(const rt_u32 *)s);", "*(rt_u32 *)end = *(const rt_u32 *)s;",
+     "files"),
+    ("dos.c", "            a += up + (end != 0);\n", "            a += up;\n", "files"),
+    ("dos.c", "(uint16_t)(rt_r.sp - 6 - 6 - 18));", "(uint16_t)(rt_r.sp - 6 - 18));", "files"),
+    ("dos.c", "SET_AL(rt_r.ax, device_refs[sft]--);", "SET_AL(rt_r.ax, device_refs[sft]);", "files"),
+    ("machine.c", "RT_PUT32(rt_guest - a - 3, (uint32_t)cs << 16 | ip);",
+     "RT_PUT32(rt_guest - a - 3, (uint32_t)ip << 16 | cs);", "irq0"),
+    ("video.c", "    uint8_t ends = drawn;\n", "    uint8_t ends = 1;\n", "frame"),
+    ("audio/fm_paula.c", "    osh = (uint8_t)FX_SHIFT(channels);\n", "    osh = 0;\n", "fmfx"),
     ("dos.c", "rd8(DOS_SDA + 0x16)); break;", "rd8(DOS_SDA + 0x17)); break;", "files"),
     ("dos.c", "    wr16(lin(seg - 1, 1), 0);\n    set_cf(0);", "    wr16(lin(seg - 1, 1), 1);\n    set_cf(0);",
      "memory"),
@@ -103,6 +116,18 @@ VARIANTS = [
       "RT_DOS_FREE_MEM": "0"},
      ["#define RT_EMS_PAGES 0x0040u", "#define RT_EMS_DRIVER_SEG 0xc400", "#define RT_PIC_MASK2 0x2c",
       "#define RT_DRIVE_FREE_CLUSTERS 0xf000"], True),
+    ("the EMS model with guards and the fast INT 67h, the window present", [],
+     {"RT_EMS": "1", "RT_DOS_EMM_DEVICE": "1", "RT_INT67_FAST": "1", "RT_EMS_GUARDS": "1",
+      "RT_EMS_V4_CALLS": "1", "RT_KEY_WAITS": "1", "RT_OPL_CAPTURE": "1", "RT_DEV_DSP": "1",
+      "RT_PRESENT_WINDOW": "1", "RT_POINTER_SPRITE": "1", "RT_FRAME_MOUSE_POLL": "1"},
+     ["#define RT_EMS_PAGES 0x0040u", "#define RT_EMS_DRIVER_SEG 0xc400",
+      "#define RT_EMS_STORE_PAGES 16"] + POINTER, True),
+    ("the improvements off", [],
+     {"RT_DEV_VGA": "0", "RT_FRAME_DRAWN": "0", "RT_VIDEO_IO_FLUSH": "0", "RT_VIDEO_QUERIES": "0",
+      "RT_IRQ_COUNTED": "0", "RT_DSP_OWED": "0", "RT_KEY_DRAIN_GUARD": "0", "RT_PUSH_FRAME_SPAN": "0",
+      "RT_DOS_DEVICE_REFS": "0", "RT_DOS_STAMP_SP": "0", "RT_DOS_DOT_PATHS": "0",
+      "RT_DOS_READ_WORDS": "0", "RT_DOS_FIND_DIRS": "0", "FM_EFFECT_FIXES": "0",
+      "FM_STATICS_ALIGNED": "0"}, [], True),
     ("no devices", [],
      {"RT_DEV_KBC": "0", "RT_IRQ1_GUEST": "0", "RT_DEV_PORT61": "0", "RT_DEV_GAMEPORT": "0",
       "RT_GAMEPORT_TICKED": "0", "RT_DEV_OPL_TIMERS": "0"}, [], True),
@@ -132,8 +157,9 @@ def compile_variant(work: Path, variant) -> str | None:
     shutil.copytree(TREE / "example-port", port)
     (port / "port_config.h").write_text(port_config(overrides, extra))
     errors = []
-    for c in sorted(TREE.glob("*.c")):
-        r = run([CC] + CFLAGS + flags + ["-fsyntax-only", f"-I{port}", f"-I{TREE}", str(c)])
+    for c in sorted(TREE.glob("*.c")) + [TREE / "audio/fm_paula.c"]:
+        r = run([CC] + CFLAGS + flags + ["-fsyntax-only", f"-I{port}", f"-I{TREE}", f"-I{TREE / 'audio'}",
+                 str(c)])
         if r.returncode:
             errors.append(f"{c.name}: {r.stderr.strip().splitlines()[0] if r.stderr.strip() else 'failed'}")
     if ok and errors:
@@ -144,8 +170,9 @@ def compile_variant(work: Path, variant) -> str | None:
 
 
 def build(tree: Path, out: Path) -> str | None:
-    r = run([CC] + CFLAGS + [f"-I{tree / 'example-port'}", f"-I{tree}"] +
-            [str(c) for c in sorted(tree.glob("*.c"))] + [str(HARNESS), "-o", str(out)])
+    r = run([CC] + CFLAGS + [f"-I{tree / 'example-port'}", f"-I{tree}", f"-I{tree / 'audio'}"] +
+            [str(c) for c in sorted(tree.glob("*.c"))] + [str(tree / "audio/fm_paula.c"), str(HARNESS), "-o",
+                                                          str(out)])
     return None if r.returncode == 0 else r.stderr
 
 

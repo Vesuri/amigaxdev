@@ -21,9 +21,9 @@ complete:
   A token matches as a whole word, case-sensitively for tokens of up to three
   characters, case-insensitively for longer ones.
 
-And a port's two option sets agree: every option rt_entry.s tests with `ifmacrod` (but
-RT_REPLAY, a build variant) is 1 in port_config.h exactly when port_entry.i defines its
-macro. Checked for the tree's example-port/ and for each --port DIR.
+And a port's two option sets agree: every option rt_entry.s and audio/fm_effect_run.s test
+with `ifmacrod` (RT_ and FM_ names, but RT_REPLAY, a build variant) is 1 in port_config.h
+exactly when port_entry.i defines its macro. Checked for the tree's example-port/ and for each --port DIR.
 """
 
 from __future__ import annotations
@@ -101,15 +101,15 @@ def lint(tree: Path, names: re.Pattern | None) -> list[str]:
     return bad
 
 
-ASM_OPTION = re.compile(r"^\s*ifmacrod\s+(RT_\w+)", re.M)
+ASM_OPTION = re.compile(r"^\s*ifmacrod\s+((?:RT|FM)_\w+)", re.M)
 
 
 def option_agreement(tree: Path, port: Path) -> list[str]:
     """port_config.h's asm options against port_entry.i's macros."""
-    entry = tree / "rt_entry.s"
-    if not entry.is_file():
+    sources = [f for f in (tree / "rt_entry.s", tree / "audio/fm_effect_run.s") if f.is_file()]
+    if not sources:
         return []
-    options = set(ASM_OPTION.findall(entry.read_text())) - {"RT_REPLAY"}
+    options = set(ASM_OPTION.findall("".join(f.read_text() for f in sources))) - {"RT_REPLAY"}
     cfg, asm = port / "port_config.h", port / "port_entry.i"
     if not cfg.is_file() or not asm.is_file():
         return [f"{port}: port_config.h or port_entry.i missing"]
@@ -118,7 +118,7 @@ def option_agreement(tree: Path, port: Path) -> list[str]:
     for name in sorted(options):
         m = re.search(rf"^\s*#\s*define\s+{name}\s+(\d+)", ctext, re.M)
         if not m:
-            bad.append(f"{cfg}: {name} undefined (rt_entry.s tests it)")
+            bad.append(f"{cfg}: {name} undefined (the asm tests it)")
             continue
         macro = re.search(rf"^{name}\s+macro\b", atext, re.M) is not None
         if (m.group(1) != "0") != macro:

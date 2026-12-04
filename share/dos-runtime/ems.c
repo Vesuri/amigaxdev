@@ -8,12 +8,21 @@
 #define EMS_PHYS 4
 
 /* Store pages live after the state block (RT_EMS_PAGES): they are the truth.
- * A frame page holds its mapped page's bytes only while it is live (the
- * copy-free EMS model with the frame checked at segment loads): a map writes a
- * live page back and leaves the new one in the store. Accesses copy it in
- * first: the runtime's own accessors report theirs (rt_ems_touch, runtime.h),
- * and a page ES, DS or SS addresses is copied in at once (generated accesses
- * are not guarded: rt_ems_segments, the translator's check at a segment load).
+ * A frame page holds its mapped page's bytes only while it is live: a map
+ * writes a live page back and leaves the new one in the store. Two copy-free
+ * models:
+ * - the frame checked at segment loads (RT_EMS_GUARDS 0): accesses copy a page
+ *   in first: the runtime's own accessors report theirs (rt_ems_touch,
+ *   runtime.h), and a page ES, DS or SS addresses is copied in at once
+ *   (generated accesses are not guarded: rt_ems_segments, the translator's
+ *   check at a segment load);
+ * - the lazy frame with guards (RT_EMS_GUARDS 1): an ES access, and a DS access
+ *   in the code the port lists, to pages in the store goes there directly
+ *   (guard(): the translator's guards rt_ems_es and rt_ems_ds); other accesses
+ *   copy them in first, which the runtime's own accessors report, or at once
+ *   while DS outside listed code, or SS, addresses them (rt_ems_segments,
+ *   rt_ems_ds_left). The store is reversed, as guest memory is (store()), and
+ *   only its first RT_EMS_STORE_PAGES pages have bytes: mapping any other stops.
  * A page mapped at two frame pages is two copies (writes through one are not
  * seen through the other): correct for a game whose map sites alias a page only
  * until the next map. Handles take store pages as DOSBox-X's MEM_AllocatePages
@@ -25,19 +34,60 @@
 static uint16_t ems_free = RT_EMS_PAGES;
 static uint16_t pages[EMS_HANDLES];   /* 0: free; handle 0 is the operating system's */
 static uint8_t page_of[EMS_HANDLES][RT_EMS_PAGES], used[RT_EMS_PAGES];
+#if RT_EMS_V4_CALLS
 static uint8_t names[EMS_HANDLES][8];   /* AH=53h: each handle's name, DOSBox-X's */
+#endif
 uint16_t rt_ems_mapped[EMS_PHYS];     /* store page + 1, 0: none */
 uint8_t rt_ems_live[EMS_PHYS];        /* the frame page holds the mapped page's bytes */
+#if RT_EMS_GUARDS
+/* A live frame page mapped away holds the old slot's bytes until the frame
+ * page is copied into (expose) or the slot's bytes are needed elsewhere: its
+ * write-back is owed. rt_ems_owed[j]: that slot, live nowhere, its store stale,
+ * while frame page j maps another; 0: none. Mapped back at j it is live again
+ * without a copy; mapped at another frame page it stays owed there, that page's
+ * guards take the C path (rt_ems_fast 1), which settles the write-back first
+ * (guard), as does copying it in (expose). A handler that slides the frame's
+ * pages and restores them at every tick then copies no page. A capture shows an
+ * owed slot from frame page j. */
+uint16_t rt_ems_owed[EMS_PHYS];
+#define owed rt_ems_owed
+/* rt_entry.s EMS_GUARD's table, per frame page: the store displacement (mapped,
+ * not live, no live alias: guard()'s rule), 0 (live or unmapped: the frame), or
+ * 1 (a live alias: the C path copies it in). */
+int32_t rt_ems_fast[EMS_PHYS];
+/* rt_entry.s EMS_GUARD's one-entry caches (ES, DS): the segment (its upper
+ * word; 0: empty), the lowest offset (its lower word) and the end of the
+ * offsets within the frame page the last displaced access lay in, and the base
+ * register's value for them. Emptied by every refresh. */
+uint32_t rt_ems_cache_es[3], rt_ems_cache_ds[3];
+
+/* Separate and not inlined: a port's sabotage returns at once. */
+void __attribute__((noinline)) rt_ems_cache_clear(void)
+{
+    rt_ems_cache_es[0] = 0;
+    rt_ems_cache_ds[0] = 0;
+}
+#endif
 #define mapped rt_ems_mapped
 #define live rt_ems_live
 /* AH=47h/48h: a handle's saved frame mappings (DOSBox-X EMM_SavePageMap) */
 static uint16_t saved_map[EMS_HANDLES][EMS_PHYS];
 static uint8_t saved[EMS_HANDLES];
 
+#if RT_EMS_GUARDS
+/* Store slot s at RT_EMS_STORE_PAGES - s pages after the state block: reversed,
+ * as guest memory is, so consecutive store pages mapped at consecutive frame
+ * pages lie as those frame pages do and share one displacement (guard()). */
+static uint8_t *store(uint16_t slot)
+{
+    return rt_guest + 1 + RT_STATE_BYTES + (uint32_t)(RT_EMS_STORE_PAGES - slot) * RT_EMS_PAGE;
+}
+#else
 static uint8_t *store(uint16_t slot)
 {
     return rt_guest + 1 + RT_STATE_BYTES + (uint32_t)(slot - 1) * RT_EMS_PAGE;
 }
+#endif
 
 /* DOSBox-X BestMatch(1): the first free run of one page, else the first of
  * the shortest; RT_EMS_PAGES when none. *largest: the longest run. */
@@ -101,6 +151,29 @@ static void copy(uint8_t *d, const uint8_t *s)
     }
 }
 
+#if RT_EMS_GUARDS
+/* rt_ems_fast after every change of mapped or live. Separate and not inlined: a
+ * port's sabotage returns at once. */
+static void __attribute__((noinline)) refresh(void)
+{
+    rt_ems_cache_clear();
+    /* no live frame page, no live alias (the usual case) */
+    uint8_t any = live[0] | live[1] | live[2] | live[3];
+    for (uint8_t k = 0; k < EMS_PHYS; ++k) {
+        int alias = 0;
+        for (int j = 0; any && j < EMS_PHYS; ++j) {
+            alias |= j != k && mapped[j] == mapped[k] && live[j];
+        }
+        int held = 0;
+        for (int j = 0; j < EMS_PHYS; ++j) {
+            held |= mapped[k] && owed[j] == mapped[k];
+        }
+        rt_ems_fast[k] = live[k] || !mapped[k] ? 0 : alias || held ? 1
+                         : (int32_t)(store(mapped[k]) - frame_page(k));
+    }
+}
+#endif
+
 static uint8_t map_slot(uint8_t phys, uint16_t slot);
 
 static uint8_t map(uint8_t phys, uint16_t page, uint16_t handle)
@@ -114,8 +187,40 @@ static uint8_t map(uint8_t phys, uint16_t page, uint16_t handle)
     if (page != 0xffff && page >= pages[handle]) {
         return 0x8a;
     }
+#if RT_EMS_GUARDS
+    uint16_t slot = page == 0xffff ? 0 : page_of[handle][page] + 1;
+    if (slot > RT_EMS_STORE_PAGES) {
+        rt_stop("EMS page outside the store (logical page, store pages)", page, RT_EMS_STORE_PAGES);
+    }
+    return map_slot(phys, slot);
+#else
     return map_slot(phys, page == 0xffff ? 0 : page_of[handle][page] + 1);
+#endif
 }
+
+#if RT_EMS_GUARDS
+/* Frame page k's owed write-back, before its bytes are replaced or its slot's
+ * store is read. Separate and not inlined: a port's sabotage returns at once. */
+static void __attribute__((noinline)) settle(uint8_t k)
+{
+    if (owed[k]) {
+        copy(store(owed[k]), frame_page(k));
+        owed[k] = 0;
+    }
+}
+
+/* Slot's store current: the frame page that owes it written back. */
+static int settle_slot(uint16_t slot)
+{
+    for (uint8_t j = 0; slot && j < EMS_PHYS; ++j) {
+        if (owed[j] == slot) {
+            settle(j);
+            return 1;
+        }
+    }
+    return 0;
+}
+#endif
 
 /* The frame page shows its mapped page's bytes from now on. */
 static void expose(uint8_t phys)
@@ -123,9 +228,16 @@ static void expose(uint8_t phys)
     if (live[phys] || !mapped[phys]) {
         return;
     }
+#if RT_EMS_GUARDS
+    settle_slot(mapped[phys]);
+    settle(phys);
+#endif
     rt_wrote(lin(EMS_FRAME, 0) + phys * RT_EMS_PAGE, RT_EMS_PAGE);
     copy(frame_page(phys), store(mapped[phys]));
     live[phys] = 1;
+#if RT_EMS_GUARDS
+    refresh();
+#endif
 }
 
 static int addresses(uint16_t seg, uint8_t phys)
@@ -155,26 +267,57 @@ static uint8_t map_slot(uint8_t phys, uint16_t slot)
             expose(phys);
         }
         if (live[phys]) {
+#if RT_EMS_GUARDS
+            int alias = 0;
+            for (int k = 0; k < EMS_PHYS; ++k) {
+                alias |= k != phys && mapped[k] == mapped[phys];
+            }
+            if (slot && !alias) {
+                owed[phys] = mapped[phys];      /* the frame page still holds it */
+            } else {
+                copy(store(mapped[phys]), frame_page(phys));
+            }
+#else
             copy(store(mapped[phys]), frame_page(phys));
+#endif
         }
         mapped[phys] = 0;
     }
     live[phys] = 0;
     if (!slot) {
+#if RT_EMS_GUARDS
+        refresh();
+#endif
         return 0;
     }
+#if RT_EMS_GUARDS
+    int held = owed[phys] == slot;      /* its bytes never left this frame page */
+    if (held) {
+        owed[phys] = 0;
+    }
+#endif
     for (int k = 0; k < EMS_PHYS; ++k) {
         if (mapped[k] == slot && live[k]) {
             copy(store(slot), frame_page(k));   /* an alias's writes reach the new mapping */
         }
     }
     mapped[phys] = slot;
+#if RT_EMS_GUARDS
+    live[phys] = (uint8_t)held;
+    for (int k = 0; k < EMS_PHYS; ++k) {
+        if (mapped[k] == slot && (addresses(G_DS, (uint8_t)k) || addresses(G_SS, (uint8_t)k))) {
+            expose((uint8_t)k);
+        }
+    }
+    refresh();
+#else
     for (int k = 0; k < EMS_PHYS; ++k) {
         if (mapped[k] == slot && (addresses(G_ES, (uint8_t)k) || addresses(G_DS, (uint8_t)k) ||
                                    addresses(G_SS, (uint8_t)k))) {
             expose((uint8_t)k);
         }
     }
+#endif
     return 0;
 }
 
@@ -192,6 +335,202 @@ void rt_ems_touch(uint32_t a, uint32_t n)
     }
 }
 
+#if RT_EMS_GUARDS
+/* The translator's guard: the segment >= D001h before an access
+ * of `bytes` at segment:offset; bytes 0: the whole window (a string with DF
+ * set). Returns the displacement the access adds to the segment's base
+ * (rt_entry.s rt_ems_es, rt_ems_ds): an access within frame pages whose mapped
+ * pages are in the store only (not live, no live alias) and lie as their frame
+ * pages do (one displacement: consecutive slots, store()) goes to the store
+ * itself, without a copy; anything else has its frame pages copied in and runs
+ * on the frame (0). */
+static int32_t guard(uint16_t seg, uint32_t offset, uint32_t bytes)
+{
+    uint32_t base = lin(seg, 0), first = lin(EMS_FRAME, 0);
+    offset &= 0xffff;
+    if (bytes && offset + bytes <= 0x10000) {
+        uint32_t a = base + offset, z = a + bytes - 1;
+        if (a >= first && z < first + EMS_PHYS * RT_EMS_PAGE) {
+            uint8_t k = (uint8_t)((a - first) / RT_EMS_PAGE), last = (uint8_t)((z - first) / RT_EMS_PAGE);
+            int settled = 0;
+            for (uint8_t p = k; p <= last; ++p) {
+                settled |= settle_slot(mapped[p]);   /* an owed slot's store made current */
+            }
+            if (settled) {
+                refresh();
+            }
+            int32_t d = 0;
+            int same = 1;
+            for (uint8_t p = k; same && p <= last; ++p) {
+                int alias = 0;
+                for (int j = 0; j < EMS_PHYS; ++j) {
+                    alias |= j != p && mapped[j] == mapped[p] && live[j];
+                }
+                int32_t dp = mapped[p] ? (int32_t)(store(mapped[p]) - frame_page(p)) : 0;
+                same = mapped[p] && !live[p] && !alias && (p == k || dp == d);
+                d = dp;
+            }
+            if (same) {
+                return d;
+            }
+        }
+    }
+    if (!bytes) {
+        rt_ems_touch(base, 0x10000);
+    } else if (offset + bytes > 0x10000) {        /* the word at FFFFh wraps to 0 */
+        rt_ems_touch(base + offset, 0x10000 - offset);
+        rt_ems_touch(base, offset + bytes - 0x10000);
+    } else {
+        rt_ems_touch(base + offset, bytes);
+    }
+    return 0;
+}
+
+int32_t rt_ems_es_c(uint32_t offset, uint32_t bytes)
+{
+    return guard(G_ES, offset, bytes);
+}
+
+/* DS in the code the port lists, whose DS loads copy nothing in */
+int32_t rt_ems_ds_c(uint32_t offset, uint32_t bytes)
+{
+    return guard(G_DS, offset, bytes);
+}
+
+/* Listed code left with DS at D001h or above (the translator's exit): the pages
+ * its window meets are copied in, as at an unlisted load (a counted fallback). */
+uint32_t rt_ems_ds_exits;
+
+void rt_ems_ds_left(void)
+{
+    ++rt_ems_ds_exits;
+    rt_ems_segments();
+}
+
+/* DS or SS may address the frame (a load of D001h or above, a service, an
+ * interrupt's return): their pages are live while they do. */
+void rt_ems_segments(void)
+{
+    for (uint8_t k = 0; k < EMS_PHYS; ++k) {
+        if (addresses(G_DS, k) || addresses(G_SS, k)) {
+            expose(k);
+        }
+    }
+}
+
+/* An interrupt's handler (IRQ0, IRQ 7), which production runs at any
+ * instruction, may copy pages in (its DS loads) and map (a timer handler that
+ * calls the game's EMS resolver). Between a guard and its
+ * access (rt_ems_es, rt_ems_ds: the base on the store page, across a REP
+ * string) the interrupted code needs the frame pages as they were, so with the
+ * mapping as it was they are put back: a page the handler left live is written
+ * back to the store and hidden, one it hid is copied in again. A mapping the
+ * handler changed is the guest's, as on the PC: DS and SS then get their pages
+ * (rt_ems_segments), counted in rt_ems_irq_remaps. */
+static uint16_t irq_mapped[EMS_PHYS];
+static uint8_t irq_live[EMS_PHYS];
+static uint8_t irq_held;    /* inside the hold: rt_ems_irq_enter to rt_ems_irq_leave */
+static uint16_t irq_ds;     /* the DS the handler interrupted */
+uint32_t rt_ems_irq_remaps;
+/* The guard caches too: the handler may fill them with its own segments
+ * between an interrupted guard's reads of them, and its maps
+ * and copies empty them (refresh). With the pages put back they are right
+ * again and are put back; after a changed mapping they stay empty. */
+static uint32_t cache_held[6];
+
+void rt_ems_irq_enter(void)
+{
+    irq_held = 1;
+    irq_ds = G_DS;
+    for (uint8_t k = 0; k < EMS_PHYS; ++k) {
+        irq_mapped[k] = mapped[k];
+        irq_live[k] = live[k];
+    }
+    for (int i = 0; i < 3; ++i) {
+        cache_held[i] = rt_ems_cache_es[i];
+        cache_held[3 + i] = rt_ems_cache_ds[i];
+    }
+}
+
+/* Separate and not inlined: a port's sabotage returns at once. */
+void __attribute__((noinline)) rt_ems_cache_restore(void)
+{
+    for (int i = 0; i < 3; ++i) {
+        rt_ems_cache_es[i] = cache_held[i];
+        rt_ems_cache_ds[i] = cache_held[3 + i];
+    }
+}
+
+/* At an interrupt's return an interrupted guard or a held cache may hold a
+ * store displacement: no mapped slot's store is left stale (owed). Separate and
+ * not inlined: a port's sabotage returns 0 at once. */
+static int __attribute__((noinline)) settle_mapped(void)
+{
+    int settled = 0;
+    for (uint8_t j = 0; j < EMS_PHYS; ++j) {
+        for (uint8_t k = 0; owed[j] && k < EMS_PHYS; ++k) {
+            if (mapped[k] == owed[j]) {
+                settle(j);
+                settled = 1;
+            }
+        }
+    }
+    return settled;
+}
+
+void __attribute__((noinline)) rt_ems_irq_leave(void)
+{
+    irq_held = 0;
+    int settled = settle_mapped();
+    for (uint8_t k = 0; k < EMS_PHYS; ++k) {
+        if (mapped[k] != irq_mapped[k]) {
+            ++rt_ems_irq_remaps;
+            rt_ems_segments();
+            return;
+        }
+    }
+    int changed = settled;
+    for (uint8_t k = 0; k < EMS_PHYS; ++k) {
+        changed |= live[k] != irq_live[k];
+        if (live[k] && !irq_live[k]) {
+            copy(store(mapped[k]), frame_page(k));
+            live[k] = 0;
+        }
+    }
+    /* rt_ems_fast follows mapped and live alone: with both as at entry the
+     * handler's last refresh (if any) left it right, and the caches it emptied
+     * are put back below */
+    if (changed) {
+        refresh();
+    }
+    for (uint8_t k = 0; k < EMS_PHYS; ++k) {
+        if (irq_live[k]) {
+            expose(k);
+        }
+    }
+    rt_ems_cache_restore();
+}
+
+/* A restore row's POP DS (the port's listed restores, the translator's segment store)
+ * loaded D001h or above: inside an interrupt's handler, reloading the DS it
+ * interrupted, it copies nothing. The run from the POP to the handler's
+ * return accesses nothing through DS (the translator checks it), and
+ * rt_ems_irq_leave gives the interrupted
+ * code its pages: as they were, live or in the store for its guards, or with
+ * a mapping the handler changed, DS's and SS's pages live. Anywhere else, the
+ * pages are copied in as at any DS load (rt_ems_segments), counted. Separate
+ * and not inlined: a port's sabotage returns at once. */
+uint32_t rt_ems_restore_falls;
+
+void __attribute__((noinline)) rt_ems_restore_c(void)
+{
+    if (irq_held && G_DS == irq_ds) {
+        return;
+    }
+    ++rt_ems_restore_falls;
+    rt_ems_segments();
+}
+#else
 /* ES, DS or SS may address the frame (a load of D001h or above, a service, an
  * interrupt's return): their pages are live while they do. */
 void rt_ems_segments(void)
@@ -202,6 +541,7 @@ void rt_ems_segments(void)
         }
     }
 }
+#endif
 
 /* Every frame page shows its mapped page (a capture). */
 void rt_ems_sync(void)
@@ -261,9 +601,11 @@ void rt_int67(void)
         ems_free += pages[rt_r.dx];
         pages[rt_r.dx] = 0;
         saved[rt_r.dx] = 0;
+#if RT_EMS_V4_CALLS
         for (int k = 0; k < 8; ++k) {
             names[rt_r.dx][k] = 0;
         }
+#endif
         break;
     case 0x46:  /* version 4.0 */
         rt_r.ax = 0x0040;
@@ -294,6 +636,7 @@ void rt_int67(void)
             }
         }
         break;
+#if RT_EMS_V4_CALLS
     case 0x50:  /* map CX (logical, physical) word pairs at DS:SI for handle DX, in order,
                  * up to the first failure (AL=00h: physical page numbers; DOSBox-X ems.cpp) */
         if (AL(rt_r.ax) != 0) {
@@ -328,6 +671,7 @@ void rt_int67(void)
             }
         }
         break;
+#endif
     default:
         rt_unsupported("EMS function", 0x67, 0, 0);
     }

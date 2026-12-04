@@ -17,10 +17,13 @@ extern struct rt_regs rt_r;
 extern uint8_t *rt_guest;          /* a6: TOP, guest linear 0 (reversed); state block above */
 
 /* RT_GUEST_BYTES (guest RAM) and RT_EMS_PAGES (EMS logical pages after it, ems.c) are the
- * port's (port_config.h); without RT_EMS there is no EMS store. */
+ * port's (port_config.h); without RT_EMS there is no EMS store, and with RT_EMS_GUARDS
+ * the store holds only the first RT_EMS_STORE_PAGES. */
 #define RT_STATE_BYTES 16u
 #define RT_EMS_PAGE 0x4000u
-#if RT_EMS
+#if RT_EMS && RT_EMS_GUARDS
+#define RT_EMS_BYTES (RT_EMS_STORE_PAGES * RT_EMS_PAGE)
+#elif RT_EMS
 #define RT_EMS_BYTES (RT_EMS_PAGES * RT_EMS_PAGE)
 #else
 #define RT_EMS_BYTES 0u
@@ -62,6 +65,14 @@ static inline void rt_wrote(uint32_t a, uint32_t n)
  * the frame reports itself first. */
 void rt_ems_touch(uint32_t a, uint32_t n);
 void rt_ems_segments(void);
+#if RT_EMS_GUARDS
+void rt_ems_irq_enter(void);           /* around an interrupt's handler (ems.c) */
+void rt_ems_irq_leave(void);
+extern uint32_t rt_ems_irq_remaps;
+void rt_ems_cache_clear(void);
+void rt_ems_cache_restore(void);
+extern uint32_t rt_ems_ds_exits;   /* listed code left with DS at the frame (ems.c) */
+#endif
 void rt_ems_sync(void);
 extern uint16_t rt_ems_mapped[4];
 extern uint8_t rt_ems_live[4];
@@ -133,6 +144,21 @@ static inline void wr32(uint32_t a, uint32_t v)
     wr16(a, (uint16_t)v);
     wr16(a + 2, (uint16_t)(v >> 16));
 }
+#endif
+/* A native word or dword stored at p, the lowest host byte of the guest's span (no frame
+ * or write marks: the caller's); macros, so the store compiles as written in place. */
+#ifdef __m68k__
+#define RT_PUT16(p, v) (*(rt_u16 *)(p) = (v))
+#define RT_PUT32(p, v) (*(rt_u32 *)(p) = (v))
+#else
+static inline void rt_put16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v; }
+static inline void rt_put32(uint8_t *p, uint32_t v)
+{
+    rt_put16(p, (uint16_t)(v >> 16));
+    rt_put16(p + 2, (uint16_t)v);
+}
+#define RT_PUT16(p, v) rt_put16((p), (v))
+#define RT_PUT32(p, v) rt_put32((p), (v))
 #endif
 static inline uint8_t *rt_span(uint32_t a, uint32_t n) { rt_frame(a, n); return rt_guest - a - n + 1; }
 /* A span the runtime stores into. */
@@ -243,7 +269,8 @@ void rt_dos_close(void);
 uint16_t rt_psp(void);
 
 /* hardware interrupts (machine.c): the platform posts a vector (08h tick, 09h key make,
- * 89h key break) with rt_irq_post, then RT_RAISE_IRQ. While the guest has IF = 0, rt_irq
+ * 89h key break) with rt_irq_post (RT_IRQ_COUNTED; otherwise into rt_irq_ring at
+ * rt_irq_tail), then RT_RAISE_IRQ. While the guest has IF = 0, rt_irq
  * clears G_IRQ but keeps rt_irq_pending; every path that sets IF copies rt_irq_pending into
  * G_IRQ (sti, __set_flags, rt_set_flags_word), so G_IRQ is never set without
  * rt_irq_pending. */
@@ -254,10 +281,12 @@ extern volatile uint8_t rt_irq_ring[RT_IRQ_RING];
  * every tick is delivered in order; the head's count is the takers' only (machine.c
  * irq_take), the newest entry's the poster's, so neither needs interrupts disabled. An entry
  * appended has its count 0. A post to a full ring is a stop at the next poll point.
- * Platforms post through rt_irq_post. */
+ * Platforms post through rt_irq_post. (RT_IRQ_COUNTED) */
+#if RT_IRQ_COUNTED
 extern volatile uint16_t rt_irq_more[RT_IRQ_RING];
 extern volatile uint32_t rt_irq_counted;    /* ticks counted onto an entry (fixtures) */
 void rt_irq_post(uint8_t vector);
+#endif
 extern volatile uint8_t rt_irq_tail;
 extern volatile uint8_t rt_irq_pending;
 #define RT_RAISE_IRQ() (rt_irq_pending = 1, *(volatile uint8_t *)&G_IRQ = 1)
@@ -281,8 +310,11 @@ void rt_irq7_interrupt(void);
 /* The DSP's IRQ 7 line in production (DERIVED from DOSBox-X): raised by the platform's block
  * timer at the block's end, taken while the PIC leaves IRQ 7 unmasked, latched while it masks
  * it (a driver's stop may mask it under CLI and its next block start unmask it), lowered by
- * a 22Eh read (ports.c) or the delivery. Lockstep posts the reference's IRQ 7 instead. */
+ * a 22Eh read (ports.c) or the delivery. Lockstep posts the reference's IRQ 7 instead.
+ * (RT_DSP_OWED; otherwise a block's end is taken as the block stopping, rt_sb_playing 0) */
+#if RT_DSP_OWED
 extern volatile uint8_t rt_irq7_line;
+#endif
 /* Production IRQ 1 to the program's own INT 09h handler (machine.c, RT_IRQ1_GUEST): run
  * from the platform's tick as IRQ0's handler is (rt_irq1_interrupt). */
 extern volatile uint32_t rt_irq1_runs;
@@ -318,7 +350,11 @@ extern volatile uint16_t rt_key_ring[RT_KEY_RING];
 extern volatile uint8_t rt_key_tail;
 void rt_input_init(void);
 void rt_keyboard_irq(uint16_t cs, uint16_t ip);
+#if RT_INT67_FAST
+uint32_t rt_keyboard_drain(uint16_t cs, uint16_t ip);
+#else
 void rt_keyboard_drain(uint16_t cs, uint16_t ip);
+#endif
 /* RT_IRQ1_GUEST: IRQ 1 to the program's own INT 09h handler, which reads port 60h: the next
  * event's byte latched in the keyboard controller first (ports.c) */
 void rt_keyboard_latch(uint16_t cs, uint16_t ip);
@@ -332,6 +368,9 @@ void rt_key_hook(void);
 int rt_guest_vector(uint8_t vector);
 int rt_key_available(void);
 extern volatile uint32_t rt_key_polls;   /* input.c: the guest's keyboard polls */
+#if RT_KEY_WAITS
+extern volatile uint32_t rt_key_waits;   /* input.c: console reads that waited for a key */
+#endif
 /* A read that waits for a key (input.c): returns with one buffered, or stops with `what`.
  * rt_idle (rt_entry.s): one replayed interrupt of the reference's DOS idle wait at
  * RT_IDLE_SEG:RT_IDLE_OFF, RT_IDLE_DEPTH bytes below the INT 21h caller's SP (DOSBox-X's
@@ -350,6 +389,12 @@ extern uint32_t rt_pit_divisor;    /* channel 0 reload, 1..65536 */
 extern uint8_t rt_opl[256];         /* AdLib registers as written (rt_entry.s rt_out8) */
 extern uint8_t rt_opl_index;
 extern uint8_t rt_opl_keyon[9];     /* per channel: key-on edges, wrapping (FM re-hoster) */
+#if RT_OPL_CAPTURE
+/* The port's effect capture (RT_OPL_CAPTURE): while rt_sfx_capturing, rt_out8 passes each OPL
+ * data write to rt_sfx_write (index register, value) instead of the register file. */
+extern volatile uint8_t rt_sfx_capturing;
+void rt_sfx_write(uint32_t reg, uint32_t value);
+#endif
 extern uint16_t rt_deliver_cs, rt_deliver_ip;
 extern void *rt_deliver_code;
 extern uint8_t rt_sb_playing;       /* ports.c: block ends owed, raised or not; each IRQ 7 takes one */
@@ -384,7 +429,12 @@ extern struct rt_pointer rt_pointer;
 extern uint32_t rt_pointer_field;    /* rt_fields at the last present with `shown` */
 extern uint16_t rt_pointer_ds;       /* the guest's data segment, from the tracker's exit (HLE pointer_tracked); 0 before */
 extern uint8_t rt_pointer_sprite;    /* set by a platform that shows the pointer as sprites */
+#if RT_PRESENT_WINDOW
+void rt_pointer_mask(void);     /* into video memory, put back by rt_pointer_unmask */
+void rt_pointer_unmask(void);
+#else
 void rt_pointer_mask(uint8_t *frame);
+#endif
 /* Lead (pointer.c): AX=0Bh's motion (input.c), the tracker's exit (HLE pointer_tracked;
  * rt_pointer_predicted: valid, x, y the lead predicted for it, for a host harness), and at
  * the vertical blank the guest position with the motion it has not applied, `dx`, `dy` the

@@ -1,15 +1,16 @@
 /* FM re-hoster: the AdLib register file as the game wrote it (runtime.h rt_opl) ->
  * commands for the four Paula voices, once per field (PAL, or NTSC with fm_ntsc). Plain C,
  * no Amiga headers: an FM checker runs it on the host against Nuked OPL. The effect tick
- * rate is the port's (port_config.h FM_EFFECT_TICK_*). */
+ * rate is the port's (port_config.h FM_EFFECT_TICK_*, port.h lists the audio constants). */
 #ifndef RT_FM_PAULA_H
 #define RT_FM_PAULA_H
 
 #include <stdint.h>
 #include "port_config.h"
 
-#if !defined(FM_EFFECT_TICK_NUM) || !defined(FM_EFFECT_TICK_DEN) || !defined(FM_EFFECT_TAIL_TICKS)
-#error "port_config.h: FM_EFFECT_TICK_NUM, FM_EFFECT_TICK_DEN and FM_EFFECT_TAIL_TICKS are required"
+#if !defined(FM_EFFECT_TICK_NUM) || !defined(FM_EFFECT_TICK_DEN) || !defined(FM_EFFECT_TAIL_TICKS) || \
+    !defined(FM_EFFECT_TICK_HZ) || !defined(FM_EFFECT_FIXES) || !defined(FM_STATICS_ALIGNED)
+#error "port_config.h: an audio constant is missing (port.h lists them)"
 #endif
 
 #define FM_VOICES 4
@@ -55,7 +56,11 @@ struct fm_write { uint16_t tick; uint8_t reg, value; };
 #define FM_EFFECT_FADE (FM_EFFECT_RATE / 5)
 /* Bumped whenever fm_effect's output for the same input changes: it keys the
  * Amiga's cache of rendered effects (the port's audio shell). */
+#if FM_EFFECT_FIXES
+#define FM_EFFECT_VERSION 3
+#else
 #define FM_EFFECT_VERSION 2
+#endif
 uint32_t fm_effect(const uint8_t *opl, const struct fm_write *w, uint32_t n, int16_t *buf, uint32_t max,
                    uint32_t *level);
 /* Loops rendered since fm_init (cost statistics). */

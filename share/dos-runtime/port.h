@@ -11,9 +11,13 @@
  * - port_entry.i: the assembler side for rt_entry.s: the options it needs as empty macros
  *   (tested with ifmacrod), the private IRQ stack, and the high-level entries as the macros
  *   PORT_HLE_XDEF, PORT_HLE_XREF and PORT_HLE_CODE, expanded where the tree's own entries
- *   are declared and defined.
+ *   are declared and defined; optionally PORT_HLE_CALL_XDEF and PORT_HLE_CALL_CODE, entries
+ *   that run C around the guest state, expanded after the pointer's; with RT_INT67_FAST
+ *   PORT_INT67_VECTOR, the comparison of IVT 67h (-$19F(a6)) with the reference driver's
+ *   vector (cmpi.l). Only macros: a symbol defined there would change the object.
  *
- * Every name below is required: a missing one fails the build here, never a silent default.
+ * Every name below is required: a missing one fails the build here, never a silent default;
+ * the optional hooks say what their absence means.
  * A hook the port leaves off stops at run time (rt_unsupported or rt_stop), as the reference
  * surface would have no answer for it. The interface grows only through the contract doc. */
 #ifndef RT_PORT_H
@@ -35,6 +39,8 @@
  * RT_GUEST_BYTES  guest RAM (1 MiB, + the HMA with A20 on)
  * RT_EMS          1: the EMS 4.0 driver (ems.c, INT 67h, the frame at E000h); 0: none (no
  *                 driver, INT 67h unsupported, guest accesses unchecked)
+ * RT_EMS_STORE_PAGES  with RT_EMS_GUARDS: the store's pages (the first logical pages the
+ *                 game maps; mapping another stops)
  * RT_EMS_PAGES    with RT_EMS: EMS logical pages (16 KiB), the reference's free count at
  *                 the entry */
 #if !defined(RT_GUEST_BYTES) || !defined(RT_EMS)
@@ -70,7 +76,9 @@
  *                               DOS's console idle wait (input.c rt_key_wait)
  * RT_IRQ_SS, RT_IRQ_SP          the private guest stack of interrupt handlers (also in
  *                               port_entry.i as IRQ_SS, IRQ_SP)
- * RT_PIC_MASK                   the master PIC's mask */
+ * RT_PIC_MASK                   the master PIC's mask
+ * RT_UMB_MCB_OWNER, _PARAS, _NAME  optional: the MCB at RT_TOP_SEG linking to upper
+ *                               memory (none when RT_UMB_MCB_NAME is undefined) */
 #if !defined(RT_ENV_SEG) || !defined(RT_ENV_PARAS) || !defined(RT_TOP_SEG) || \
     !defined(RT_PARENT_PSP) || !defined(RT_PSP_INT22_SEG) || \
     !defined(RT_PSP_INT22_OFF) || !defined(RT_PSP_INT23_OFF) || \
@@ -98,10 +106,13 @@
  *                                     the reference leaves after it)
  *   static const struct { uint8_t vector; uint16_t seg, off; } vectors[]
  *                                     every non-null interrupt vector at the entry
- *   static const struct { uint16_t at; uint8_t n; uint8_t bytes[5]; } bda[]
- *                                     the BIOS data area's non-zero runs at the entry
+ *   static const struct { uint16_t at; uint8_t n; uint8_t bytes[N]; } bda[]
+ *                                     the BIOS data area's non-zero runs at the entry (N:
+ *                                     the longest run)
  *   static const uint8_t config_table[]  INT 15h AH=C0h's table (at RT_BIOS_CONFIG_SEG:0)
  * RT_PORT_DATA_PORTS (ports.c): the port's high-level entries' switches, if any
+ * RT_PORT_DATA_PIT (ports.c, after the PIT's state): what RT_PIT_LATCH_COUNT uses, if
+ *   anything
  * RT_PORT_DATA_VIDEO (video.c):
  *   static uint8_t attr_palette[17]   the attribute controller's palette registers and
  *                                     overscan at the launch (AX=1009h) */
@@ -147,10 +158,57 @@
  *                        from the graphics stores' marks (rt_vram_mark) and only the
  *                        32-pixel groups whose pixels changed presented
  * RT_POINTER_SPRITE      the hardware-sprite pointer (pointer.c, rt_hle_pointer_tracked)
- * RT_EMS, RT_DEV_OPL_TIMERS, RT_DEV_DSP, RT_IRQ1_GUEST, RT_OPL_ADLIB, RT_VIDEO_PLANAR and
- * RT_POINTER_SPRITE are also port_entry.i's macros when 1 (rt_entry.s cannot read this
- * header): the two must agree (scripts/lint_dos_runtime.py --port checks them).
- * The VGA register whitelist (vga.c): RT_VGA_SEQ_MEMORY_OK(v), RT_VGA_GC_MODE_OK(v),
+ * RT_DEV_VGA             the VGA's registers (vga.c: the whitelist, the CRTC start; needed
+ *                        by RT_VIDEO_PLANAR); otherwise a VGA register port stops
+ * RT_PRESENT_WINDOW      chained mode 13h presented from guest memory itself: the changed
+ *                        32-pixel groups found against a copy, the window passed to
+ *                        plat_present (the platform converts from it), the pointer masked
+ *                        into guest memory and put back (rt_pointer_unmask); otherwise
+ *                        from the persistent guest-order frame
+ * RT_FRAME_DRAWN         a mouse poll ends a frame only after a publication since the
+ *                        previous poll: a poll with nothing drawn returns at once
+ *                        (rt_frame_cap) and starts no field
+ * RT_VIDEO_IO_FLUSH      rt_video_flush outside the replay: before a platform's field task
+ *                        stops (an I/O window), the DAC and the displayed page's changed
+ *                        groups are presented
+ * RT_VIDEO_QUERIES       the launch's text mode DAC (rt_video_init) and the BIOS queries
+ *                        AH=1Ah, AX=1009h (RT_PORT_DATA_VIDEO) and AX=1015h
+ * RT_IRQ_COUNTED         the counted IRQ0 tick ring (rt_irq_post, rt_irq_more): a run of
+ *                        ticks during a long service takes two entries; otherwise the
+ *                        platform appends to rt_irq_ring and a full ring overwrites
+ * RT_DSP_OWED            IRQ 7 counts the DSP block ends it owes (rt_irq7_line, the PIC's
+ *                        mask, 22Eh acknowledging, D0h halting a block, 226h, the block's
+ *                        rate from 40h); otherwise one block at a time, its end stopping it
+ * RT_KEY_DRAIN_GUARD     the production keyboard drain leaves keys to a program's own INT
+ *                        09h handler (IRQ 1 delivers them)
+ * RT_KEY_WAITS           rt_key_waits counts console reads that waited for a key (a
+ *                        platform's key script paces on them)
+ * RT_PUSH_FRAME_SPAN     a machine service's interrupt frame stored as one span when SP
+ *                        does not wrap
+ * RT_INT67_FAST          INT 67h with the reference's driver vector takes rt_entry.s's
+ *                        short path (rt_int67_c: AX, BX and DX reloaded); needs RT_EMS and
+ *                        port_entry.i's PORT_INT67_VECTOR
+ * RT_EMS_GUARDS          the EMS model with the lazy frame and the translator's guards (ES,
+ *                        and DS in listed code; ems.c; RT_EMS_STORE_PAGES); otherwise the
+ *                        frame checked at segment loads; needs RT_EMS
+ * RT_EMS_V4_CALLS        INT 67h AH=50h (map several) and AH=53h (handle names)
+ * RT_OPL_CAPTURE         an OPL data write while rt_sfx_capturing goes to the port's
+ *                        rt_sfx_write (a port's effect capture runs its game's driver)
+ * RT_DOS_DEVICE_REFS     a close of a device handle (AUX, CON, PRN) counts down the
+ *                        reference's counts RT_DOS_DEVICE_REFS_AT_START ({AUX, CON, PRN})
+ *                        and answers AL = the count before it; otherwise it fails
+ * RT_DOS_STAMP_SP        a file's time stamp stores the nested frame's SS:SP at PSP:2Eh, as
+ *                        DOSBox-X's own INT 21h AH=2Ah/2Ch calls leave it
+ * RT_DOS_DOT_PATHS       "." and ".." path components resolved (".." above the game
+ *                        directory stops); otherwise either stops
+ * RT_DOS_READ_WORDS      AH=3Fh stores the read bytes reversed four at a time
+ * RT_DOS_FIND_DIRS       AH=4Eh/4Fh find directories (platform.h plat_file_info's attr)
+ *                        for a search that asks for them; otherwise every match is a file
+ * RT_EMS, RT_DEV_OPL_TIMERS, RT_DEV_DSP, RT_IRQ1_GUEST, RT_OPL_ADLIB, RT_VIDEO_PLANAR,
+ * RT_POINTER_SPRITE, RT_INT67_FAST, RT_EMS_GUARDS and RT_OPL_CAPTURE are also
+ * port_entry.i's macros when 1 (rt_entry.s cannot read this header): the two must agree
+ * (scripts/lint_dos_runtime.py --port checks them).
+ * The VGA register whitelist (vga.c, with RT_DEV_VGA): RT_VGA_SEQ_MEMORY_OK(v), RT_VGA_GC_MODE_OK(v),
  *   RT_VGA_GC_MISC_OK(v), RT_VGA_CRTC_MAX_SCAN_OK(v), RT_VGA_CRTC_UNDERLINE_OK(v),
  *   RT_VGA_CRTC_MODE_OK(v): the values the game writes; any other write stops. */
 #if !defined(RT_INT02_IRET) || !defined(RT_DOS_WRITE_STRING) || !defined(RT_DOS_DISK_FREE) || \
@@ -160,8 +218,30 @@
     !defined(RT_DEV_GAMEPORT) || !defined(RT_FRAME_MOUSE_POLL) || !defined(RT_FRAME_CRTC_START) || \
     !defined(RT_FRAME_UNFLIPPED_FIELDS) || !defined(RT_VIDEO_PLANAR) || !defined(RT_POINTER_SPRITE) || \
     !defined(RT_INT20_EXIT) || !defined(RT_DOS_GET_DRIVE) || !defined(RT_DOS_FREE_MEM) || \
-    !defined(RT_PIT_LATCH_ANY) || !defined(RT_OPL_ADLIB) || !defined(RT_GAMEPORT_TICKED)
+    !defined(RT_PIT_LATCH_ANY) || !defined(RT_OPL_ADLIB) || !defined(RT_GAMEPORT_TICKED) || \
+    !defined(RT_DEV_VGA) || !defined(RT_PRESENT_WINDOW) || !defined(RT_FRAME_DRAWN) || \
+    !defined(RT_VIDEO_IO_FLUSH) || !defined(RT_VIDEO_QUERIES) || !defined(RT_IRQ_COUNTED) || \
+    !defined(RT_DSP_OWED) || !defined(RT_KEY_DRAIN_GUARD) || !defined(RT_KEY_WAITS) || \
+    !defined(RT_PUSH_FRAME_SPAN) || !defined(RT_INT67_FAST) || !defined(RT_EMS_GUARDS) || \
+    !defined(RT_EMS_V4_CALLS) || !defined(RT_OPL_CAPTURE) || !defined(RT_DOS_DEVICE_REFS) || \
+    !defined(RT_DOS_STAMP_SP) || !defined(RT_DOS_DOT_PATHS) || !defined(RT_DOS_READ_WORDS) || \
+    !defined(RT_DOS_FIND_DIRS)
 #error "port_config.h: an option is missing (port.h lists them)"
+#endif
+#if RT_VIDEO_PLANAR && (!RT_DEV_VGA || RT_PRESENT_WINDOW)
+#error "RT_VIDEO_PLANAR needs RT_DEV_VGA and excludes RT_PRESENT_WINDOW"
+#endif
+#if (RT_INT67_FAST || RT_EMS_GUARDS || RT_EMS_V4_CALLS) && !RT_EMS
+#error "RT_INT67_FAST, RT_EMS_GUARDS and RT_EMS_V4_CALLS need RT_EMS"
+#endif
+#if RT_EMS_GUARDS && !defined(RT_EMS_STORE_PAGES)
+#error "RT_EMS_GUARDS needs RT_EMS_STORE_PAGES"
+#endif
+#if RT_DOS_DEVICE_REFS && !defined(RT_DOS_DEVICE_REFS_AT_START)
+#error "RT_DOS_DEVICE_REFS needs RT_DOS_DEVICE_REFS_AT_START"
+#endif
+#if RT_FRAME_CRTC_START && !RT_DEV_VGA
+#error "RT_FRAME_CRTC_START needs RT_DEV_VGA"
 #endif
 #if RT_IRQ1_GUEST && !RT_DEV_KBC
 #error "RT_IRQ1_GUEST needs RT_DEV_KBC"
@@ -178,8 +258,8 @@
 #if RT_GAMEPORT_TICKED && !RT_DEV_GAMEPORT
 #error "RT_GAMEPORT_TICKED needs RT_DEV_GAMEPORT"
 #endif
-#if !defined(RT_VGA_SEQ_MEMORY_OK) || !defined(RT_VGA_GC_MODE_OK) || !defined(RT_VGA_GC_MISC_OK) || \
-    !defined(RT_VGA_CRTC_MAX_SCAN_OK) || !defined(RT_VGA_CRTC_UNDERLINE_OK) || !defined(RT_VGA_CRTC_MODE_OK)
+#if RT_DEV_VGA && (!defined(RT_VGA_SEQ_MEMORY_OK) || !defined(RT_VGA_GC_MODE_OK) || !defined(RT_VGA_GC_MISC_OK) || \
+    !defined(RT_VGA_CRTC_MAX_SCAN_OK) || !defined(RT_VGA_CRTC_UNDERLINE_OK) || !defined(RT_VGA_CRTC_MODE_OK))
 #error "port_config.h: the VGA register whitelist is missing (port.h lists it)"
 #endif
 #define RT_OPL_BASE (RT_OPL_ADLIB ? 0x388 : 0x228)
@@ -200,6 +280,20 @@
     !defined(RT_MOUSE_POINTER_FIELDS)
 #error "port_config.h: a tuning constant is missing (port.h lists them)"
 #endif
+/* -- optional hooks ---------------------------------------------------------------------
+ * RT_FILE_READ_HOOK(p, n)  sees every block the runtime reads from the game's files (the
+ *                          executable's header, image and relocations, INT 21h AH=3Fh) in
+ *                          file order, before it reaches guest memory (a port's effect
+ *                          capture keys on the bytes); default: nothing
+ * RT_PIT_LATCH_COUNT(ch)   a latched PIT count; default plat_pit_count(ch) (a port's effect
+ *                          capture may answer its own) */
+#ifndef RT_FILE_READ_HOOK
+#define RT_FILE_READ_HOOK(p, n) ((void)0)
+#endif
+#ifndef RT_PIT_LATCH_COUNT
+#define RT_PIT_LATCH_COUNT(ch) plat_pit_count(ch)
+#endif
+
 #if RT_POINTER_SPRITE && (!defined(RT_POINTER_TRANSPARENT) || !defined(RT_POINTER_FILL) || \
                           !defined(RT_POINTER_X_LIMIT) || !defined(RT_POINTER_Y_LIMIT))
 #error "RT_POINTER_SPRITE needs RT_POINTER_TRANSPARENT, _FILL, _X_LIMIT and _Y_LIMIT"
@@ -209,7 +303,15 @@
  * FM_EFFECT_TICK_NUM, FM_EFFECT_TICK_DEN  output samples (at FM_EFFECT_RATE) per tick of
  *                               the game's sound driver, as a fraction: a prerendered
  *                               effect's writes are applied at these ticks
+ * FM_EFFECT_TICK_HZ             the driver's tick rate (a double), for the envelopes' steps
  * FM_EFFECT_TAIL_TICKS          the release tail after an effect's last write, in ticks
+ * FM_EFFECT_FIXES               1: the effect render fixes (fm_paula.c fm_effect: envelopes
+ *                               to the tick's middle and slow ones at the chip's timer,
+ *                               feedback at the chip's rate, per-tick tremolo and vibrato,
+ *                               the mix's shift by channels written, the fade and rounding;
+ *                               FM_EFFECT_VERSION 3); also port_entry.i's macro when 1, for
+ *                               fm_effect_run.s
+ * FM_STATICS_ALIGNED            1: the FM renderer's state long-aligned
  * FILE_BUFFER_BYTES             the read-ahead buffer per file handle (file_buffer.h) */
 
 #endif

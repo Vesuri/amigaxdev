@@ -154,24 +154,46 @@ static void add_key(uint16_t key)
 /* Production: every pending keyboard event (runtime.h), as interrupts at the
  * service's INT (CS:IP its return), while the BIOS's INT 09h takes them. With
  * the program's own handler installed they wait for IRQ 1 to it (machine.c
- * rt_irq1_ready, from the platform's tick). */
+ * rt_irq1_ready, from the platform's tick; RT_KEY_DRAIN_GUARD). With
+ * RT_INT67_FAST it returns how many it delivered (machine.c rt_int67_c). */
+#if RT_INT67_FAST
+uint32_t rt_keyboard_drain(uint16_t cs, uint16_t ip)
+{
+    uint32_t n = 0;
+#if RT_KEY_DRAIN_GUARD
+    if (rt_guest_vector(0x09)) {
+        return 0;
+    }
+#endif
+    while (key_head != rt_key_tail) {
+        rt_keyboard_irq(cs, ip);
+        ++n;
+    }
+    return n;
+}
+#else
 void rt_keyboard_drain(uint16_t cs, uint16_t ip)
 {
+#if RT_KEY_DRAIN_GUARD
     if (rt_guest_vector(0x09)) {
         return;
     }
+#endif
     while (key_head != rt_key_tail) {
         rt_keyboard_irq(cs, ip);
     }
 }
+#endif
 
 static void bios_key(uint8_t scan);
 
+#if RT_IRQ1_GUEST
 /* A keyboard event not yet taken (machine.c rt_irq1_ready). */
 int rt_key_pending(void)
 {
     return key_head != rt_key_tail;
 }
+#endif
 
 /* The reference BIOS's INT 09h (DOSBox-X CB_IRQ1) for one scan byte: `in
  * al,60h; mov ah,4Fh; stc; int 15h`, then the key unless the INT 15h cleared
@@ -331,6 +353,11 @@ static void bios_key(uint8_t scan)
 /* The guest's keyboard polls: INT 16h AH=01h, DOS AH=0Bh, console waits (a
  * diagnostic key script paces on them, amiga_platform.c). */
 volatile uint32_t rt_key_polls;
+#if RT_KEY_WAITS
+/* Console reads that waited for a key (rt_key_wait; a diagnostic key script's wait step
+ * paces on them). */
+volatile uint32_t rt_key_waits;
+#endif
 
 int rt_key_available(void)
 {
@@ -360,6 +387,9 @@ uint8_t rt_idle_posted;
 void rt_key_wait(const char *what, uint8_t vector, uint16_t cs, uint16_t ip)
 {
     ++rt_key_polls;
+#if RT_KEY_WAITS
+    ++rt_key_waits;
+#endif
     if (rt_key_available()) {
         return;
     }

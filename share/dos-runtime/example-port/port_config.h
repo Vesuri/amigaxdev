@@ -97,6 +97,28 @@
 #define RT_FRAME_UNFLIPPED_FIELDS 50   /* PLACEHOLDER */
 #define RT_VIDEO_PLANAR 0          /* chained mode 13h */
 #define RT_POINTER_SPRITE 0
+/* The ports' variants (port.h): the generic improvements, except the EMS ones (no EMS),
+ * the window present (a frame) and the key wait counter. */
+#define RT_DEV_VGA 1               /* the VGA registers (vga.c) */
+#define RT_PRESENT_WINDOW 0
+#define RT_FRAME_DRAWN 1
+#define RT_VIDEO_IO_FLUSH 1
+#define RT_VIDEO_QUERIES 1
+#define RT_IRQ_COUNTED 1
+#define RT_DSP_OWED 1
+#define RT_KEY_DRAIN_GUARD 1
+#define RT_KEY_WAITS 0
+#define RT_PUSH_FRAME_SPAN 1
+#define RT_INT67_FAST 0
+#define RT_EMS_GUARDS 0
+#define RT_EMS_V4_CALLS 0
+#define RT_OPL_CAPTURE 0
+#define RT_DOS_DEVICE_REFS 1
+#define RT_DOS_DEVICE_REFS_AT_START {2, 6, 2}   /* AUX, CON, PRN; PLACEHOLDER */
+#define RT_DOS_STAMP_SP 1
+#define RT_DOS_DOT_PATHS 1
+#define RT_DOS_READ_WORDS 1
+#define RT_DOS_FIND_DIRS 1
 /* The VGA registers the game writes (PLACEHOLDER: the mode set's values). */
 #define RT_VGA_SEQ_MEMORY_OK(v) ((v) == 0x0e)
 #define RT_VGA_GC_MODE_OK(v) ((v) == 0x40)
@@ -115,9 +137,12 @@
 #define RT_MOUSE_POINTER_FIELDS 25
 
 /* -- audio (audio/; PLACEHOLDER) -- */
-#define FM_EFFECT_TICK_NUM 1u
-#define FM_EFFECT_TICK_DEN 1u
-#define FM_EFFECT_TAIL_TICKS 1u
+#define FM_EFFECT_TICK_NUM 16572u   /* FM_EFFECT_RATE / FM_EFFECT_TICK_HZ */
+#define FM_EFFECT_TICK_DEN 60u
+#define FM_EFFECT_TAIL_TICKS 30u
+#define FM_EFFECT_TICK_HZ 60.0
+#define FM_EFFECT_FIXES 1          /* the effect render fixes */
+#define FM_STATICS_ALIGNED 1
 #ifndef FILE_BUFFER_BYTES
 #define FILE_BUFFER_BYTES 16384u
 #endif

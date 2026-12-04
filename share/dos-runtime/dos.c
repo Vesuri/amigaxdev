@@ -13,6 +13,12 @@
  * check: open, IOCTL 4400h and 4407h, close) */
 #define EMM_DEVICE (-2)
 #endif
+#if RT_DOS_DEVICE_REFS
+/* The device SFTs' reference counts (AUX, CON, PRN) at the entry, from the port: a close of
+ * a device handle answers AL = the count before it */
+static const uint8_t device_refs_at_start[FIRST_FILE_SFT] = RT_DOS_DEVICE_REFS_AT_START;
+static uint8_t device_refs[FIRST_FILE_SFT];
+#endif
 
 static int32_t file_of_sft[FILES];   /* platform handle per SFT entry, -1 free */
 enum file_action { FILE_NONE, FILE_READ, FILE_WRITE };
@@ -33,6 +39,12 @@ static void stamp_file(uint8_t sft)
         file_time[sft] = (uint16_t)((t / 3600 % 24) << 11 |
                                   (t / 60 % 60) << 5 | (t % 60) / 2);
         file_stamped[sft] = 1;
+#if RT_DOS_STAMP_SP
+        /* DOSBox-X takes the stamp with INT 21h AH=2Ah and 2Ch from its own stub, nested on
+         * the call's INT frame (LocalFile::UpdateLocalDateTime): DOS saves that SS:SP, one
+         * frame below the call's. */
+        wr16(lin(rt_psp(), 0) + 0x2e, (uint16_t)(rt_r.sp - 6 - 6 - 18));
+#endif
     }
 }
 
@@ -132,6 +144,11 @@ void rt_dos_init(void)
     for (int k = 0; k < FILES; ++k) {
         file_of_sft[k] = -1;
     }
+#if RT_DOS_DEVICE_REFS
+    for (int k = 0; k < FIRST_FILE_SFT; ++k) {
+        device_refs[k] = device_refs_at_start[k];
+    }
+#endif
 }
 
 static uint32_t jft(uint16_t handle)
@@ -139,7 +156,11 @@ static uint32_t jft(uint16_t handle)
     return lin(rt_psp(), 0x18) + handle;
 }
 
+#if RT_DOS_EMM_DEVICE
 static int32_t sft_file(uint16_t handle)
+#else
+static int32_t file_of(uint16_t handle)
+#endif
 {
     if (handle >= HANDLES) {
         return -1;
@@ -153,19 +174,17 @@ static int emm_device(uint16_t handle)
 {
     return sft_file(handle) == EMM_DEVICE;
 }
-#endif
 
 /* The platform file of a handle, -1 if none; on EMMXXXX0 only open, IOCTL and close
  * are modelled. */
 static int32_t file_of(uint16_t handle)
 {
-#if RT_DOS_EMM_DEVICE
     if (emm_device(handle)) {
         rt_stop("file operation on EMMXXXX0", handle, AH(rt_r.ax));
     }
-#endif
     return sft_file(handle);
 }
+#endif
 
 static void fail(uint16_t code)
 {
@@ -177,7 +196,9 @@ static void fail(uint16_t code)
  * directory at the launch; AH=3Bh changes the current one.
  * "C:\RT_PORT_DIR\DIR\NAME.EXT" -> "DIR/NAME.EXT" and "NAME.EXT" -> the
  * current directory's, upper case. Another drive, an absolute path outside the
- * game directory and "." or ".." components stop. */
+ * game directory and "." or ".." components stop; with RT_DOS_DOT_PATHS a "."
+ * component is dropped and ".." drops the one before it (".." above the game
+ * directory and a name that starts with "." still stop). */
 static char current_dir[64];    /* "" (the game directory) or "DIR" */
 
 static void path_of(uint32_t a, char *out, int size)
@@ -211,6 +232,30 @@ static void path_of(uint32_t a, char *out, int size)
             out[n++] = '/';
         }
     }
+#if RT_DOS_DOT_PATHS
+    for (uint8_t c; (c = rd8(a)) != 0 && n < size - 1; ++a) {
+        if (c == '.' && (n == 0 || out[n - 1] == '/')) {
+            uint8_t up = rd8(a + 1) == '.';
+            uint8_t end = rd8(a + 1 + up);
+            if (end != 0 && end != '\\' && end != '/') {
+                rt_stop("path component starting with .", rd8(a + 1), 0);
+            }
+            if (up) {
+                if (n == 0) {
+                    rt_stop("absolute path outside C:\\" RT_PORT_DIR, '.', 0);
+                }
+                for (--n; n && out[n - 1] != '/'; --n) {
+                }
+            }
+            a += up + (end != 0);
+            continue;
+        }
+        out[n++] = c == '\\' ? '/' : (c >= 'a' && c <= 'z') ? (char)(c - 32) : (char)c;
+    }
+    if (n && out[n - 1] == '/') {
+        --n;
+    }
+#else
     int start = n;
     for (uint8_t c; (c = rd8(a)) != 0 && n < size - 1; ++a) {
         if (c == '.' && (n == start || out[n - 1] == '/')) {
@@ -218,6 +263,7 @@ static void path_of(uint32_t a, char *out, int size)
         }
         out[n++] = c == '\\' ? '/' : (c >= 'a' && c <= 'z') ? (char)(c - 32) : (char)c;
     }
+#endif
     out[n] = 0;
 }
 
@@ -315,9 +361,13 @@ static void install(int32_t f)
         ++sft;
     }
     if (h == HANDLES || sft == FILES) {
+#if RT_DOS_EMM_DEVICE
         if (f >= 0) {
             plat_close(f);
         }
+#else
+        plat_close(f);
+#endif
         fail(4);
         return;
     }
@@ -460,6 +510,18 @@ static void close_file(void)
         return;
     }
 #endif
+#if RT_DOS_DEVICE_REFS
+    if (rt_r.bx < HANDLES && rd8(jft(rt_r.bx)) < FIRST_FILE_SFT) {
+        uint8_t sft = rd8(jft(rt_r.bx));
+        if (device_refs[sft] == 0) {
+            rt_stop("device close below its reference count", sft, rt_r.bx);
+        }
+        SET_AL(rt_r.ax, device_refs[sft]--);    /* the count before the close */
+        wr8(jft(rt_r.bx), 0xff);
+        set_cf(0);
+        return;
+    }
+#endif
     int32_t f = file_of(rt_r.bx);
     if (f < 0) {
         fail(6);
@@ -474,6 +536,21 @@ static void close_file(void)
     SET_AL(rt_r.ax, 1);         /* reference: AL = reference count before close */
     set_cf(0);
 }
+
+#if RT_DOS_READ_WORDS
+/* n bytes from s stored reversed below end: four at a time with a byte swap, then the tail
+ * bytes. */
+static void reversed(uint8_t *end, const uint8_t *s, uint32_t n)
+{
+    for (; n >= 4; n -= 4, s += 4) {
+        end -= 4;
+        *(rt_u32 *)end = __builtin_bswap32(*(const rt_u32 *)s);
+    }
+    while (n--) {
+        *--end = *s++;
+    }
+}
+#endif
 
 static void read_file(void)
 {
@@ -491,7 +568,11 @@ static void read_file(void)
     file_action[sft] = FILE_READ;
     /* Through a buffer: a short read (end of file) must leave the rest of the
      * reversed span untouched. */
+#if RT_DOS_READ_WORDS
+    static uint8_t buf[0x1000] __attribute__((aligned(4)));
+#else
     static uint8_t buf[0x1000];
+#endif
     uint32_t got = 0, want;
     int32_t n;
     do {
@@ -501,11 +582,16 @@ static void read_file(void)
             fail(5);
             return;
         }
+        RT_FILE_READ_HOOK(buf, (uint32_t)n);
+#if RT_DOS_READ_WORDS
+        reversed(rt_span_w(a + got, (uint32_t)n) + n, buf, (uint32_t)n);
+#else
         uint8_t *d = rt_span(a + got, 1);
         rt_wrote(a + got, (uint32_t)n);
         for (int32_t k = 0; k < n; ++k) {
             *d-- = buf[k];
         }
+#endif
         got += (uint32_t)n;
     } while ((uint32_t)n == want && got < rt_r.cx);
     rt_r.ax = (uint16_t)got;
@@ -842,10 +928,14 @@ static int find_next_entry(void)
         if (plat_file_info(path, &info) < 0) {
             continue;  /* gone since the snapshot */
         }
+#if RT_DOS_FIND_DIRS
         if (info.attr == 0x10 && !(rd8(dta + DTA_SATTR) & 0x10)) {
             continue;  /* a directory: only for a search that asks for them */
         }
         wr8(dta + DTA_ATTR, info.attr);  /* files archive, as AH=43h */
+#else
+        wr8(dta + DTA_ATTR, 0x20);  /* archive, as AH=43h */
+#endif
         wr16(dta + DTA_TIME, info.dos_time);
         wr16(dta + DTA_DATE, info.dos_date);
         wr32(dta + DTA_SIZE, info.size);
@@ -869,11 +959,13 @@ static void find_first(uint16_t cs, uint16_t ip)
     if (AL(rt_r.cx) & 0x08) {
         rt_unsupported("find first of a volume label", 0x21, cs, ip);
     }
+#if RT_DOS_FIND_DIRS
     for (const char *c = path; *c; ++c) {   /* the "." and ".." entries are not modelled */
         if ((AL(rt_r.cx) & 0x10) && (*c == '?' || *c == '*')) {
             rt_unsupported("directory search with a wildcard", 0x21, cs, ip);
         }
     }
+#endif
     uint16_t checked = 0;
     while (checked < SEARCH_SLOTS && searches[next_search].active) {
         next_search = (next_search + 1) % SEARCH_SLOTS;

@@ -83,6 +83,7 @@ static void exec_root(uint16_t psp_seg)
         rt_stop(RT_PORT_EXE " not found", 0, 0);
     }
     fail_read(plat_read(f, h, sizeof h), sizeof h);
+    RT_FILE_READ_HOOK(h, sizeof h);
 #define HW(o) ((uint16_t)(h[o] | h[(o) + 1] << 8))
     if (HW(0) != 0x5a4d) {
         rt_stop(RT_PORT_EXE " is not MZ", HW(0), 0);
@@ -94,11 +95,13 @@ static void exec_root(uint16_t psp_seg)
     plat_seek(f, HW(8) * 16, 0);
     uint8_t *image = rt_span_w(lin(load, 0), size);
     fail_read(plat_read(f, image, size), (int32_t)size);
+    RT_FILE_READ_HOOK(image, size);
     rt_span_order(image, size);
     plat_seek(f, HW(0x18), 0);
     for (uint16_t k = 0; k < HW(6); ++k) {
         uint8_t r[4];
         fail_read(plat_read(f, r, 4), 4);
+        RT_FILE_READ_HOOK(r, 4);
         uint32_t a = lin(load + (r[2] | r[3] << 8), r[0] | r[1] << 8);
         wr16(a, rd16(a) + load);
     }
@@ -155,13 +158,18 @@ void rt_start(uint8_t *mem)
     uint16_t psp_seg = (uint16_t)load_segment - 0x10;
     mcb(RT_ENV_SEG - 1, 'M', psp_seg, RT_ENV_PARAS, RT_PORT_MCB_NAME);
     put_bytes(lin(RT_ENV_SEG, 0), environment, sizeof environment);
-    mcb(psp_seg - 1, 'Z', psp_seg, RT_TOP_SEG - psp_seg, RT_PORT_MCB_NAME);  /* reference: no upper memory link */
+    mcb(psp_seg - 1, 'Z', psp_seg, RT_TOP_SEG - psp_seg, RT_PORT_MCB_NAME);
+#ifdef RT_UMB_MCB_NAME
+    mcb(RT_TOP_SEG, 'M', RT_UMB_MCB_OWNER, RT_UMB_MCB_PARAS, RT_UMB_MCB_NAME);  /* the link to upper memory */
+#endif
     wr8(lin(RT_MEDIA_SEG, RT_MEDIA_OFF), RT_MEDIA_BYTE);   /* drive C: media descriptor */
     wr8(lin(0xf000, 0xfffe), RT_BIOS_MODEL);       /* the BIOS model byte */
     psp(psp_seg);
     rt_dos_init();
     rt_input_init();
+#if RT_VIDEO_QUERIES
     rt_video_init();
+#endif
     exec_root(psp_seg);
     rt_set_flags_word(RT_EXEC_FLAGS);
 }
@@ -211,6 +219,16 @@ void rt_set_flags_word(uint16_t f)
 static uint16_t push_frame(uint16_t cs, uint16_t ip)
 {
     uint16_t sp = rt_r.sp;
+#if RT_PUSH_FRAME_SPAN
+    if (sp >= 6) {      /* no wrap: one span, CS:IP as one long (rd32's order) */
+        uint32_t a = lin(G_SS, (uint16_t)(sp - 6));
+        rt_frame(a, 6);
+        rt_wrote(a, 6);
+        RT_PUT16(rt_guest - a - 5, rt_flags_word());
+        RT_PUT32(rt_guest - a - 3, (uint32_t)cs << 16 | ip);
+        return (uint16_t)(sp - 6);
+    }
+#endif
     wr16(lin(G_SS, (uint16_t)(sp - 2)), rt_flags_word());
     wr16(lin(G_SS, (uint16_t)(sp - 4)), cs);
     wr16(lin(G_SS, (uint16_t)(sp - 6)), ip);
@@ -346,18 +364,47 @@ uint32_t rt_int_c(uint32_t d6, uint32_t ip)
     return 0;
 }
 
+#if RT_INT67_FAST
+/* INT 67h while vector 67h is the reference's driver (no guest handler) and no frame bench
+ * runs: rt_entry.s rt_int's short path. rt_int_c's service without the owner lookup, and
+ * DS's and SS's pages (rt_ems_segments) only when one may address the frame: rt_int67
+ * changes no segment, and its maps expose the pages DS and SS meet (map_slot). Returns 0
+ * when the service changed no guest register but AX, BX and DX (rt_entry.s then reloads
+ * only AX-BX), 1 after keyboard interrupts ran at the INT (all of them reloaded). */
+uint32_t rt_int67_c(uint32_t d6, uint32_t ip)
+{
+    uint16_t cs = (uint16_t)(d6 >> 16);
+    uint32_t full = 0;
+#ifndef RT_SYNC
+    if (G_IF && !rt_irq0_running) {     /* as rt_int_c */
+        full = rt_keyboard_drain(cs, (uint16_t)ip) != 0;
+    }
+#endif
+    push_frame(cs, (uint16_t)ip);
+    rt_int67();
+    if (G_DS > 0xd000 || G_SS > 0xd000) {
+        rt_ems_segments();
+    }
+    return full;
+}
+#endif
+
 /* -- timer ------------------------------------------------------------ */
 
 /* Hardware interrupts posted by the platform (vector 08h tick, 09h key make,
  * 89h key break), taken in order at poll points while the guest has IF set. */
 volatile uint8_t rt_irq_ring[RT_IRQ_RING];
+#if RT_IRQ_COUNTED
 volatile uint16_t rt_irq_more[RT_IRQ_RING];    /* runtime.h: ticks counted onto an 08h entry */
 volatile uint32_t rt_irq_counted;               /* ticks counted onto an entry (fixtures) */
+#endif
 volatile uint8_t rt_irq_tail;
 volatile uint8_t rt_irq_pending;
 static uint8_t irq_head;
+#if RT_IRQ_COUNTED
 static const char *irq_stop_what;   /* a stop raised inside rt_irq_interrupt or a post */
 static uint32_t irq_stop_a, irq_stop_b;
+
 
 /* The oldest posted vector, taken: a tick entry with ticks counted onto it
  * gives one of them and stays (runtime.h rt_irq_more). Only the head entry is
@@ -393,6 +440,9 @@ void rt_irq_post(uint8_t vector)
         ++rt_irq_tail;
     }
 }
+#else
+#define irq_take() rt_irq_ring[irq_head++ % RT_IRQ_RING]
+#endif
 
 /* -- frame bench (runtime.h) ------------------------------------------------ */
 
@@ -409,7 +459,9 @@ static void bench_post(void)
         return;
     }
     while (bench_due && (uint8_t)(rt_irq_tail - irq_head) < RT_IRQ_RING) {
+#if RT_IRQ_COUNTED
         rt_irq_more[rt_irq_tail % RT_IRQ_RING] = 0;   /* the bench appends, never counts */
+#endif
         rt_irq_ring[rt_irq_tail % RT_IRQ_RING] = 8;
         ++rt_irq_tail;
         --bench_due;
@@ -524,6 +576,11 @@ volatile uint8_t rt_irq_interrupting;    /* inside rt_irq_interrupt (rt_stop) */
 /* IRQ0 deliveries: guest handler runs (both entries) and BIOS ticks, for
  * fixtures comparing them with the ticks the platform posted or ran. */
 volatile uint32_t rt_irq0_runs, rt_irq0_bios;
+#if !RT_IRQ_COUNTED
+static const char *irq_stop_what;   /* a stop raised inside rt_irq_interrupt */
+static uint32_t irq_stop_a, irq_stop_b;
+#endif
+
 /* G_IRQ and rt_irq_pending from what is left: cleared before the ring is
  * read (a post in between raises both again); with IF = 0 nothing is taken,
  * so G_IRQ waits for IF. */
@@ -569,10 +626,14 @@ uint32_t rt_irq_c(uint32_t d6, uint32_t ip)
             if (!rt_sb_playing) {
                 rt_stop("IRQ 7 without a DSP block playing (CS, IP)", cs, ip);
             }
+#if RT_DSP_OWED
             if (rt_pic_masked(7)) {
                 rt_stop("IRQ 7 taken while the PIC masks it (CS, IP)", cs, ip);
             }
             --rt_sb_playing;
+#else
+            rt_sb_playing = 0;
+#endif
         }
 #endif
         if (vector == 8 && guest_vector(vector)) {
@@ -620,6 +681,9 @@ uint8_t rt_irq_saved[RT_STATE_BYTES + sizeof(struct rt_regs)];
 
 void rt_irq0_enter(void)
 {
+#if RT_EMS_GUARDS
+    rt_ems_irq_enter();
+#endif
     deliver(8, RT_IRQ_SS, RT_IRQ_SP);
     G_IRQ = 0;
     rt_irq0_running = 1;
@@ -646,7 +710,11 @@ int rt_irq0_take(void)
             rt_irq_ring[irq_head % RT_IRQ_RING] != 8) {
         return 0;
     }
+#if RT_IRQ_COUNTED
     irq_take();
+#else
+    ++irq_head;
+#endif
     rt_irq_pending = irq_head != rt_irq_tail;
     return 1;
 }
@@ -659,6 +727,7 @@ int rt_irq0_take(void)
  * must be in the translator's interrupt-footprint proof, which bounds what they
  * read of the interrupted state. */
 volatile uint32_t rt_irq7_runs;
+#if RT_DSP_OWED
 volatile uint8_t rt_irq7_line;
 
 int rt_irq7_ready(void)
@@ -666,11 +735,25 @@ int rt_irq7_ready(void)
     return rt_irq7_line && rt_sb_playing && !rt_pic_masked(7) && G_IF && !rt_irq0_running && !rt_irq_mask && !rt_opl_pair &&
            !rt_irq_hold && irq_head == rt_irq_tail && !rt_bench && guest_vector(0x0f);
 }
+#else
+int rt_irq7_ready(void)
+{
+    return rt_sb_playing && G_IF && !rt_irq0_running && !rt_irq_mask && !rt_opl_pair &&
+           !rt_irq_hold && irq_head == rt_irq_tail && !rt_bench && guest_vector(0x0f);
+}
+#endif
 
 void rt_irq7_enter(void)
 {
+#if RT_DSP_OWED
     rt_irq7_line = 0;
     --rt_sb_playing;            /* rt_irq7_ready: at least one owed */
+#else
+    rt_sb_playing = 0;
+#endif
+#if RT_EMS_GUARDS
+    rt_ems_irq_enter();
+#endif
     deliver(0x0f, RT_IRQ_SS, RT_IRQ_SP);
     G_IRQ = 0;
     rt_irq0_running = 1;
@@ -707,7 +790,9 @@ void rt_irq1_enter(void)
 /* After the restore: re-arm from what is posted (runtime.h). */
 void rt_irq0_leave(void)
 {
-#if RT_EMS
+#if RT_EMS_GUARDS
+    rt_ems_irq_leave();     /* the interrupted DS and SS are back: their frame pages as they were */
+#elif RT_EMS
     rt_ems_segments();      /* the interrupted ES, DS and SS are back; maps may have run */
 #endif
     rt_irq0_running = 0;
