@@ -43,6 +43,7 @@ from .flags import ALL, plan, transfer
 from .lower import GREG, LOADSEG, MIRROR, Ctx, LowerError, hx
 
 M = image.M
+V = port.variant
 # annotations/modules.csv: each module's label tag, and each loaded driver's run-time
 # paragraph above the load segment (measured; a driver elsewhere matches no row and stops)
 TAG = {r["module"]: r["tag"] for r in image.rows("modules.csv")}
@@ -53,9 +54,17 @@ RET, UNKNOWN, SMC = "ret", "unknown", "smc"
 TERMINAL = {"jmp", "jmpf", "ret", "retf", "iret", "hlt"}
 RUNTIME = ("rt_int", "rt_irq", "rt_fault", "rt_halt", "rt_trap", "rt_in8", "rt_in16", "rt_out8", "rt_out16",
            "rt_ret_mismatch", "rt_ret_far_mismatch", "rt_dispatch_near", "rt_dispatch_far", "rt_stop_unknown",
-           "rt_vram_mark", "rt_vdrv_depth", "rt_vdrv_return", "rt_irq_pending", "rt_ems_seg",
-           "rt_irq_hold", "rt_ega_read8", "rt_ega_read16", "rt_ega_write8", "rt_ega_write16", "rt_ega_string",
-           "rt_vga_plane1", "rt_vga_blocks", "rt_vga_dirty")
+           "rt_vram_mark", "rt_vdrv_depth", "rt_vdrv_return", "rt_irq_pending")
+# the EMS model's entries (lower.py putseg, ems_guard, ems_exit)
+if port.OPTIONS["ems"] == "es-guard":
+    RUNTIME += ("rt_ems_es", "rt_ems_seg", "rt_ems_restore", "rt_ems_ds", "rt_ems_ds_leave", "rt_irq_hold",
+                "rt_ems_es_miss", "rt_ems_ds_miss", "rt_ems_cache_es", "rt_ems_cache_ds")
+else:
+    RUNTIME += ("rt_ems_seg", "rt_irq_hold")
+# the VGA device lowering's (lower.py ega_*, vga_byte)
+if port.variant("vga_xrefs"):
+    RUNTIME += ("rt_ega_read8", "rt_ega_read16", "rt_ega_write8", "rt_ega_write16", "rt_ega_string",
+                "rt_vga_plane1", "rt_vga_blocks", "rt_vga_dirty")
 # G3 native replacements (annotations/hle.csv): runtime service rt_hle_<service>
 # at a range's first instruction; NE skips the range to the instruction after
 # `last`, EQ runs the guest code. `args`: up to two guest word registers, in
@@ -83,7 +92,8 @@ VRAM_MODULES: tuple[str, ...] = tuple(port.get("VRAM_MODULES"))
 # The assembler symbol a sync build defines (port.SYNC_SYMBOL)
 SYNC_SYMBOL = port.get("SYNC_SYMBOL")
 # The EMS option: ES, DS and SS loads checked against the page frame (lower.putseg)
-EMS = bool(port.OPTIONS["ems"])
+EMS = port.OPTIONS["ems"]
+EMS_GUARD = EMS == "es-guard"
 
 
 def retried(i) -> bool:
@@ -172,12 +182,16 @@ def poll_stub(lab: str, ip: int, cs: str, always: bool = False, loop: bool = Fal
 RM = "__ret_mismatch"
 RMF = "__ret_far_mismatch"
 NEAR = 96  # estimated bytes within which bne.s is chosen (real 0.69-1.18x; reach 126)
+# estimated bytes within which .w is chosen (real at most 1.18x; reach 32767), else .l:
+# a copy can lie more than 32 KB from its exact code (variant far_branches)
+FAR = 24000 if port.variant("far_branches") else None
 SIZED = ".?"  # a guarded copy's branch, sized at the end of module_text (same rule)
 
 
 def size_branches(lines: list[str]) -> None:
     """Resolve SIZED branches to .s within NEAR estimated bytes of their label,
-    else .w (vasm runs out of passes relaxing them itself)."""
+    else .w, or with FAR .w within FAR and else .l (vasm runs out of passes relaxing
+    them itself)."""
     at, pos = {}, [0]
     for x in lines:
         if not x.startswith("\t"):
@@ -186,7 +200,7 @@ def size_branches(lines: list[str]) -> None:
     for k, x in enumerate(lines):
         if SIZED + " " in x:
             dist = abs(pos[at[x.split()[-1]]] - pos[k])
-            lines[k] = x.replace(SIZED, ".s" if dist <= NEAR else ".w")
+            lines[k] = x.replace(SIZED, ".s" if dist <= NEAR else ".w" if FAR is None or dist <= FAR else ".l")
 
 
 UNCONDITIONAL = re.compile(r"^\t(bra\S*|jmp|rts|rte)(\s|$)")
@@ -389,6 +403,21 @@ def est_bytes(line: str) -> int:
     return n
 
 
+# Lowering counters gen.py audits (tests/audit.csv). audit_copies_apart: a guarded copy
+# lowers guest instructions the exact code lowers too: its counts stay out of the totals,
+# and a copy may hold no audited event its exact instruction lacks ("guarded copy audit
+# excess").
+LOWER_AUDITED = ("spill", "full-flag materialization", "PF store", "AF store", "dispatcher exit",
+                 "stop_unknown site")
+
+
+def copy_audit_excess(exact: dict, copies: dict) -> int:
+    """Audited events in copies beyond their exact instruction's: `exact` maps
+    (mod, off) and `copies` (mod, off, comp) to Counters of LOWER_AUDITED."""
+    return sum(max(0, n - exact.get(k[:2], Counter())[c])
+               for k, st in copies.items() for c, n in st.items())
+
+
 def copy_label(mod: str, off: int) -> str:
     """The instruction in its BP component's guarded copy."""
     return f"{TAG[mod]}_{off:05X}_bp"
@@ -426,6 +455,35 @@ def cs_slot(o) -> str:
 def cell_label(o, k: int | None) -> str:
     """A stub cell: entry k (`CD 3F off 00` / `EA off seg`) or the header (k None)."""
     return f"{TAG[M.ROOT]}_{o.stub + (0 if k is None else 0x20 + 5 * k):05X}_cell"
+
+
+EMS_RESTORE_CONTROL = ("call", "callf", "ret", "int", "int3", "into", "loop", "loope", "loopne", "hlt")
+
+
+def ems_restore_problem(u, off: int) -> str | None:
+    """An ems-ds.csv restore row is a POP DS whose straight-line run to its far
+    exit (IRET, JMPF, RETF) or to the next DS load accesses nothing through DS,
+    so the pages of the DS it loads are not needed before the handler returns
+    (the runtime's rt_ems_restore, whose condition is that the POP runs inside the
+    timer handler with the DS the handler interrupted; the exit's target is the
+    row's reason). None, or what fails."""
+    i = u.insns.get(off) if u else None
+    if i is None or i.op != "pop" or getattr(i.operands[0], "name", None) != "ds":
+        return f"is no POP DS: {i}"
+    at = off
+    while True:
+        at += i.size
+        i = u.insns.get(at)
+        if i is None:
+            return f"has no instruction at +{at:05X} before its exit"
+        if i.op in ("movs", "cmps", "lods", "outs", "xlat") and (i.seg or "ds") == "ds" or any(
+                isinstance(o, Mem) and o.seg == "ds" for o in i.operands):
+            return f"accesses DS at +{at:05X} ({i}) before its exit"
+        if i.op in ("iret", "jmpf", "retf") or i.op == "lds" or i.op in ("pop", "mov") and \
+                getattr(i.operands[0], "name", None) == "ds":
+            return None
+        if i.op.startswith("j") or i.op in EMS_RESTORE_CONTROL:
+            return f"transfers at +{at:05X} ({i}) before its exit"
 
 
 class Program:
@@ -508,8 +566,33 @@ class Program:
         self.far_rows = {(m, o) for m, o, why in seeds if not self.near_only(why)}
         # PUSHF ... POPF pairs that only save and restore FLAGS (annotations/flags.csv):
         # the save reads what is live after the restore.
-        self.saves = {(r["module"], int(r["save"], 16)): (r["module"], int(r["restore"], 16))
-                      for r in image.rows("flags.csv")}
+        self.saves = {}
+        for r in image.rows("flags.csv"):
+            mod, save, restore = r["module"], int(r["save"], 16), int(r["restore"], 16)
+            u = self.units.get(mod)
+            si, ri = (u.insns.get(save), u.insns.get(restore)) if u else (None, None)
+            if si is None or si.op != "pushf" or ri is None or ri.op != "popf":
+                raise LowerError(f"flags.csv: {mod}+{save:05X}..{restore:05X} is no PUSHF ... POPF")
+            if (mod, save) in self.saves:
+                raise LowerError(f"flags.csv: {mod}+{save:05X} has two rows (one restore a save)")
+            self.saves[(mod, save)] = (mod, restore)
+        # es-guard EMS: code whose DS accesses are guarded, and restores of the
+        # interrupted DS (annotations/ems-ds.csv; lower.py ems_guard, putseg)
+        self.ems_ds: dict[str, list[tuple[int, int]]] = {}
+        self.ems_restores: set[tuple[str, int]] = set()
+        for r in image.rows("ems-ds.csv"):
+            if not EMS_GUARD:
+                raise LowerError("ems-ds.csv: DS guards need the es-guard EMS option")
+            first, last = int(r["first"], 16), int(r["last"], 16)
+            if r["kind"] == "restore":
+                if first != last:
+                    raise LowerError(f"ems-ds.csv: {r['module']}+{first:05X} restore is one instruction")
+                self.ems_restores.add((r["module"], first))
+            elif r["kind"] == "guard":
+                self.ems_ds.setdefault(r["module"], []).append((first, last))
+            else:
+                raise LowerError(f"ems-ds.csv: kind {r['kind']!r}")
+        self.check_ems_restores()
         self.hle: dict[tuple[str, int], tuple[tuple[str, int], str]] = {}
         self.hle_args: dict[tuple[str, int], list[str]] = {}
         self.compute_rows: set[tuple[str, int]] = set()
@@ -607,6 +690,11 @@ class Program:
         walks = {k: v for k, v in image.walk_forms().items() if k[0] in image.SCOPE}
         self.smc_forms = {k: v for k, v in walks.items() if set(v) <= set(smc.FORMS)}
         self.smc_cells = {k: v for k, v in walks.items() if k not in self.smc_forms}
+        # smc_form_switch: those regions are a switch over their whole-instruction forms
+        # (smc_switch_text) instead of an exact walk
+        self.smc_switch = {}
+        if V("smc_form_switch"):
+            self.smc_switch, self.smc_cells = self.smc_cells, {}
         for mod, off in self.vga_sites:
             u = self.units.get(mod)
             if u is None or (off not in u.insns and not any(
@@ -682,6 +770,8 @@ class Program:
         self.live_out: dict = {}
         self.fused_jumps: dict = {}    # conditional label -> removed direct JMP
         self.ccr_only: dict = {}    # label -> live flags only the CCR holds there
+        self.audit_exact: dict = {}  # audit_copies_apart: (mod, off) -> LOWER_AUDITED events in the exact code
+        self.audit_copies: dict = {}  # (mod, off, comp) -> the same in a guarded copy
         self.ret_of: dict = {}
         self.returns()
         for n, site, targets in self.calls:   # `push cs; call near`: its callee returns far
@@ -756,12 +846,6 @@ class Program:
         if rem or not 0 <= k < len(o.entries):
             raise LowerError(f"{mod}+{off:05X}: no stub cell")
         return stub_seg(o), off - o.stub, cell_label(o, k)
-
-    def static_cs(self, mod: str, off: int) -> str:
-        cs_e, slot = self.cs_of(mod, off)
-        if slot:
-            raise LowerError(f"{mod}+{off:05X}: an HLE row in overlay code (dynamic CS)")
-        return cs_e
 
     def cs_of(self, mod: str, off: int) -> tuple[str, str]:
         """(CS expression, dynamic CS slot or "") of the instruction at mod+off."""
@@ -1256,7 +1340,23 @@ class Program:
         i = self.units[mod].insns[off]
         spans = [(lo, hi) for m, lo, hi in self.smc_operands
                  if m == mod and hi >= off and lo < off + i.size]
+        if spans and V("smc_operand_cs_load"):
+            return self.operand_cs_load(mod, off, i, spans)
         return self.rt_operands(mod, off, i, spans) if spans else i
+
+    def operand_cs_load(self, mod: str, off: int, i, spans):
+        """smc_operand_cs_load: a run-time immediate of a mov, read as `mov r, cs:[the
+        immediate's offset]` (same size and flags)."""
+        for lo, hi in spans:
+            w = hi - lo + 1
+            if i.op != "mov" or len(i.operands) != 2 or not hasattr(i.operands[1], "value") \
+                    or lo != off + i.size - w or w * 8 != i.operands[0].width:
+                raise LowerError(f"{mod}+{off:05X}: run-time operand {mod}+{lo:05X} is not "
+                                 f"the immediate of a mov ({i})")
+            u = self.units[mod]
+            return dataclasses.replace(i, operands=(i.operands[0], Mem(
+                i.operands[0].width, "cs", None, None, u.ip_of(off) + i.size - w, True)))
+        return i
 
     def rt_operands(self, mod: str, off: int, i, spans):
         """`i` at mod+off with each run-time byte span replaced: its immediate
@@ -1297,10 +1397,54 @@ class Program:
                                  f"is neither its immediate nor a direct displacement")
         return dataclasses.replace(i, operands=tuple(ops))
 
+    def ems_guarded(self, mod: str, off: int) -> bool:
+        return any(lo <= off <= hi for lo, hi in self.ems_ds.get(mod, ()))
+
+    def ems_whole(self, mod: str) -> bool:
+        """A guard range covers every instruction of the module (a driver): its
+        near and indirect near transfers stay in its own CS, so inside."""
+        u = self.units[mod]
+        return any(lo <= min(u.insns) and max(u.insns) <= hi for lo, hi in self.ems_ds.get(mod, ()))
+
+    def check_ems_restores(self) -> None:
+        """ems-ds.csv restore rows (ems_restore_problem), outside guarded code."""
+        for mod, off in sorted(self.ems_restores):
+            problem = ems_restore_problem(self.units.get(mod), off)
+            if problem is None and self.ems_guarded(mod, off):
+                problem = "lies in guarded code"
+            if problem:
+                raise LowerError(f"ems-ds.csv: {mod}+{off:05X} restore {problem}")
+
+    def ems_ctx(self, mod: str, off: int, i, cs: int) -> dict:
+        """ems-ds.csv: listed code guards its DS accesses and checks DS at every
+        transfer that may leave it (lower.py EMS_EXITS, ems_exit). A near RET in
+        listed code returns inside it, so no near call from outside enters it and
+        no direct near transfer leaves it; an indirect near transfer is refused
+        but in a range that covers its whole module. Jumps in are safe: the pages
+        of a DS at the frame are live outside, or guarded."""
+        u = self.units[mod]
+        guarded = self.ems_guarded(mod, off)
+        if i.operands and isinstance(i.operands[0], Rel):
+            inside = self.ems_guarded(mod, u.off_of(cs, i.operands[0].target))
+            if guarded and not inside or i.op == "call" and inside and not guarded:
+                raise LowerError(f"ems-ds.csv: {mod}+{off:05X} {i} "
+                                 f"{'leaves' if guarded else 'enters'} the guarded code")
+        if guarded and i.op in ("jmp", "call") and not isinstance(i.operands[0], Rel) \
+                and not self.ems_whole(mod):
+            raise LowerError(f"ems-ds.csv: {mod}+{off:05X} indirect {i} in guarded code")
+        far_inside = False
+        if guarded and i.op in ("callf", "jmpf") and isinstance(i.operands[0], Far) \
+                and i.operands[0].seg == cs:
+            far_inside = self.ems_guarded(mod, u.off_of(cs, i.operands[0].off))
+        exit_after = guarded and any(hi == off for lo, hi in self.ems_ds[mod])
+        return dict(ems_ds=guarded, ems_far_inside=far_inside, ems_exit_after=exit_after,
+                    ems_restore=(mod, off) in self.ems_restores)
+
     def ctx(self, mod: str, off: int, stats: Counter, insn=None) -> Ctx:
         u = self.units[mod]
         i = insn or u.insns[off]
         cs = u.cs[off] if off in u.cs else u.segment(off)
+        ems = self.ems_ctx(mod, off, i, cs) if EMS_GUARD else {}
 
         def near(ip):
             t = u.off_of(cs, ip)
@@ -1365,7 +1509,7 @@ class Program:
                                             for lo, hi in smc_t)),
                    code_regions=() if slot else self.code_regions(cs), seg_limit=self.smc_limit,
                    seg_repeat=label(mod, off) in self.seg_repeat,
-                   program=True, vram=mod in VRAM_MODULES, ems=EMS, ega=(mod, off) in self.vga_sites,
+                   program=True, vram=mod in VRAM_MODULES, ems=bool(EMS), **ems, ega=(mod, off) in self.vga_sites,
                    far_return=i.op == "call" and (mod, off) in self.far_calls,
                    jump_return=(mod, off) in self.jump_returns,
                    push_call=(mod, off) in self.push_calls,
@@ -1485,7 +1629,7 @@ class Program:
                 _, service = self.hle[row]
                 if row in self.compute_entries:
                     lines.append(f"\tmoveq #{index},d7")
-                lines += compute.hook(service, f"{lab(mod, o)}_cx", self.static_cs(mod, o))
+                lines += compute.hook(service, f"{lab(mod, o)}_cx", *self.cs_of(mod, o))
                 targets = [self.compute_resume(x, f"{lab(mod, o)}_cr{k}", stubs)
                            for k, x in enumerate(resumes)]
                 stubs += compute.resume_dispatch(f"{lab(mod, o)}_cx", targets, hx(u.ip_of(o)))
@@ -1494,7 +1638,7 @@ class Program:
                 resume, service = self.hle[(mod, o)]
                 if (mod, o) in self.compute_rows:
                     target = self.compute_resume(resume, f"{lab(mod, o)}_cr", stubs)
-                    lines += compute.hook(service, target, self.static_cs(mod, o))
+                    lines += compute.hook(service, target, *self.cs_of(mod, o))
                 else:
                     lines += [f"\tmove.w {GREG[a]},{d}" for a, d in zip(self.hle_args[(mod, o)], ("d7", "d6"))]
                     lines += [f"\tjsr {service}", f"\tbne {label(*resume)}"]
@@ -1524,7 +1668,16 @@ class Program:
             stubs += lw.cold
             if lw.ccr_only:
                 self.ccr_only[lab(mod, o)] = set(lw.ccr_only)
-            stats.update(lw.stats)
+            if port.variant("audit_copies_apart"):
+                audited = Counter({c: lw.stats[c] for c in LOWER_AUDITED if lw.stats[c]})
+                if comp is None:
+                    self.audit_exact[(mod, o)] = audited
+                    stats.update(lw.stats)
+                else:
+                    self.audit_copies[(mod, o, comp)] = audited
+                    stats.update(lw.stats - audited)
+            else:
+                stats.update(lw.stats)
             f = self.fall.get((mod, o))
             if comp is None and (mod, o) in self.guard_at:
                 k = self.guard_at[(mod, o)]
@@ -1686,6 +1839,42 @@ class Program:
         cold += [f"{lab}x:", f"\tmove.l #{hx(ip)},d7", f"\tmove.l #{cs_e},d6", "\tjmp rt_stop_unknown"]
         stats["self-modified guard"] += 1
         return hot, cold
+
+    def smc_switch_text(self, mod: str, off: int, lo: int, hi: int, stats: Counter) -> list[str]:
+        """smc_form_switch: a self-modified region whose listed forms are whole
+        instructions: compare the region's bytes in guest RAM with each form and run that
+        form's lowering (a leader: flags from the state block; every flag live after
+        it); no form matches: stop."""
+        if off != lo:
+            raise LowerError(f"{mod}+{off:05X}: entry inside self-modified region {mod}+{lo:05X}")
+        u = self.units[mod]
+        cs_e, slot = self.cs_of(mod, lo)
+        if slot:
+            raise LowerError(f"{mod}+{lo:05X}: self-modified region in overlay code")
+        lab = smc_label(mod, lo)
+        out = [f"{lab}:\t; self-modified code (D16): one of its listed forms"]
+        cold = []
+        for k, form in enumerate(self.smc_switch[(mod, lo, hi)]):
+            code = bytes.fromhex(form)
+            i = decode(code, u.ip_of(lo))
+            if i.size != hi - lo + 1:
+                raise LowerError(f"{mod}+{lo:05X}: form {form} does not fill its region")
+            nxt = f"{lab}_f{k + 1}"
+            for p, b in enumerate(code):
+                out += [f"\tcmp.b #{hx(b)},{byte_at(lin_expr(cs_e, u.ip_of(lo) + p))}", f"\tbne {nxt}"]
+            lw, = plan([i], [set(ALL)], {0}, lambda _: self.ctx(mod, lo, stats, insn=i), program=True)
+            out += [f"{lab}_{form}:\t; {i}"] + lw.out
+            if i.op not in TERMINAL:
+                t = (mod, u.off_of(u.segment(lo), i.next_ip))
+                if t[1] not in u.insns:
+                    raise LowerError(f"{mod}+{lo:05X}: form {form} falls into no instruction")
+                out.append(f"\tbra {label(*t)}")
+            cold += lw.cold
+            stats.update(lw.stats)
+            out.append(f"{nxt}:")
+        out += [f"\tmove.l #{hx(u.ip_of(lo))},d7", f"\tmove.l #{cs_e},d6", "\tjmp rt_stop_unknown"]
+        stats["self-modified switch"] += 1
+        return out + cold
 
     def cells_text(self, mod: str, lo: int, hi: int, forms: list[str], stats: Counter) -> list[str]:
         """The exact walk over a region's listed cells (smc.cells): each cell's
@@ -1850,6 +2039,10 @@ class Program:
             lines += mismatch_stub(here, marker == RMF)
             tramps += 1
         for off in sorted(u.smc_entries):
+            sw = next(((lo, hi) for m, lo, hi in self.smc_switch if m == mod and lo <= off <= hi), None)
+            if sw is not None:
+                lines += self.smc_switch_text(mod, off, *sw, stats)
+                continue
             lo, _ = self.region(mod, off)
             lines += [f"{smc_label(mod, off)}:\t; self-modified code (D16)",
                       f"\tmove.l #{hx(u.ip_of(off))},d7", f"\tbra {walk_label(mod, lo)}"]
@@ -1910,7 +2103,12 @@ class Program:
         drop_next_branches(lines, stats)
         align(lines, self.align, stats)
         size_branches(lines)
-        split_sections(lines, TAG[mod], stats)
+        if port.variant("code_sections"):
+            split_sections(lines, TAG[mod], stats)
+        if port.variant("audit_copies_apart"):
+            mine = {k: v for k, v in self.audit_copies.items() if k[0] == mod}
+            stats["guarded copy audit excess"] += copy_audit_excess(self.audit_exact, mine)
+            stats["audited events in guarded copies"] += sum(sum(v.values()) for v in mine.values())
         stats["guest instructions"] += len(u.insns)
         stats["68k lines"] += sum(1 for x in lines if x.startswith("\t"))
         return lines, stats

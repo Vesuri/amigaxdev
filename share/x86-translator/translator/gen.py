@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -150,8 +151,8 @@ def pad(texts: dict[str, list[str]], stats: Counter) -> None:
         for _ in range(PAD_ROUNDS):
             for f, lines in texts.items():
                 (Path(tmp) / f).write_text("\n".join(lines) + "\n")
-            subprocess.run([VASM, "-quiet", "-m68020", "-Felf", "-x", "-nowarn=62", "-o", "p.o",
-                            "program.s"], cwd=tmp, check=True)
+            if widen_out_of_range(texts, tmp, stats):
+                continue
             at = symbols((Path(tmp) / "p.o").read_bytes())
             shift, off = 0, 0
             for f, k, r in sorted(marks, key=lambda m: at[label[m[:2]]]):
@@ -167,6 +168,95 @@ def pad(texts: dict[str, list[str]], stats: Counter) -> None:
             raise RuntimeError(f"alignment did not converge after {PAD_ROUNDS} assemblies")
     stats["aligned label"] = len(marks)
     stats["alignment missed"] = off
+
+
+OUT_OF_RANGE = re.compile(r'^error 2029 in line (\d+) of "([^"]+)": branch destination out of range')
+WIDER = {".s": ".w", ".w": ".l"}
+
+
+def widen_out_of_range(texts: dict[str, list[str]], tmp: str, stats: Counter) -> bool:
+    """Assemble the production image in tmp; widen each sized branch vasm reports out
+    of range (the pads grew the gap past the sync image's size) one step. True when
+    one was widened (assemble again); a failure of any other kind raises."""
+    r = subprocess.run([VASM, "-quiet", "-m68020", "-Felf", "-x", "-nowarn=62", "-o", "p.o",
+                        "program.s"], cwd=tmp, capture_output=True, text=True)
+    if r.returncode == 0:
+        return False
+    hits = [OUT_OF_RANGE.match(x) for x in r.stdout.splitlines() + r.stderr.splitlines()]
+    hits = [h for h in hits if h]
+    widened = 0
+    for h in hits:
+        lines, k = texts.get(h.group(2)), int(h.group(1)) - 1
+        m = SIZED.match(lines[k]) if lines is not None and k < len(lines) else None
+        if m and m.group(2) in WIDER:
+            lines[k] = f"\t{m.group(1)}{WIDER[m.group(2)]}{m.group(3)}"
+            widened += 1
+    if not hits or widened != len(hits):
+        sys.stderr.write(r.stdout + r.stderr)
+        raise subprocess.CalledProcessError(r.returncode, r.args)
+    stats["branch widened across a pad"] += widened
+    return True
+
+
+SIZED = re.compile(r"^\t(b(?:ra|eq|ne|lt|gt|le|ge|cc|cs|hi|ls|mi|pl|vc|vs))(\.[sw])(\s.*)$")
+UNSIZED = re.compile(r"^\t(b(?:ra|eq|ne|lt|gt|le|ge|cc|cs|hi|ls|mi|pl|vc|vs))\s+([\w.]+)\s*(;.*)?$")
+LISTED = re.compile(r"^[0-9A-F]{2}:[0-9A-F]{8} ([0-9A-F]+)\s+(\d+): ")
+SUFFIX = {2: ".s", 4: ".w", 6: ".l"}
+
+
+def sync_only_gap(lines: list[str], k: int, target: str) -> bool:
+    """Only sync-image blocks, labels and comments lie between line k and `target`'s
+    label, and at least one block: production branches to the next line there."""
+    j, sync = k + 1, False
+    while j < len(lines):
+        x = lines[j].strip()
+        if x == f"ifd {emit.SYNC_SYMBOL}":
+            while j < len(lines) and lines[j].strip() != "endif":
+                j += 1
+            j, sync = j + 1, True
+            continue
+        if not emit.skippable(lines[j]):
+            return False
+        if emit.LABEL_ONLY.match(lines[j]) and lines[j].split(":")[0] == target:
+            return sync
+        j += 1
+    return False
+
+
+def sync_sizes(texts: dict[str, list[str]], modules: list[str], stats: Counter) -> None:
+    """Give each unsized branch of the module texts the size vasm chooses for it in
+    the sync image, so production assembles with fixed branch sizes: vasm 1.9 can run
+    out of passes sizing the production image (large modules with guarded copies),
+    while the sync image converges. Production removes only
+    sync-image code (`ifd` the sync symbol), so its distances are no longer and each size
+    stays in range; the sync image assembles as vasm sized it. Left unsized: a branch
+    vasm dropped (no bytes) and one whose gap is sync-only (production: next line)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        for f, lines in texts.items():
+            (Path(tmp) / f).write_text("\n".join(lines) + "\n")
+        subprocess.run([VASM, "-quiet", "-m68020", "-Felf", "-x", "-nowarn=62", f"-D{emit.SYNC_SYMBOL}=1",
+                        "-L", "p.lst", "-Lnf", "-o", "p.o", "program.s"], cwd=tmp, check=True)
+        size, src = {}, None
+        with open(Path(tmp) / "p.lst") as lst:
+            for x in lst:
+                if x.startswith("Source: "):
+                    src = x[len("Source: "):].strip().strip('"')
+                    continue
+                m = LISTED.match(x)
+                if m and src in modules:
+                    size[(src, int(m.group(2)) - 1)] = len(m.group(1)) // 2
+    for f in modules:
+        lines = texts[f]
+        for k, x in enumerate(lines):
+            m = UNSIZED.match(x)
+            if not m:
+                continue
+            n = size.get((f, k))
+            if n not in SUFFIX or sync_only_gap(lines, k, m.group(2)):
+                stats["branch left to vasm"] += 1
+                continue
+            lines[k] = f"\t{m.group(1)}{SUFFIX[n]} {m.group(2)}" + (f"\t{m.group(3)}" if m.group(3) else "")
+            stats["branch sized from the sync image"] += 1
 
 
 def write(out: Path, file: str, module: str, body: bytes) -> None:
@@ -199,7 +289,14 @@ def generate(out: Path, program: emit.Program | None = None) -> tuple[dict[str, 
     texts["support.s"] = support.HELPERS.rstrip("\n").split("\n")
     texts["program.s"] = (support.equates() + prog.program_text(files)).rstrip("\n").split("\n")
     pads = Counter()
+    if port.variant("sync_sizes"):
+        sync_sizes(texts, files[:-1], pads)
+        print(f"branches sized from the sync image {pads['branch sized from the sync image']}, "
+              f"left to vasm {pads['branch left to vasm']}")
     pad(texts, pads)
+    if pads["aligned label"]:
+        print(f"aligned labels {pads['aligned label']}, missed {pads['alignment missed']}; "
+              f"branches widened across a pad {pads['branch widened across a pad']}")
     total.update(pads)
     for f in files[:-1]:
         write(out, f, f.removesuffix(".s"), ("\n".join(texts[f]) + "\n").encode())
@@ -217,7 +314,8 @@ def generate(out: Path, program: emit.Program | None = None) -> tuple[dict[str, 
     # the instruction after whose run the range goes
     (out / OUTLINE).write_text("label,first,last,target,ends,place,outlined\n" + "".join(
         f"{lab},{a},{b},{t},{int(e)},{pl},{int(on)}\n"
-        for lab, (a, b, t, e, pl, on) in sorted(prog.outline_sites.items())))
+        for lab, (a, b, t, e, pl, on) in sorted(prog.outline_sites.items())
+        if not port.variant("outline_unfused") or lab not in prog.fused_jumps))
     if proof is not None:
         # The IRQ0 handler's footprint and every main-code access classified
         # against it (translator/irq.py); a violation fails generation
@@ -227,8 +325,7 @@ def generate(out: Path, program: emit.Program | None = None) -> tuple[dict[str, 
     return units, total, per
 
 
-AUDITED = ("spill", "full-flag materialization", "PF store", "AF store", "dispatcher exit",
-           "stop_unknown site")
+AUDITED = emit.LOWER_AUDITED + (("guarded copy audit excess",) if port.variant("audit_copies_apart") else ())
 
 
 def audit(total: Counter, per: dict[str, Counter]) -> int:
@@ -248,6 +345,9 @@ def audit(total: Counter, per: dict[str, Counter]) -> int:
         mark = "FAIL" if got > want else "ok" if got == want else "below (update tests/audit.csv)"
         bad += got > want
         print(f"audit {c:28} {got:7} expected {want:7} {mark}: {why}")
+    if port.variant("audit_copies_apart"):
+        print(f"guarded copies {total['guarded copy']}: {total['audited events in guarded copies']} "
+              "audited events, outside the totals above, each matched in the exact code")
     return bad
 
 

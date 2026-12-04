@@ -42,6 +42,16 @@ MIRROR = frozenset({"sp", "bp"})   # held as offset ^ 7FFFh
 SEGBASE = {"es": "a1", "ss": "a2", "ds": "a3"}
 SEGSLOT = {"es": "G_ES", "ss": "G_SS", "ds": "G_DS"}
 SZ = {8: "b", 16: "w"}
+# The EMS option's models (port.OPTIONS["ems"]): "loads", every segment load whose window
+# may meet the frame copies its pages in; "es-guard", each ES access guarded, DS and SS
+# checked at their loads, and DS accesses guarded in listed code (ems-ds.csv)
+EMS_GUARD = port.OPTIONS["ems"] == "es-guard"
+# Transfers that may leave listed EMS code (ems-ds.csv): DS is checked first
+# (ems_exit), but for a direct far one into listed code. A near RET returns
+# inside it: no code outside near-calls into it, and its direct near transfers
+# stay inside (emit.py); a range's fall-through out is checked after its last
+# instruction (Ctx.ems_exit_after).
+EMS_EXITS = ("retf", "iret", "int", "into", "callf", "jmpf")
 CCR_BIT = {"CF": 1, "OF": 2, "ZF": 4, "SF": 8}
 CC68 = {"o": "vs", "no": "vc", "b": "cs", "ae": "cc", "e": "eq", "ne": "ne", "be": "ls",
         "a": "hi", "s": "mi", "ns": "pl", "l": "lt", "ge": "ge", "le": "le", "g": "gt"}
@@ -133,7 +143,11 @@ class Ctx:
     program: bool = False                     # program mode (return checks, runtime calls)
     vram: bool = False                        # graphics driver: stores to A000h mark rows
     ega: bool = False                         # a video memory site (vga-sites.csv): ES/DS operands may be VGA memory
-    ems: bool = False                         # EMS model: ES, DS and SS loads checked
+    ems: bool = False                         # EMS model (port.OPTIONS["ems"]): segment loads checked
+    ems_ds: bool = False                      # es-guard, listed code (ems-ds.csv guard): DS accesses guarded too
+    ems_restore: bool = False                 # es-guard, ems-ds.csv restore: a POP DS of the interrupted DS (rt_ems_restore)
+    ems_far_inside: bool = False              # es-guard: listed code's far transfer into listed code
+    ems_exit_after: bool = False              # es-guard: a listed range's last instruction: its fall-through leaves
     driver_call: bool = False                 # PLINK thunk jump or far call into the graphics driver
     ret_mismatch: str = "rt_ret_mismatch"     # a return check's mismatch branch (emit.py: local)
     far_ret_mismatch: str = "rt_ret_far_mismatch"
@@ -387,26 +401,46 @@ class Lowering:
             self.at(back)
             self.cold += [f"{cold}:", "\tjsr smc_expose", f"\tbra {back}"]
             self.stats["segment check (cell cache)"] += 1
-        if self.c.ems:
-            # EMS model: segment accesses are not guarded, so a load whose
-            # window may meet the frame has its pages copied in (rt_ems_seg)
+        if self.ems_checked(s):
+            # EMS model: these segments' accesses are not guarded, so a load whose
+            # window may meet the frame has its pages copied in (rt_ems_seg). es-guard:
+            # a restore row's POP DS of the interrupted DS inside the timer handler
+            # copies nothing (rt_ems_restore: the handler's return puts the
+            # interrupted code's pages back)
             k = sum(1 for x in self.cold if x.startswith(f"{self.c.label}_es"))
             cold, back = f"{self.c.label}_es{k}", f"{self.c.label}_et{k}"
+            entry = "rt_ems_restore" if s == "ds" and self.c.ems_restore else "rt_ems_seg"
             self.e(f"cmp.w #$d001,{src}")
             self.e(f"bcc {cold}")
             self.at(back)
-            self.cold += [f"{cold}:", "\tjsr rt_ems_seg", f"\tbra {back}"]
+            self.cold += [f"{cold}:", f"\tjsr {entry}", f"\tbra {back}"]
             self.stats["EMS segment check"] += 1
         self.e(f"lsl.l #4,{src}")
         self.e(f"lea -$7fff(a6),{SEGBASE[s]}")
         self.e(f"suba.l {src},{SEGBASE[s]}")
+
+    def ems_checked(self, s: str) -> bool:
+        """The load of `s` copies frame pages in when its window meets the frame
+        (putseg: rt_ems_seg, rt_ems_restore)."""
+        if not EMS_GUARD:
+            return bool(self.c.ems)
+        return bool(self.c.ems) and s in ("ds", "ss") and not (s == "ds" and self.c.ems_ds)
 
     def putseg_repeat(self, s: str, src: str, clean: bool, value: str | None = None) -> None:
         """A segment load listed in annotations/seg-repeat.csv: a load of the value it holds
         changes nothing (its base and the cell caches follow the value), so
         compare first; the store, the cell-cache check and the base go out of
         line. `value`: a guest register holding the new value, copied into `src`
-        there."""
+        there. es-guard: not where the load has the EMS check: a repeat there still
+        brings pages in (DS back from listed code, ems-ds.csv, whose guarded accesses
+        leave them in the store), so the load stays whole."""
+        if EMS_GUARD and self.ems_checked(s):
+            if value:
+                self.e(f"moveq #0,{src}")
+                self.e(f"move.w {value},{src}")
+            self.putseg(s, src, clean or bool(value))
+            self.stats["segment load not compared first (EMS check)"] += 1
+            return
         k = sum(1 for x in self.cold if x.startswith(f"{self.c.label}_gx"))
         cold, back = f"{self.c.label}_gx{k}", f"{self.c.label}_gr{k}"
         self.e(f"cmp.w {SEGSLOT[s]}(a6),{value or src}")
@@ -573,6 +607,12 @@ class Lowering:
             self.check_reloc({i.size - 2})
         elif op not in ("mov", "push", "callf", "jmpf"):
             self.check_reloc(set())
+        if self.c.ems and EMS_GUARD:
+            self.ems_guard("es")
+            if self.c.ems_ds:
+                self.ems_guard("ds")
+                if op in EMS_EXITS and not self.c.ems_far_inside:
+                    self.ems_exit()
         if self.c.vram and op not in STRING_OPS:
             for m in mem_dests(i):
                 self.vram_mark(m)
@@ -588,9 +628,163 @@ class Lowering:
             for m in mem_dests(i):
                 if m.seg == "cs":
                     self.code_store(m)
+        if self.c.ems_exit_after and op not in ("jmp", "jmpf", "ret", "retf", "iret", "hlt"):
+            self.ems_exit(keep=True)
         self.out, compact_stats = compact(self.out)
         self.stats.update(compact_stats)
         return self.out
+
+    # -- EMS model: the frame's pages are copied in on first access (ems.c) --
+    def ems_guard(self, seg: str) -> None:
+        """Before an instruction that accesses memory through `seg` (ES; DS in
+        listed code, Ctx.ems_ds): when it is D001h or above (its window may meet
+        the frame E0000h-EFFFFh), the runtime sets the segment's base register
+        for the access (rt_ems_es: a1, rt_ems_ds: a3; d7 = offset, d6 = bytes),
+        out of line: the base displaced onto the mapped page's store, or the
+        plain base with the frame pages copied in. A string instruction passes
+        the lowest of its operands through the segment (ES:DI, [SI] in its
+        segment) and the bytes from there to the last one's end (its size times
+        CX, REP, CX 0: one element, plus the distance between the two), or 0
+        with DF set: the whole window; one element through one operand
+        (LODS, STOS, SCAS, a MOVS or CMPS operand alone in the segment, no REP)
+        passes its own bytes, as an operand's access does, and checks the cache
+        inline whatever DF is. So the base is plain only while the
+        segment is below D001h; every access at or above runs right after its
+        guard (a label: no formation carries over it, reuse.py). Keeps every
+        other register, X, and the CCR where flags enter in it. Elsewhere DS
+        and SS are checked at their loads instead (putseg)."""
+        i = self.i
+        if i.op in ("lea", "nop"):
+            return
+        mems = [o for o in i.operands if isinstance(o, Mem) and o.seg == seg]
+        # the string operands through seg: ES:DI, and [SI] in seg (its override)
+        index = [r for r, on in (("a4", i.op in ("movs", "cmps", "lods") and (i.seg or "ds") == seg),
+                                 ("a5", seg == "es" and i.op in ("movs", "cmps", "stos", "scas")))
+                 if on]
+        string = bool(index)
+        single = string and not i.rep and len(index) == 1   # its bytes at the index
+        xlat = i.op == "xlat" and (i.seg or "ds") == seg
+        if not mems and not string and not xlat:
+            return
+        tag = "ex" if seg == "es" else "dx"
+        k = sum(1 for x in self.cold if x.startswith(f"{self.c.label}_{tag}"))
+        cold, back = f"{self.c.label}_{tag}{k}", f"{self.c.label}_{tag[0]}r{k}"
+        keep = bool(self.c.ccr_in)
+        # cmp and bcc keep X; emitted directly (the X whitelist has no branches)
+        if keep:
+            self.out.append("\tmove.w ccr,-(sp)")
+        self.out.append(f"\tcmp.w #$d001,{SEGSLOT[seg]}(a6)")
+        self.out.append(f"\tbcc {cold}")
+        self.out.append(f"{back}:")
+        if keep:
+            self.out.append("\tmove.w (sp)+,ccr")
+        hot, x_cf, self.out = self.out, self.x_cf, [f"{cold}:"]
+        reg = "a1" if seg == "es" else "a3"
+        cache = f"rt_ems_cache_{seg}"
+        if not keep:                      # X (the hot path saved a live CCR)
+            self.e("move.w ccr,-(sp)")
+        if not string or single:
+            # The one-entry cache's hit inline (rt_entry.s
+            # EMS_GUARD, ems.c rt_ems_cache_es/ds): the same segment and the
+            # access's bytes within the cached offsets give the cached base;
+            # a miss enters EMS_GUARD past its own cache check; d6 untouched.
+            n = i.width // 8 if single else 1 if xlat else max(1, mems[0].width // 8)   # far: 4
+            self.e("move.l d7,-(sp)")
+            if single:
+                self.e("moveq #0,d7")
+                self.e(f"move.w {index[0]},d7")
+            elif xlat:
+                self.e("moveq #0,d7")
+                self.e("move.b d0,d7")
+                self.e("add.w d3,d7")
+            else:
+                self.offset_d7_zx(mems[0])
+            self.e(f"movea.w {SEGSLOT[seg]}(a6),{reg}")
+            self.e(f"cmpa.w {cache},{reg}")
+            self.e(f"bne.s {cold}m")
+            self.e(f"cmp.w {cache}+2,d7")
+            self.e(f"bcs.s {cold}m")
+            self.e(f"addq.l #{n},d7")
+            self.e(f"cmp.l {cache}+4,d7")
+            self.e(f"bhi.s {cold}s")
+            self.e(f"movea.l {cache}+8,{reg}")
+            self.e(f"bra.s {cold}d")
+            self.out.append(f"{cold}s:")
+            self.e(f"subq.l #{n},d7")
+            self.out.append(f"{cold}m:")
+            self.e("move.l d6,-(sp)")
+            self.e(f"moveq #{n},d6")
+            self.e(f"jsr {'rt_ems_es_miss' if seg == 'es' else 'rt_ems_ds_miss'}")
+            self.e("move.l (sp)+,d6")
+            self.out.append(f"{cold}d:")
+            self.e("move.l (sp)+,d7")
+            if not keep:
+                self.e("move.w (sp)+,ccr")
+            self.e(f"bra {back}")
+            self.cold += self.out
+            self.out, self.x_cf = hot, x_cf
+            self.stats["EMS guard" if seg == "es" else "EMS DS guard"] += 1
+            self.stats["EMS guard cache inline"] += 1
+            return
+        self.e("movem.l d6-d7,-(sp)")
+        if string:
+            # d7 the lowest offset, d6 the bytes from it: one operand's size
+            # times the count, plus the distance between SI and DI for two
+            w = i.width // 8
+            self.e("moveq #0,d6")
+            self.e("tst.b G_DF(a6)")
+            self.e(f"bne.s {cold}w")         # DF set: the whole window
+            self.e("moveq #0,d7")
+            self.e(f"move.w {index[0]},d7")
+            if len(index) == 2:
+                self.e(f"move.w {index[1]},d6")
+                self.e("cmp.l d7,d6")
+                self.e(f"bcc.s {cold}o")
+                self.e("exg d6,d7")
+                self.out.append(f"{cold}o:")
+                self.e("sub.l d7,d6")        # the higher minus the lower
+            if i.rep:
+                self.e("move.l d1,-(sp)")
+                self.e("and.l #$ffff,d1")
+                self.e(f"bne.s {cold}n")
+                self.e("moveq #1,d1")        # CX 0: one element, as without REP
+                self.out.append(f"{cold}n:")
+                if w == 2:
+                    self.e("add.l d1,d1")
+                self.e("add.l d1,d6")
+                self.e("move.l (sp)+,d1")
+            else:
+                self.e(f"addq.l #{w},d6")
+            self.out.append(f"{cold}w:")
+        self.e(f"jsr {'rt_ems_es' if seg == 'es' else 'rt_ems_ds'}")
+        self.e("movem.l (sp)+,d6-d7")
+        if not keep:
+            self.e("move.w (sp)+,ccr")
+        self.e(f"bra {back}")
+        self.cold += self.out
+        self.out, self.x_cf = hot, x_cf
+        self.stats["EMS guard" if seg == "es" else "EMS DS guard"] += 1
+
+    def ems_exit(self, keep: bool = False) -> None:
+        """Before a transfer out of listed code (EMS_EXITS), and after a listed
+        range's last instruction where it falls through out of it: DS still at
+        D001h or above has its frame pages copied in and a3 set plain
+        (rt_ems_ds_leave, a counted fallback), so code that does not guard DS
+        finds them live. Keeps every register but a3, X, and the CCR where flags
+        enter in it (`keep`: always, after an instruction)."""
+        k = sum(1 for x in self.cold if x.startswith(f"{self.c.label}_dy"))
+        cold, back = f"{self.c.label}_dy{k}", f"{self.c.label}_dz{k}"
+        keep = keep or bool(self.c.ccr_in)
+        if keep:
+            self.out.append("\tmove.w ccr,-(sp)")
+        self.out.append("\tcmp.w #$d001,G_DS(a6)")
+        self.out.append(f"\tbcc {cold}")
+        self.out.append(f"{back}:")
+        if keep:
+            self.out.append("\tmove.w (sp)+,ccr")
+        self.cold += [f"{cold}:", "\tmove.w ccr,-(sp)", "\tjsr rt_ems_ds_leave",
+                      "\tmove.w (sp)+,ccr", f"\tbra {back}"]
+        self.stats["EMS DS exit check"] += 1
 
     # -- VGA device lowering (an EGA device lowering extended to VGA): the
     # video memory sites (annotations/vga-sites.csv,
@@ -1508,6 +1702,22 @@ class Lowering:
         else:
             self.e(f"movea.l d7,{GREG[r.name]}")
 
+    def offset_d7_zx(self, m: Mem) -> None:
+        """d7 := the operand's offset, zero-extended (word arithmetic keeps the
+        upper word clear)."""
+        regs = [x for x in (m.base, m.index) if x]
+        if not regs:
+            self.e(f"move.l #{hx(m.disp & 0xFFFF)},d7")
+            return
+        self.e("moveq #0,d7")
+        self.e(f"move.w {GREG[regs[0]]},d7")
+        if regs[0] in MIRROR:
+            self.e("eori.w #$7fff,d7")
+        if len(regs) == 2:
+            self.e(f"add.w {GREG[regs[1]]},d7")
+        if m.disp:
+            self.e(f"add.w #{hx(m.disp)},d7")
+
     def offset_d7(self, m: Mem) -> None:
         """d7 := the operand's offset (low word)."""
         regs = [x for x in (m.base, m.index) if x]
@@ -1861,6 +2071,14 @@ class Lowering:
         op, w = i.op, i.width
         sz, n = SZ[w], w // 8
         uses_si = op in ("movs", "cmps")
+        if op in ("movs", "stos") and port.variant("lower_rep_short"):
+            # A short count runs the element body: below the fast path's fixed cost
+            # (REP MOVSW about 34 instructions and 2 per element against the body's
+            # 11: break-even 3.6 elements, DERIVED from the emitted code; 3.6 to 5
+            # over MOVSW, STOSW, STOSB).
+            self.e(f"cmp.w #{REP_SHORT},d1")
+            self.e(f"bls {slow}")
+            self.stats["string short count"] += 1
         self.e("moveq #0,d7")
         self.e("move.w d1,d7")
         if n == 2:
@@ -2525,6 +2743,7 @@ def reads(i: Insn, program: bool = False) -> set:
 
 
 STRING_OPS = ("movs", "cmps", "stos", "lods", "scas", "outs")
+REP_SHORT = 3   # string_fast, lower_rep_short: REP MOVS/STOS counts up to this run the element body
 DEST_WRITERS = ("mov", "add", "adc", "sub", "sbb", "and", "or", "xor", "inc", "dec", "neg", "not",
                 "rol", "ror", "rcl", "rcr", "shl", "shr", "sar", "pop")
 

@@ -25,6 +25,7 @@ vendored as translator/), the test
 
 from __future__ import annotations
 
+import ast
 import ctypes as C
 import os
 import random
@@ -47,6 +48,16 @@ def vasm() -> str:
     if not v:
         sys.exit("no vasm: set VASM or source ~/.local/share/amiga/env.sh")
     return v
+
+
+def other_variants() -> dict:
+    """Every transitional variant (translator/port.py VARIANT_DEFAULTS) away from its
+    default: a boolean negated, a number halved."""
+    tree = ast.parse((TREE / "port.py").read_text())
+    node = next(n for n in tree.body if isinstance(n, ast.AnnAssign)
+                and getattr(n.target, "id", None) == "VARIANT_DEFAULTS")
+    defaults = ast.literal_eval(node.value)
+    return {k: (not v) if isinstance(v, bool) else v // 2 for k, v in defaults.items()}
 
 
 def export(base: Path, name: str, plant: str = "") -> Path:
@@ -352,9 +363,23 @@ def main(argv: list[str]) -> int:
             planted, _ = blocks(work, plant_drop=True)
             if not planted:
                 bad.append("plant: a 68k block with its last store dropped passed the differential")
+        # the other side of every transitional variant, with the es-guard EMS model
+        w = export(base, "other")
+        with open(w / "port/__init__.py", "a") as f:
+            f.write(f"\nOPTIONS = dict(OPTIONS, ems=\"es-guard\")\nVARIANTS = {other_variants()!r}\n")
+        r = gen(w)
+        if r.returncode:
+            print(r.stdout[-3000:], r.stderr[-3000:])
+            bad.append("make gen of the test port with the other variants failed")
+        else:
+            bad += [f"other variants: {x}" for x in check_outputs(w) + assemble(w)]
+            diffs, cases = blocks(w)
+            bad += [f"other variants: {x}" for x in diffs]
+            print(f"other variants: {len(SEEDS)} blocks, {cases} cases")
         # plants that must stop generation
         for name, plant, want in (("push186", "push186", "80186 form under the 8086 CPU option"),
                                   ("noversion", "noversion", "port.VERSION"),
+                                  ("badvariant", "badvariant", "unknown variant"),
                                   ("noannotation", "", "a required annotation file is missing")):
             w = export(base, f"plant-{name}", plant)
             if name == "noannotation":

@@ -112,7 +112,10 @@ def form_operands(form: str) -> list[tuple[int, int]]:
 
 def guard_forms() -> dict[tuple[str, int, int], list[str]]:
     """Self-modified regions whose longest form fills them: the image holds one of
-    the forms, decoded as code behind an entry guard (emit.py `guard_text`)."""
+    the forms, decoded as code behind an entry guard (emit.py `guard_text`). None
+    under the smc_form_switch variant: every form region is entered as a whole."""
+    if port.variant("smc_form_switch"):
+        return {}
     return {k: v for k, v in smc_forms().items() if max(map(form_len, v)) == k[2] - k[1] + 1}
 
 

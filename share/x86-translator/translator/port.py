@@ -23,7 +23,10 @@ The project root is, in order:
 - the facts the options need (OPTION_NAMES), and optional facts with a default
   here (DEFAULTS);
 - hooks (HOOKS): functions the translator calls at named points, each with a
-  default below.
+  default below;
+- `VARIANTS` (optional): the transitional variants (VARIANT_DEFAULTS) where the
+  port's translator chose differently from the canonical one, until the ports
+  converge on one.
 The options, the model's names and every annotation file are described in the
 translator's ANNOTATIONS.md (share/x86-translator/ANNOTATIONS.md in AmigaXDev).
 """
@@ -46,7 +49,7 @@ OPTION_VALUES = {
     "overlays": ("none", "stubs"),  # none, or a stub-based manager: stub cells and its trap
     "interrupts": ("async",),       # asynchronous, behind the handler footprint proof
     "drivers": (True, False),       # loaded drivers translated as modules
-    "ems": (True, False),           # EMS page-frame segments checked at segment loads
+    "ems": (False, "loads", "es-guard"),  # the EMS page-frame model (lower.py EMS_GUARD)
 }
 # Names every port gives.
 BASE_NAMES = ("MODEL", "OPTIONS", "VERSION", "GEN_INPUTS", "LOADSEG", "GUEST_VECTORS")
@@ -57,7 +60,34 @@ MODEL_NAMES = ("ROOT", "SCOPE", "X86_SCOPE", "OUT_OF_SCOPE", "REF", "Module", "l
 # (option, value) -> (port names, model names) it needs.
 OPTION_NAMES = {
     ("overlays", "stubs"): ((), ("STUBS", "overlays", "root_code_segs", "ROOT_CODE_END")),
-    ("drivers", True): ((), ("driver_table",)),
+}
+# Transitional variants: where a port's translator differs from the canonical one in
+# a shared function, each a named switch whose default is the canonical behaviour. A
+# port lists the ones it differs in, in port.VARIANTS; each goes when the ports
+# converge on one behaviour (ANNOTATIONS.md, "Variants").
+VARIANT_DEFAULTS: dict = {
+    # self-modified code
+    "smc_form_switch": False,       # every form region entered whole at its first byte, a
+                                    # switch over its whole-instruction forms (no entry guard,
+                                    # no exact cell walk)
+    "smc_operand_cs_load": False,   # a run-time immediate only of a mov, read as a CS load
+    # emit.py and gen.py, the 68020 text
+    "vga_xrefs": True,              # the VGA device lowering's runtime entries imported
+    "far_branches": False,          # a sized copy branch beyond FAR estimated bytes is .l
+    "code_sections": True,          # a module over SECTION_LINES split into code sections
+    "audit_copies_apart": False,    # guarded copies' audited events outside the totals, each
+                                    # matched in the exact code
+    "sync_sizes": False,            # unsized branches take the sizes vasm chose in the sync image
+    "outline_unfused": False,       # outline-sites.csv without the jcc fused over a jump
+    # lower.py
+    "lower_rep_short": False,       # REP MOVS/STOS up to REP_SHORT run the element body
+    # irq.py, the handler footprint proof
+    "irq_ctx_limit": 16,            # exact input contexts per function before one joined one
+    "irq_joined_consts": True,      # constant arguments split a joined context (CTX_LIMIT times)
+    "irq_kept_facts": True,         # constant-address facts kept across calls from the handler
+                                    # body, set by constant-address stores, apart by class
+    "irq_narrow": True,             # a low byte's compare bounds its word; a fixed-class word
+                                    # compared as a number
 }
 # Optional facts and their defaults.
 DEFAULTS = {
@@ -121,6 +151,11 @@ def check(p) -> list[str]:
         if opts.get(k) == v:
             bad += [f"port.{n} (option {k}={v!r})" for n in names if not hasattr(p, n)]
             bad += [f"port.MODEL.{n} (option {k}={v!r})" for n in mnames if not hasattr(model, n)]
+    for k, v in getattr(p, "VARIANTS", {}).items():
+        if k not in VARIANT_DEFAULTS:
+            bad.append(f"port.VARIANTS[{k!r}] (unknown variant)")
+        elif type(v) is not type(VARIANT_DEFAULTS[k]):
+            bad.append(f"port.VARIANTS[{k!r}] = {v!r} (a {type(VARIANT_DEFAULTS[k]).__name__})")
     for n, f in HOOKS.items():
         if hasattr(p, n) and not callable(getattr(p, n)):
             bad.append(f"port.{n} is not callable")
@@ -138,6 +173,7 @@ VERSION = P.VERSION
 GEN_INPUTS = tuple(P.GEN_INPUTS)
 LOADSEG = P.LOADSEG
 GUEST_VECTORS = frozenset(P.GUEST_VECTORS)
+VARIANTS = {**VARIANT_DEFAULTS, **getattr(P, "VARIANTS", {})}
 
 
 def required_annotations() -> set[str]:
@@ -147,6 +183,11 @@ def required_annotations() -> set[str]:
     if OPTIONS["interrupts"] == "async":
         out.add("irq-handlers.csv")
     return out
+
+
+def variant(name: str):
+    """A transitional variant: the port's choice, else the canonical one."""
+    return VARIANTS[name]
 
 
 def get(name: str):

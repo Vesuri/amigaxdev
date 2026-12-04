@@ -35,7 +35,35 @@ synthetic test port in `testport/` uses the minimal profile; copy it to start a 
 | `overlays` | `"none"`, `"stubs"` | `"stubs"`: a stub-based manager (Borland VROOMM), with stub cells and its INT 3Fh trap. `"none"`: no overlay, no stub cells; the overlay rows of the dispatch table are empty |
 | `interrupts` | `"async"` | hardware interrupts delivered asynchronously behind the handler footprint proof (`translator/irq.py`) |
 | `drivers` | `True`, `False` | loaded drivers translated as modules at their measured segments. `False` refuses `modules.csv` driver segments and `irq-gates.csv` rows |
-| `ems` | `True`, `False` | ES, DS and SS loads checked against the EMS page frame (`rt_ems_seg`). `False` refuses INT 67h in a handler |
+| `ems` | `False`, `"loads"`, `"es-guard"` | the EMS page-frame model. `"loads"`: every ES, DS and SS load whose window may meet the frame copies its pages in (`rt_ems_seg`). `"es-guard"`: each ES access guarded (`rt_ems_es`, its one-entry cache checked inline), DS and SS checked at their loads, and in `ems-ds.csv` code DS accesses guarded too (`rt_ems_ds`, `rt_ems_ds_leave`, `rt_ems_restore`). `False` refuses INT 67h in a handler and `ems-ds.csv` rows |
+
+`VARIANTS` (optional): the transitional variants below where the port's translator chose
+differently from the canonical one, as {name: value}. Each keeps a port's generated code
+identical until the ports converge on one behaviour; then the variant goes. An unknown
+name or a value of another type stops generation.
+
+## Variants
+
+Transitional variants (`translator/port.py` `VARIANT_DEFAULTS`): where a shared function
+differed between the ports' translators. The default is the canonical behaviour. The
+synthetic test port generates with every one away from its default as well as at it
+(`scripts/test_x86_translator.py`).
+
+| Variant | Default | Away from the default |
+|---|---|---|
+| `smc_form_switch` | `False` | every form region is entered whole at its first byte, as a switch over its whole-instruction forms (`emit.smc_switch_text`): no entry guard and no exact cell walk |
+| `smc_operand_cs_load` | `False` | a run-time operand must be the immediate of a `mov`, read as a CS load (not a run-time immediate or displacement of any instruction) |
+| `vga_xrefs` | `True` | `False`: the VGA device lowering's runtime entries are not imported |
+| `far_branches` | `False` | a sized copy branch more than `emit.FAR` estimated bytes away is `.l` |
+| `code_sections` | `True` | `False`: a module longer than `emit.SECTION_LINES` stays one code section |
+| `audit_copies_apart` | `False` | guarded copies' audited events stay out of the totals, and each must be matched in the exact code (audit counter `guarded copy audit excess`) |
+| `sync_sizes` | `False` | unsized branches take the sizes vasm chose assembling the sync image |
+| `outline_unfused` | `False` | `outline-sites.csv` leaves out a jcc fused over the jump after it |
+| `lower_rep_short` | `False` | REP MOVS and STOS with a count up to `lower.REP_SHORT` run the element body |
+| `irq_ctx_limit` | `16` | exact input contexts per function in the footprint proof before one joined one |
+| `irq_joined_consts` | `True` | `False`: constant arguments do not split a joined context |
+| `irq_kept_facts` | `True` | `False`: constant-address memory facts do not outlive calls, constant-address stores set no fact, and stores through other module classes kill facts |
+| `irq_narrow` | `True` | `False`: a low byte's compare does not bound its word, and a fixed-class word is not compared as a number |
 
 ## The image model (`MODEL`)
 
@@ -68,8 +96,8 @@ Further names:
   - `root_code_segs(image)` is optional; without it the root has one code segment, the MZ
     entry's CS;
   - the root code ends at the end of the root's code ranges.
-- **With `drivers=True`:** `driver_table(data)`, a driver's (function, offset) table, which a
-  call gate needs.
+- **With call gates (rows in `irq-gates.csv`):** `driver_table(data)`, a driver's
+  (function, offset) table.
 
 The image an EXEPACK'd program gives the translator is its unpacked image. The model
 unpacks it; the translator never sees the packed file.
@@ -118,6 +146,7 @@ of every generated file.
 | `frame-calls.csv` | module, offset | direct far calls into the routine that copies a finished frame to video memory |
 | `driver-slots.csv` | module, slot | DS offsets of the far pointers the game's driver loader fills: calls through them are driver calls |
 | `pointer.csv` | name, offset | the guest's pointer state, in the runtime's order (`emit.POINTER_NAMES`) |
+| `ems-ds.csv` | module, first, last, kind | `ems="es-guard"` only. Kind `guard`: code whose DS accesses are guarded and whose exits check DS (a near RET returns inside it; no near call from outside enters it). Kind `restore`: one POP DS of the interrupted DS before a handler's far exit, which copies no pages (it must access nothing through DS before the exit) |
 | `hle.csv` | module, first, last, service, args, reason, oracle, kind, end, resume, exits, entries, ports, start, sync | native replacements (`rt_hle_SERVICE`) of the range first..last. Kind `hook` (the default) or `compute` (a proved native compute row; `translator/compute.py`) |
 
 ### Speed (profile-chosen; correctness never depends on them)

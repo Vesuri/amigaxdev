@@ -41,7 +41,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from . import image
+from . import image, port
 from .decode import DecodeError, Far, Insn, Rel, decode
 
 M = image.M
@@ -201,10 +201,32 @@ class _Descent:
         u = self.units[mod]
         u.smc_entries.setdefault(off, why)
         lo, hi = self.region(mod, off)
+        if port.variant("smc_form_switch"):
+            self.switch_entry(mod, off, lo, hi, cs)
+            return
         for form in self.forms.get((mod, lo, hi), ()):
             n = decode(image.form_bytes(form, u.module.data), 0)
             if n.op in TRANSFERS and n.op not in ("ret", "retf"):
                 raise CfgError(f"{mod}+{lo:05X}: walk cell {form} transfers ({n})")
+
+    def switch_entry(self, mod, off, lo, hi, cs):
+        """smc_form_switch: flow into a form region at its first byte follows every
+        whole-instruction form's successors (emit.py smc_switch_text); `ww` forms are
+        the cell walk's."""
+        u = self.units[mod]
+        if off != lo:
+            return
+        for form in self.forms.get((mod, lo, hi), ()):
+            if "ww" in form:
+                continue
+            seg = u.segment(off) if cs is None else cs
+            n = decode(bytes.fromhex(form), u.module.to_link(off) - seg * 16)
+            if lo + n.size != hi + 1:
+                raise CfgError(f"{mod}+{off:05X}: form {form} does not fill its region")
+            if n.op not in ("ret", "retf", "iret", "hlt", "jmp"):
+                self.seed(mod, lo + n.size, f"after form {form} at {mod}+{off:05X}", seg)
+            if n.operands and isinstance(n.operands[0], Rel):
+                self.seed(mod, u.off_of(seg, n.operands[0].target), f"form {form} at {mod}+{off:05X}", seg)
 
     def guard_forms(self, mod, lo, seg):
         """A guarded region entered at its first byte: every form other than the image's

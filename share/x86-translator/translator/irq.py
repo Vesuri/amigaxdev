@@ -74,6 +74,8 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 
 from . import image, port
+
+V = port.variant
 from .decode import Far, Imm, Mem, Reg
 from .ir import FLAG_KINDS, T, mask
 from .lower import CC_READS, LOADSEG
@@ -111,6 +113,8 @@ GATE_DRIVERS = tuple(dict.fromkeys(m for r in image.rows("irq-gates.csv") for m 
 GATE_SLOT = SAVE - (1 << 20)
 if GATES and not port.OPTIONS["drivers"]:
     raise port.PortError("irq-gates.csv: call gates into drivers under the drivers=False option")
+if GATES and not hasattr(M, "driver_table"):
+    raise port.PortError("irq-gates.csv: call gates need the model's driver_table")
 
 
 def gate_targets(prog, fn: int) -> list[tuple[str, int]]:
@@ -189,7 +193,7 @@ STATES = 400_000                     # handler states (context, instruction, sig
 WINDOW = 0x40                        # caller stack bytes above a callee's return address it sees
 TH_SPAN = 0x200                      # bytes around a loop head whose compare constants bound widening
 SELF_DEPTH = 3                       # nested contexts of a function calling itself
-CTX_LIMIT = 16                       # exact input contexts per function before one joined one
+CTX_LIMIT = V("irq_ctx_limit")       # exact input contexts per function before one joined one
 REGS = ("ax", "bx", "cx", "dx", "si", "di", "bp", "sp", "cs", "ds", "es", "ss", "flagsx")
 HALF = {"al": ("ax", 0), "ah": ("ax", 1), "bl": ("bx", 0), "bh": ("bx", 1),
         "cl": ("cx", 0), "ch": ("cx", 1), "dl": ("dx", 0), "dh": ("dx", 1)}
@@ -1002,7 +1006,7 @@ class Handler:
             consts = tuple((k, raw(v[1])) for k, v in sorted(slots.items())
                            if k >= (4 if far or borland else 2) and raw(v[1])[0] == "c")
             key = ("joined", seg_key(regs["ds"]))
-            if consts and (target, key + (consts,)) not in self.conts:
+            if consts and V("irq_joined_consts") and (target, key + (consts,)) not in self.conts:
                 # The constant arguments split a joined context only CTX_LIMIT times
                 # per function (a caller may pass many: unbounded contexts otherwise)
                 if self.joined_consts[target] >= CTX_LIMIT:
@@ -1046,7 +1050,7 @@ class Handler:
 
         regs = {k: up(v) for k, v in e.regs.items()}
         slots = {k: s for k, s in c.slots.items() if d + WINDOW <= k < FACT or k <= SAVE}
-        if cctx[1] == "root":
+        if cctx[1] == "root" and V("irq_kept_facts"):
             # A constant-address fact in a module class outlives a call from the handler
             # body; Proof checks that only handler-body instructions write its bytes
             for k, s in c.slots.items():
@@ -1299,7 +1303,7 @@ class Handler:
         la = self.location(q, a)
         x, w = self.loc_get(q, la) if la else (None, a.width if hasattr(a, "width") else 16)
         whole = None
-        if la and la[0] == "reg" and la[1] in HALF and HALF[la[1]][1] == 0 and \
+        if V("irq_narrow") and la and la[0] == "reg" and la[1] in HALF and HALF[la[1]][1] == 0 and \
                 isinstance(b, Imm) and cc == "ne":
             # The low byte against a constant bounds the word too: values at the
             # word range's ends whose low byte is that constant leave it (a lookup
@@ -1345,7 +1349,7 @@ class Handler:
             lb = self.location(q, b)
             y = self.loc_get(q, lb)[0] if lb else self.bounded_operand(q, b)
         num = ("c", "r")
-        if x is not None and x[0] == "l" and y is not None and y[0] in num and \
+        if V("irq_narrow") and x is not None and x[0] == "l" and y is not None and y[0] in num and \
                 not str(x[1]).startswith("["):
             x = ("r", 0, mask(w))   # a word loaded from a fixed class, as a number
         if x is None or y is None or x[0] not in num or y[0] not in num:
@@ -1602,10 +1606,10 @@ class Handler:
                 if st is not None and (st.seg, st.base, st.index) == f[:3] and \
                         (st.disp + st.width // 8 <= f[3] or f[3] + f[4] // 8 <= st.disp):
                     continue    # the same address registers, other bytes: no alias
-                if self.apart(p, f, seg, off, size):
+                if V("irq_kept_facts") and self.apart(p, f, seg, off, size):
                     continue
                 del p.slots[k]
-            if key is not None and key not in p.slots and val is not None and \
+            if V("irq_kept_facts") and key is not None and key not in p.slots and val is not None and \
                     raw(val)[0] not in TAINT + ("sp",) and st is not None and not (st.base or st.index):
                 p.slots[key] = (w, raw(val))    # a constant-address store sets its fact
         r = srng(off, 16)
@@ -2745,7 +2749,7 @@ class Proof:
                     self.errors.append(f"{cls}:{lo:04X}..{hi:04X} holds a save ({' '.join(sorted(sites))}) "
                                        f"and {' '.join(sorted(by - sites))} write it too")
         body = {site(n) for n in self.fp.body}
-        for (cls, lo, hi), sites in self.fp.kept.items():    # facts kept across calls
+        for (cls, lo, hi), sites in self.fp.kept.items():    # facts kept across calls (irq_kept_facts)
             for (c, a, b, k), by in self.fp.mem.items():
                 if c == cls and k == "w" and a <= hi and lo <= b and by - body:
                     self.errors.append(f"{cls}:{lo:04X}..{hi:04X}: a fact kept across the calls "

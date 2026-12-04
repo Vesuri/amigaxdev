@@ -19,7 +19,10 @@ LOADSEG = 0x0100
 GUEST_VECTORS = frozenset({0x08, 0x09})
 SYNC_SYMBOL = "TP_SYNC"
 
-# A sabotage plant (scripts/test_x86_translator.py): TP_PLANT=noversion drops a
-# required name, which must stop generation.
+# Sabotage plants (scripts/test_x86_translator.py): TP_PLANT=noversion drops a required
+# name, TP_PLANT=badvariant names a variant the translator lacks; each must stop
+# generation.
 if os.environ.get("TP_PLANT") == "noversion":
     del VERSION
+if os.environ.get("TP_PLANT") == "badvariant":
+    VARIANTS = {"no_such_variant": True}
