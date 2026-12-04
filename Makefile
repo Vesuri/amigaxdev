@@ -121,6 +121,7 @@ test-shared-harness:
 	python3 scripts/test_input.py
 	python3 scripts/test_ledger.py
 	python3 scripts/test_ledger.py --sabotage
+	python3 scripts/test_vendor.py
 
 test-release:
 	python3 scripts/test_release.py
