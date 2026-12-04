@@ -8,6 +8,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -150,11 +151,28 @@ def main():
         r, out = quiet(lambda: V.fleet(TREE, canon, [t / 'base/port'], {}, True))
         if not r or 'differs build/gen/prog.s' not in out or 'differs build/prog.o' not in out:
             sys.exit(f'FAIL: fleet with a changed tree: {out}')
+        # an ELF object (the Amiga cross compiler: the host's cc writes Mach-O): a debug-only
+        # change is apart, a code change counts
+        CC = shutil.which('m68k-amiga-elf-gcc')
+        if not CC:
+            sys.exit('FAIL: m68k-amiga-elf-gcc not on PATH (source ~/.local/share/amiga/env.sh)')
+        src = t / 'f.c'
+        src.write_text('int f(int x) { return x * 3; }\n')
+        sh(t, CC, '-g', '-O1', '-c', '-o', 'f1.o', 'f.c')
+        src.write_text('\n\nint f(int x) { return x * 3; }\n')
+        sh(t, CC, '-g', '-O1', '-c', '-o', 'f2.o', 'f.c')
+        src.write_text('int f(int x) { return x * 5; }\n')
+        sh(t, CC, '-g', '-O1', '-c', '-o', 'f3.o', 'f.c')
+        c1, c2, c3 = (V.elf_code((t / f).read_bytes()) for f in ('f1.o', 'f2.o', 'f3.o'))
+        raw_same = (t / 'f1.o').read_bytes() == (t / 'f2.o').read_bytes()
+        if c1 is None or c1 != c2 or c1 == c3 or raw_same:
+            sys.exit(f'FAIL: elf_code: debug-only {c1 == c2}, code change seen {c1 != c3}, raw same {raw_same}')
         # the port tree was never written
         if V.git(port, 'status', '--porcelain').strip() != '':
             sys.exit('FAIL: the port tree changed')
     print('VENDOR PASS: sync, verify (4 plants refused), dirty trees refused, diff with commits, '
-          'baseline with frozen inputs, fleet same at another path and a changed tree caught')
+          'baseline with frozen inputs, fleet same at another path and a changed tree caught, '
+          'ELF debug-only changes told apart from code changes')
 
 
 if __name__ == '__main__':

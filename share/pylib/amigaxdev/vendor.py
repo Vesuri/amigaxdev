@@ -284,6 +284,36 @@ def hunks(data: bytes) -> tuple[bytes, bytes]:
     return bytes(out), bytes(load)
 
 
+def elf_code(data: bytes) -> bytes | None:
+    """An ELF file's bytes without its .debug* sections (-g line tables move with any edit to a
+    source or header, the code does not): each other section's name, header fields and contents."""
+    if data[:4] != b'\x7fELF':
+        return None
+    wide, end = data[4] == 2, '<' if data[5] == 1 else '>'
+    if wide:
+        shoff, = struct.unpack_from(end + 'Q', data, 0x28)
+        shentsize, shnum, shstrndx = struct.unpack_from(end + 'HHH', data, 0x3A)
+        fmt, fields = end + 'IIQQQQIIQQ', 10
+    else:
+        shoff, = struct.unpack_from(end + 'I', data, 0x20)
+        shentsize, shnum, shstrndx = struct.unpack_from(end + 'HHH', data, 0x2E)
+        fmt, fields = end + 'IIIIIIIIII', 10
+    heads = [struct.unpack_from(fmt, data, shoff + k * shentsize) for k in range(shnum)]
+    if not heads or shstrndx >= shnum:
+        return None
+    names = heads[shstrndx]
+    strtab = data[names[4]:names[4] + names[5]]
+    out = bytearray()
+    for h in heads:
+        name = strtab[h[0]:strtab.index(b'\0', h[0])]
+        if name.startswith(b'.debug') or name.startswith(b'.rela.debug') or name.startswith(b'.rel.debug'):
+            continue
+        out += name + b'\0' + struct.pack('>QQQ', h[1], h[2], h[5])
+        if h[1] != 8:                                     # SHT_NOBITS has no contents
+            out += data[h[4]:h[4] + h[5]]
+    return bytes(out)
+
+
 def record(export_dir: Path, recipe: dict) -> dict:
     gen = {}
     gdir = export_dir / recipe['gen']
@@ -306,6 +336,9 @@ def record(export_dir: Path, recipe: dict) -> dict:
                 if f.is_file():
                     data = f.read_bytes()
                     entry = {'sha256': sha(data.replace(me, PLACEHOLDER))}
+                    code = elf_code(data)
+                    if code is not None:
+                        entry['code'] = sha(code.replace(me, PLACEHOLDER))
                     if data[:4] == bytes.fromhex('000003f3'):
                         norm, load = hunks(data)
                         entry.update(normalised=sha(norm.replace(me, PLACEHOLDER)),
@@ -316,6 +349,8 @@ def record(export_dir: Path, recipe: dict) -> dict:
 
 
 def compare(base: dict, now: dict) -> list[str]:
+    """What differs. An ELF file whose sections other than .debug* match is reported apart, as
+    `debug only`, and does not count as a difference."""
     out = []
     for section in ('gen', 'executables', 'objects'):
         a, b = base[section], now[section]
@@ -330,7 +365,9 @@ def compare(base: dict, now: dict) -> list[str]:
                     same = (x['normalised'], x['loaded_hunks']) == (y.get('normalised'), y.get('loaded_hunks'))
                 else:
                     same = x == y
-                if not same:
+                if not same and 'code' in x and x['code'] == y.get('code'):
+                    out.append(f'debug only {section}: {k}')
+                elif not same:
                     out.append(f'{section}: differs {k}')
     return out
 
@@ -391,7 +428,11 @@ def fleet(tree: Tree, candidate: Path, baselines: list[Path], overlays: dict[str
             print(f'FAIL  {name}: {e}')
             bad += 1
             continue
-        diffs = compare(meta['record'], record(work / 'tree', recipe))
+        found = compare(meta['record'], record(work / 'tree', recipe))
+        debug = [d for d in found if d.startswith('debug only')]
+        diffs = [d for d in found if not d.startswith('debug only')]
+        if debug:
+            print(f'note  {b.name}: {len(debug)} files differ in debug sections only')
         if diffs:
             bad += 1
             print(f'DIFF  {name}: {len(diffs)}\n  ' + '\n  '.join(diffs[:40]))

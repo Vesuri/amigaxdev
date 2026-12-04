@@ -220,7 +220,10 @@ step 6.
   Copy its runtime, move its facts to its `src/port/`, add `port.h` and the options it uses.
 - **Check it in an export**: `fleet` builds the base port with the canonical tree and its
   `src/port/` (kept in AmigaXDev's `tmp/` until the migration) into byte-identical executables.
-- **Gate:** the export is byte-identical; AmigaXDev's tests pass and fail on their plants.
+- **Gate:** the host executable and objects are byte-identical, the Amiga executable's loaded
+  hunks are identical, and every Amiga object is identical in every section but `-g`'s
+  `.debug*` (moving a fact out of a source shifts its line tables; `fleet` reports those as
+  debug-only); AmigaXDev's tests pass and fail on their plants.
 
 ### 3. The other ports' improvements and options
 
