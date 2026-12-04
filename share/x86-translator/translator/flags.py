@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import re
 
+from . import lower as lower_mod
 from . import reglive, reuse
 from .decode import Reg
 from .ir import STATUS
@@ -109,22 +110,28 @@ def jump_chain(insns, k, leaders, ccr: set, program: bool) -> int:
 
 
 def plan(insns, lives, leaders, ctx_for, program: bool = False, fences=(),
-         taken=None) -> list[Lowering]:
+         taken=None, hooks=()) -> list[Lowering]:
     """Lower a run of instructions in fall-through order. `lives[k]`: live-out of
     insns[k]; `leaders`: indices that other control flow reaches; `ctx_for(k)`: a
     fresh Ctx for insns[k]; `fences`: indices with other code placed before them
     (region guards), where no register value carries over (reuse);
     `taken[k]`: live-in of a conditional jump's target (None: its live-out).
     Each lowering's `ccr_only`: flags live at its entry that only the CCR holds
-    (for the block differential)."""
+    (for the block differential). `hooks`: indices with code placed before them that
+    may reach the runtime (HLE and replay hooks), where no ES guard is held over, in
+    a lowering that holds them (lineage_b lower.ems_held)."""
     taken = taken or [None] * len(insns)
     contexts = [ctx_for(k) for k in range(len(insns))]
     dead_dx = reglive.dead_dx(insns, leaders, contexts)
+    held = lower_mod.ems_held(insns, set(leaders) | set(fences) | set(hooks), contexts) \
+        if hasattr(lower_mod, "ems_held") else None
     original_ctx_for = ctx_for
 
     def ctx_for(k):
         c = original_ctx_for(k)
         c.dead_dx = dead_dx[k]
+        if held is not None:
+            c.ems_held = held[k]
         return c
 
     def plain(m):

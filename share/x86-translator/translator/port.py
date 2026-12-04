@@ -46,7 +46,8 @@ class PortError(Exception):
 # Each option and the values the translator implements.
 OPTION_VALUES = {
     "cpu": ("8086", "8086+186"),    # 8086 only, or with the 80186 forms (decode.py)
-    "overlays": ("none", "stubs"),  # none, or a stub-based manager: stub cells and its trap
+    "overlays": ("none", "stubs", "thunks"),  # none, a stub-based manager (stub cells and its
+                                    # trap), or the game's own manager reached through thunks
     "interrupts": ("async",),       # asynchronous, behind the handler footprint proof
     "drivers": (True, False),       # loaded drivers translated as modules
     "ems": (False, "loads", "es-guard"),  # the EMS page-frame model (lower.py EMS_GUARD)
@@ -60,12 +61,25 @@ MODEL_NAMES = ("ROOT", "SCOPE", "X86_SCOPE", "OUT_OF_SCOPE", "REF", "Module", "l
 # (option, value) -> (port names, model names) it needs.
 OPTION_NAMES = {
     ("overlays", "stubs"): ((), ("STUBS", "overlays", "root_code_segs", "ROOT_CODE_END")),
+    ("overlays", "thunks"): ((), ("MANAGER_SEG", "OVL_AREA", "OVL_TABLE", "segments", "thunks")),
 }
+# A lineage_b module (VARIANT_DEFAULTS) -> the port names it needs.
+LINEAGE_B_NAMES = {
+    "cfg": ("DRIVER",),
+    "emit": ("DRIVER", "driver_layout"),
+    "gen": ("DRIVER", "DRIVERS"),
+    "irq": ("DRIVER", "irq_facts"),
+}
+# A canonical module -> the model names only it needs (not required while the module
+# comes from lineage_b).
+CANONICAL_MODEL_NAMES = {"cfg": ("code_ranges",)}
 # Transitional variants: where a port's translator differs from the canonical one in
 # a shared function, each a named switch whose default is the canonical behaviour. A
 # port lists the ones it differs in, in port.VARIANTS; each goes when the ports
 # converge on one behaviour (ANNOTATIONS.md, "Variants").
 VARIANT_DEFAULTS: dict = {
+    # modules loaded from lineage_b/ instead (translator/__init__.py)
+    "lineage_b": (),
     # self-modified code
     "smc_form_switch": False,       # every form region entered whole at its first byte, a
                                     # switch over its whole-instruction forms (no entry guard,
@@ -96,6 +110,7 @@ DEFAULTS = {
     "SYNC_SYMBOL": "X86_SYNC",  # the assembler symbol a sync build defines
     "BIOS_ENTRY": None,     # linear address of the BIOS INT 08h handler a timer handler chains to
     "BIOS_INT15": None,     # linear address of the BIOS INT 15h a keyboard hook chains to
+    "VRAM_PLANT": False,    # lineage_b: the video DS fallback's plant (lower.py)
 }
 
 
@@ -104,7 +119,12 @@ def coverage_checks(traces) -> list[str]:
     return []
 
 
-HOOKS = {"coverage_checks": coverage_checks}
+def annotation_rows(name: str, rows: list[dict]) -> list[dict]:
+    """Hook: an annotation file's rows as this build reads them (image.rows)."""
+    return rows
+
+
+HOOKS = {"coverage_checks": coverage_checks, "annotation_rows": annotation_rows}
 
 
 def _root() -> Path:
@@ -146,7 +166,14 @@ def check(p) -> list[str]:
         elif opts[k] not in vals:
             bad.append(f"port.OPTIONS[{k!r}] = {opts[k]!r} (implemented: {vals})")
     bad += [f"port.OPTIONS[{k!r}] (unknown option)" for k in opts if k not in OPTION_VALUES]
-    bad += [f"port.MODEL.{n}" for n in MODEL_NAMES if not hasattr(model, n)]
+    lineage = getattr(p, "VARIANTS", {}).get("lineage_b", ())
+    lineage = lineage if isinstance(lineage, tuple) else ()
+    only = {n for m, names in CANONICAL_MODEL_NAMES.items() if m in lineage for n in names}
+    bad += [f"port.MODEL.{n}" for n in MODEL_NAMES if n not in only and not hasattr(model, n)]
+    for m in lineage:
+        bad += [f"port.{n} (lineage_b {m})" for n in LINEAGE_B_NAMES.get(m, ()) if not hasattr(p, n)]
+    if opts.get("overlays") == "thunks" and not {"cfg", "emit"} <= set(lineage):
+        bad.append("port.OPTIONS['overlays'] = 'thunks' (implemented by lineage_b cfg and emit only)")
     for (k, v), (names, mnames) in OPTION_NAMES.items():
         if opts.get(k) == v:
             bad += [f"port.{n} (option {k}={v!r})" for n in names if not hasattr(p, n)]

@@ -52,12 +52,15 @@ def vasm() -> str:
 
 def other_variants() -> dict:
     """Every transitional variant (translator/port.py VARIANT_DEFAULTS) away from its
-    default: a boolean negated, a number halved."""
+    default: a boolean negated, a number halved. Not lineage_b: its modules need the
+    thunk overlay scheme and a translated driver, which the test port lacks (the fleet
+    regenerates the ports that use it)."""
     tree = ast.parse((TREE / "port.py").read_text())
     node = next(n for n in tree.body if isinstance(n, ast.AnnAssign)
                 and getattr(n.target, "id", None) == "VARIANT_DEFAULTS")
     defaults = ast.literal_eval(node.value)
-    return {k: (not v) if isinstance(v, bool) else v // 2 for k, v in defaults.items()}
+    return {k: (not v) if isinstance(v, bool) else v // 2 for k, v in defaults.items()
+            if not isinstance(v, tuple)}
 
 
 def export(base: Path, name: str, plant: str = "") -> Path:
@@ -380,6 +383,8 @@ def main(argv: list[str]) -> int:
         for name, plant, want in (("push186", "push186", "80186 form under the 8086 CPU option"),
                                   ("noversion", "noversion", "port.VERSION"),
                                   ("badvariant", "badvariant", "unknown variant"),
+                                  ("badlineage", "badlineage", "no lineage_b module"),
+                                  ("thunks", "thunks", "implemented by lineage_b"),
                                   ("noannotation", "", "a required annotation file is missing")):
             w = export(base, f"plant-{name}", plant)
             if name == "noannotation":

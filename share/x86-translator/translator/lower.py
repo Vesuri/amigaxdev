@@ -70,6 +70,11 @@ CCR_OK = {"add": ALLC | {"X"}, "adc": ALLC | {"X"}, "sub": ALLC | {"X"}, "sbb": 
 STATE_EQU = (("G_FL", 15), ("G_PF", 14), ("G_AF", 13), ("G_DF", 12), ("G_IF", 11),
              ("G_TF", 10), ("G_IRQ", 9), ("G_FX", 7), ("G_ES", 5), ("G_SS", 3), ("G_DS", 1))
 LOADSEG = port.LOADSEG  # the load segment the reference runs use (port fact)
+
+
+def segment_equates() -> list[str]:
+    """The load segments' equates in program.s and equates.i (support.equates)."""
+    return [f"LOADSEG\tequ\t${LOADSEG:04x}"]
 RET_BYTE = 0xC3   # the RET planted in self-modified cells (smc.py)
 # A closed whitelist proves X preservation; unknown instructions kill it.
 KEEPS_X = {"move", "movea", "moveq", "lea", "ror", "rol", "and", "or", "eor", "eori", "not",

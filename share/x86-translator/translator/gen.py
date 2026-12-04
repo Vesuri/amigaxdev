@@ -54,7 +54,7 @@ M = image.M
 
 def inputs_digest(module: str) -> str:
     h = hashlib.sha256()
-    files = sorted(Path(__file__).resolve().parent.glob("*.py")) + port.files()
+    files = sorted(f for f in Path(__file__).resolve().parent.rglob("*.py") if "__pycache__" not in f.parts) + port.files()
     files += sorted(image.ANNOTATIONS.glob("*.csv"))
     if module not in (SUPPORT, PROGRAM):
         files.append(M.module_path(module))

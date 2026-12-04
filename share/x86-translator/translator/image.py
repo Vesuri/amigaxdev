@@ -21,15 +21,16 @@ def load(ref: Path = M.REF) -> dict[str, M.Module]:
 
 
 def rows(name: str) -> list[dict]:
-    """An annotation table's rows. A missing file is an empty table unless the port's
-    options require it (port.required_annotations; the formats: the translator's ANNOTATIONS.md)."""
+    """An annotation table's rows, as the port's annotation_rows hook gives them. A
+    missing file is an empty table unless the port's options require it
+    (port.required_annotations; the formats: the translator's ANNOTATIONS.md)."""
     f = ANNOTATIONS / name
     if not f.exists():
         if name in port.required_annotations():
             raise port.PortError(f"{f}: a required annotation file is missing")
         return []
     with f.open() as fh:
-        return list(csv.DictReader(fh))
+        return port.hook("annotation_rows")(name, list(csv.DictReader(fh)))
 
 
 # The overlay scheme (port.OPTIONS["overlays"]): with "stubs" the model's stub manager

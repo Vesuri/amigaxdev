@@ -20,9 +20,14 @@ GUEST_VECTORS = frozenset({0x08, 0x09})
 SYNC_SYMBOL = "TP_SYNC"
 
 # Sabotage plants (scripts/test_x86_translator.py): TP_PLANT=noversion drops a required
-# name, TP_PLANT=badvariant names a variant the translator lacks; each must stop
-# generation.
+# name, TP_PLANT=badvariant names a variant the translator lacks, TP_PLANT=badlineage a
+# lineage_b module it lacks, TP_PLANT=thunks the thunk overlay scheme without the
+# lineage_b modules that implement it; each must stop generation.
 if os.environ.get("TP_PLANT") == "noversion":
     del VERSION
 if os.environ.get("TP_PLANT") == "badvariant":
     VARIANTS = {"no_such_variant": True}
+if os.environ.get("TP_PLANT") == "badlineage":
+    VARIANTS = {"lineage_b": ("no_such_module",)}
+if os.environ.get("TP_PLANT") == "thunks":
+    OPTIONS = dict(OPTIONS, overlays="thunks")

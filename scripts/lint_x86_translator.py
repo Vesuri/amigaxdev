@@ -36,6 +36,10 @@ ALLOWED = {
     0x0106: "AAA/AAS's AX adjustment",
     0x7000: "FLAGS bits 12-14",
     0x1234: "the hole word in a self-modified cell form",
+    0xFFFC: "the last offset a dword fits under in a 64 KiB segment",
+    0x7FFC: "a dword's mirrored offset base (offset ^ 7FFFh, less its 3 bytes)",
+    0xCBF29CE484222325: "the FNV-1a 64-bit offset basis",
+    0x100000001B3: "the FNV-1a 64-bit prime",
 }
 DECODER = "decode.py"
 

@@ -26,13 +26,24 @@ synthetic test port in `testport/` uses the minimal profile; copy it to start a 
 | `BIOS_ENTRY` | no, None | linear address of the BIOS INT 08h handler a timer handler chains to (an `indirect.csv` traced target) |
 | `BIOS_INT15` | no, None | linear address of the BIOS INT 15h handler a keyboard hook chains to |
 | `coverage_checks(traces)` | no, no failures | hook: extra coverage failures, one message each |
+| `annotation_rows(name, rows)` | no, the rows unchanged | hook: an annotation file's rows as this build reads them (`image.rows`), for a port whose tables hold rows of several build choices |
+
+The second lineage (`VARIANTS["lineage_b"]`, below) needs more names, by module:
+
+| Name | Needed by | Meaning |
+|---|---|---|
+| `DRIVER` | `cfg`, `emit`, `gen`, `irq` | the one loaded driver the build translates (a module in `SCOPE`), at `LOADSEG` plus its `modules.csv` driver_seg (`DRVSEG`) |
+| `DRIVERS` | `gen` | every driver a build may translate: another one's module files in `build/gen` are moved to `.replaced/`, and a `tests/audit.csv` row whose `driver` column names `DRIVER` replaces the shared row of its counter |
+| `driver_layout()` | `emit` | the runtime's driver layout, [(name, value)], as the table `driver_layout` in `program.s` |
+| `irq_facts()` | `irq` | the footprint proof's driver tables, a dict: `GAME_DS_SLOT` (module, paragraph, displacement) of the word holding the driver's DS (class `G`); `SEGMENT_WORDS` (class, displacement) -> the class of the segment the word holds; `GAME_DS_PARA`; `CLASS_ALIAS` class -> class; `SEGMENT_LOADS` (module, offset) -> the class of the segment word an indexed load reads; `IVT_SEGMENTS` the `mov es,ax` sites with AX = 0 that address the vector table; `DEAD_READS` (module, offset) -> the value of a read whose value reaches no use; `CONST_TABLES` (class, first, last) -> reason, words the driver image initialises and no code writes; `CONST_BASE` class -> its offset in the driver image |
+| `VRAM_PLANT` | `lower`, optional (`False`) | the video DS fallback's diagnostic plant: ES stores unmarked as well, `vram-ds.csv` ignored (never a release) |
 
 `OPTIONS`:
 
 | Option | Values | Meaning |
 |---|---|---|
 | `cpu` | `"8086"`, `"8086+186"` | with `"8086"`, the decoder raises DecodeError on the 80186 forms it knows: `push imm`, `imul r,rm,imm`, shifts by an immediate (C0h/C1h), `enter`, `leave`, `outs`. `pusha`/`popa`, `bound`, `ins` and 0Fh are refused under both values. The semantics are a 386 in real mode either way: shift counts masked to 5 bits, `push sp` pushing the old value |
-| `overlays` | `"none"`, `"stubs"` | `"stubs"`: a stub-based manager (Borland VROOMM), with stub cells and its INT 3Fh trap. `"none"`: no overlay, no stub cells; the overlay rows of the dispatch table are empty |
+| `overlays` | `"none"`, `"stubs"`, `"thunks"` | `"stubs"`: a stub-based manager (Borland VROOMM), with stub cells and its INT 3Fh trap. `"none"`: no overlay, no stub cells; the overlay rows of the dispatch table are empty. `"thunks"`: the game's own manager, reached through thunks in the root (a manager call, then a `jmp far` into the overlay area); the second lineage only (`lineage_b` `cfg`, `emit`) |
 | `interrupts` | `"async"` | hardware interrupts delivered asynchronously behind the handler footprint proof (`translator/irq.py`) |
 | `drivers` | `True`, `False` | loaded drivers translated as modules at their measured segments. `False` refuses `modules.csv` driver segments and `irq-gates.csv` rows |
 | `ems` | `False`, `"loads"`, `"es-guard"` | the EMS page-frame model. `"loads"`: every ES, DS and SS load whose window may meet the frame copies its pages in (`rt_ems_seg`). `"es-guard"`: each ES access guarded (`rt_ems_es`, its one-entry cache checked inline), DS and SS checked at their loads, and in `ems-ds.csv` code DS accesses guarded too (`rt_ems_ds`, `rt_ems_ds_leave`, `rt_ems_restore`). `False` refuses INT 67h in a handler and `ems-ds.csv` rows |
@@ -51,6 +62,7 @@ synthetic test port generates with every one away from its default as well as at
 
 | Variant | Default | Away from the default |
 |---|---|---|
+| `lineage_b` | `()` | the named modules load from `translator/lineage_b/` instead (`translator/__init__.py`): the second lineage's `cfg`, `emit`, `gen`, `irq`, `lower` and `smc`, a translator family that diverged before the canonical one's footprint proof, overlay schemes and VGA work. Its own options, names and annotations are marked "lineage_b" here. The shared modules it uses (`compute`, `flags`, `support`) serve both: `flags` holds ES guards over within a run where the lowering has `ems_held`, and `support` takes its segment equates from the lowering |
 | `smc_form_switch` | `False` | every form region is entered whole at its first byte, as a switch over its whole-instruction forms (`emit.smc_switch_text`): no entry guard and no exact cell walk |
 | `smc_operand_cs_load` | `False` | a run-time operand must be the immediate of a `mov`, read as a CS load (not a run-time immediate or displacement of any instruction) |
 | `vga_xrefs` | `True` | `False`: the VGA device lowering's runtime entries are not imported |
@@ -98,6 +110,12 @@ Further names:
   - the root code ends at the end of the root's code ranges.
 - **With call gates (rows in `irq-gates.csv`):** `driver_table(data)`, a driver's
   (function, offset) table.
+- **With `overlays="thunks"`:** `MANAGER_SEG` (the manager's link paragraph), `OVL_AREA`
+  (the overlay area's link linear range), `OVL_TABLE` (the root offset of the overlay
+  descriptors), `segments(image)` (the overlay segments from the descriptors: index, file, link segment,
+  file position, paragraphs, fixups, parent) and `thunks(image)` ([(root offset,
+  descriptor index, target link segment, target offset)]).
+- **With `cfg` from `lineage_b`:** `code_ranges` is not needed.
 
 The image an EXEPACK'd program gives the translator is its unpacked image. The model
 unpacks it; the translator never sees the packed file.
@@ -176,6 +194,25 @@ of every generated file.
 
 Segment classes: a load-relative link paragraph is four hex digits (`0020`); `abs:XXXX`
 is an absolute paragraph; `[C:a-b]` is a runtime class.
+
+### The second lineage (`lineage_b`)
+
+Its proof covers one timer handler, the `entries.csv` row whose reason starts with
+`INT 08h handler` (the INT 00h handler: reason `INT 00h`), and needs no
+`irq-handlers.csv`. Its classes are the four-hex-digit link paragraphs of the root, `A`
+and four digits for the driver's (at `DRVSEG`), `G`, `S`, `BDA`, `IVT`, `K` and `NULL`
+(`port.irq_facts`). Besides the files above it reads `irq-ports.csv` (port, name,
+device), `irq-bounds.csv`, `irq-sync.csv`, `irq-stops.csv`, `irq-ds.csv`, and:
+
+| File | Columns read | Meaning |
+|---|---|---|
+| `irq-hooks.csv` | module, offset | indirect calls the handler reaches: they follow their `indirect.csv` traced targets, and the generated call stops on any other |
+| `irq-polls.csv` | module, offset | production poll points: where the production image takes a pending interrupt |
+| `code-pointers.csv` | module, offset, kind, target, segment | far code the descent seeds: kind `pointer` a far pointer constant (its CS `segment`), any other a function after a RETF (`segment` its CS, or empty: the module's) |
+| `ret-jumps.csv` | module, offset, target | near RETs that pop a continuation the routine pushed itself: the target's offset |
+| `vram-ds.csv` | module, first, last, kind | kind `mark`, in `VRAM_MODULES` code only: code whose stores through DS mark display rows; elsewhere a DS load meeting the frame marks it whole |
+| `ems-ds.csv` | module, first, last, kind | as above, and kind `keep`: code that keeps the DS guard's pages |
+| `hle.csv` | as above | an exit followed by `+`: the native may also run past it (`compute.validate` `through`) |
 
 ### The project files the generator reads besides annotations
 

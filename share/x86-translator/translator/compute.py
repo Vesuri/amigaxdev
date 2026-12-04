@@ -11,9 +11,11 @@ from .lower import LowerError
 def forbidden(p, n, ports=False):
     """Diagnostic hooks (REP slices too), sync points other than loop heads (the
 footprint proof: the row would meet the IRQ0 handler's footprint) and external effects; with
-`ports`, a port write (port_write) is no effect."""
+`ports`, a port write (port_write) is no effect. A `row-access` sync point is one the
+proof admitted by a row's excludes (the native declines every entry that could make
+it); like the loop heads, it leaves the sync set once the row is admitted."""
     return (n in p.diagnostic_hooks or n in getattr(p, 'diagnostic_reps', {}) or
-            getattr(p, 'sync', {}).get(n, 'loop') != 'loop' or
+            getattr(p, 'sync', {}).get(n, 'loop') not in ('loop', 'row-access') or
             effect(p, n) and not (ports and port_write(p, n)))
 
 
@@ -64,7 +66,8 @@ class Region(NamedTuple):
     outs: tuple = ()    # root port writes (port_write), ascending
 
 
-def validate(p, first, resume, end=None, endpoint=False, exits=(), entries=(), ports=False, start=None):
+def validate(p, first, resume, end=None, endpoint=False, exits=(), entries=(), ports=False, start=None,
+             through=()):
     """Prove a compute region: resolved flow, no effects, transitively.
 
 Nothing observes a row's intermediate state, so loops are allowed; their heads
@@ -88,7 +91,9 @@ With `ports`, OUT DX,AL in the root is admitted (port_write); in
 a callee, or any other effect, still rejects. `start` (hex, inclusive; default
 `first`) widens the root range below the entry, for a routine whose return and
 loop bodies lie before it (its RET and its span routines below the entry);
-`first` stays the one hook.
+`first` stays the one hook. An exit in `through` is one the native may also run
+past (it stops there only when it declines what follows): the walk goes on past it,
+so the body holds the code the native runs beyond it.
     """
     tail = p.node_insn(resume)
     if first == resume or tail is None or (not endpoint and tail.op not in RETURNS):
@@ -101,6 +106,9 @@ loop bodies lie before it (its RET and its span routines below the entry);
     endpoints = {resume, *exits}
     if len(endpoints) != 1 + len(exits):
         raise LowerError('compute: duplicate continuation endpoint')
+    through = set(through)
+    if through - set(exits):
+        raise LowerError('compute: a run-through exit is no exit')
     for target in exits:
         insn = p.node_insn(target)
         if target == first or target[0] != first[0] or insn is None or insn.op in RETURNS:
@@ -123,7 +131,8 @@ loop bodies lie before it (its RET and its span routines below the entry);
             n = work.pop()
             if root and n in endpoints:
                 reached.add(n)
-                continue
+                if n not in through:
+                    continue
             if endpoint and not root and n in endpoints:
                 raise LowerError(f'compute: continuation endpoint in callee {n}')
             if n in nodes:
