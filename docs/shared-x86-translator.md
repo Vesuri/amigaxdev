@@ -1,8 +1,18 @@
 # Plan: one shared x86 translator
 
-Not started. Start only when the owner says so, after every x86 port has finished its current
-work and has a clean tree ([before starting](#before-starting)). Until then each port keeps its own
-translator.
+In progress, in two phases ([before starting](#before-starting)):
+
+- **Now:** [steps 1](#1-baseline-and-inventory) and [2](#2-the-canonical-tree-from-one-port)
+  and the real-mode part of [step 4](#4-the-shared-harnesses), built and checked in AmigaXDev
+  against exports of the existing ports, which are never written. A new real-mode port that has
+  no translator of its own yet takes the canonical tree as its first user
+  ([a new port as the first user](#a-new-port-as-the-first-user)).
+- **When the owner says so**, after every existing x86 port has finished its current work and
+  has a clean tree: their migrations (the migration parts of steps 2 and 3), then steps 5–7.
+  Until then each existing port keeps its own translator.
+
+The runtime under the generated code has its own plan, [one shared DOS-port
+runtime](shared-dos-runtime.md); the two share the [generated-code ABI](#the-generated-code-abi).
 
 ## Goal
 
@@ -13,8 +23,8 @@ translator version when it chooses, through its own gates.
 
 Out of scope:
 
-- the runtime under the generated code (its interface becomes a shared contract,
-  [the generated-code ABI](#the-generated-code-abi); sharing the runtime is a later item);
+- the runtime under the generated code ([its own plan](shared-dos-runtime.md); its interface
+  is the shared [generated-code ABI](#the-generated-code-abi));
 - the Amiga platform layer ([the framework](../share/framework/README.md));
 - translators for other CPUs.
 
@@ -149,8 +159,9 @@ on synthetic input ([tests](#tests)). An option or variant that no port uses is 
 
 ### The generated-code ABI
 
-The runtime stays in each port. What the generated code requires of it becomes part of the
-shared contract:
+What the generated code requires of the runtime is a shared contract, owned by this tree and
+met by [the shared runtime](shared-dos-runtime.md) and, until they migrate, by each existing
+port's own runtime:
 
 - the register map and guest memory layout
   ([x86 translated or recovered](playbooks/new-port-playbook.md#x86-translated-or-recovered));
@@ -180,9 +191,25 @@ as now. The runtime's own contracts stay in
   driver. Each option generates, assembles with vasm and runs on the host 68020 core.
 - **A lint**: the canonical tree names no module file and no guest address outside `testport/`.
 
+## A new port as the first user
+
+A new real-mode port that has not copied a translator takes the canonical tree as soon as
+[step 2](#2-the-canonical-tree-from-one-port) has built it, instead of a sibling's copy:
+
+- it starts with `sync` and a new `port/`, and never holds an edited copy;
+- its game facts go to `port/` and annotations from the first generated routine;
+- a translator change it needs is made in AmigaXDev, with a synthetic test and `fleet` over the
+  existing ports' exports, then synced; the port's session asks for it rather than editing.
+
+It uses the translator only from its static and live map onwards, so until then the synthetic
+port and `fleet` are the tree's checks. Its own gates then add a real game's corpora.
+
 ## Before starting
 
-- The owner says to start.
+The first phase (steps 1, 2 and the real-mode part of 4, built against exports) needs only
+the owner's go, which it has. The migrations need:
+
+- The owner says to start them.
 - Every x86 port's tree is clean, and its translator gates pass at HEAD. Record any failure; it
   must fail the same way after the migration.
 - From its baseline to its migration commit, a port changes nothing in `translator/`,
@@ -223,10 +250,13 @@ Steps 1–5 leave every port's generated bodies byte-identical; behaviour change
 - **Clean the canonical tree.** Comments and docstrings cite the contract doc, not a port's
   docs, decision numbers or commits. Drop the provenance lines; git holds the history.
 - **Build** the test port, AmigaXDev's tests and `amigaxdev.x86tr`.
-- **Migrate the base port**: `sync`, `port/`, and its `gen` and `gen-check` targets, with
-  `verify` added to `gen-check`.
+- **Check the base port in an export**: `fleet` with the canonical tree and the base port's
+  `port/` (kept in AmigaXDev's `tmp/` until the migration) regenerates byte-identical bodies.
+- **Migrate the base port**, in the second phase: `sync`, `port/`, and its `gen` and `gen-check`
+  targets, with `verify` added to `gen-check`.
 - **Gate:**
-  - the base port's bodies and executables equal its baseline;
+  - the base port's bodies and executables equal its baseline, in the export now and in the
+    port at its migration;
   - its translator gates pass as at baseline;
   - AmigaXDev's tests pass, and fail on the sabotage plants.
 
