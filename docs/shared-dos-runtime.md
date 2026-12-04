@@ -116,7 +116,14 @@ executables stay byte-identical. The starting list:
 - **Frame pacing**: none, or a pass limiter over the exact IRQ0, its rate taken from
   measurement; later a seam where a port runs its simulation at a fixed step and renders
   separately, interpolating between world steps. The interrupt timing the game sees stays exact
-  either way.
+  either way. The limiter waits inside the game's own tick-wait loop, at a site the port names,
+  so that:
+  - the ticks that elapse in a pass stay the game's input (a game may scale its controls by
+    them), and match the reference pass for pass in validation runs;
+  - work the wait loop does on every iteration still happens, e.g. a random-number generator
+    stirred while waiting, whose step count then depends on host speed. In free play any count
+    is the original's own behaviour; a validation run replays the reference's count per wait
+    from a file, or compares from a captured generator state.
 - **Pointer**: none, or the hardware-sprite pointer.
 - **FM**: the effect tick rate, the level shift, per-field vibrato and tremolo, the effect-render
   fixes. A version key for cached renders covers them.
