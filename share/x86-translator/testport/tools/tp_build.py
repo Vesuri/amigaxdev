@@ -1,0 +1,166 @@
+"""Build the test port's program, TP.EXE: a small MZ made here from encoded 8086
+instructions, no third-party bytes.
+
+    python3 tools/tp_build.py OUT_DIR
+
+Layout (image offsets; link paragraph = offset / 16):
+- 0000h code segment 0000: start-up, the main loop and the two hardware handlers;
+- 0100h code segment 0010: a far routine;
+- 0200h data segment 0020 (DSEG): the tick count (+0), the last scan code (+2), the far
+  routine's counter (+4);
+- 0300h stack segment 0030, 256 bytes.
+
+The program installs its INT 08h (IRQ0) and INT 09h handlers with INT 21h AH=25h, sets
+mode 13h, fills the first row of A000h with REP STOSB, then loops ten times through a
+near call (a store to A000h at the tick count) and a far call, waits for a key and exits.
+"""
+
+from __future__ import annotations
+
+import os
+import struct
+import sys
+from pathlib import Path
+
+DSEG, FSEG, SSEG = 0x20, 0x10, 0x30
+NAME = "TP.EXE"
+
+
+class Asm:
+    """Bytes with labels: rel8/rel16 fix-ups resolved at the end, segment words recorded
+    as relocations (image offsets)."""
+
+    def __init__(self, base: int):
+        self.base, self.b, self.labels, self.fix, self.relocs = base, bytearray(), {}, [], []
+
+    def at(self, name):
+        self.labels[name] = len(self.b)
+
+    def raw(self, *bs):
+        self.b += bytes(bs)
+
+    def w(self, v):
+        self.b += struct.pack("<H", v & 0xFFFF)
+
+    def seg(self, v):        # a relocated segment word
+        self.relocs.append(self.base + len(self.b))
+        self.w(v)
+
+    def rel8(self, op, name):
+        self.raw(op, 0)
+        self.fix.append((len(self.b) - 1, 1, name))
+
+    def rel16(self, op, name):
+        self.raw(op, 0, 0)
+        self.fix.append((len(self.b) - 2, 2, name))
+
+    def label_word(self, name):
+        self.raw(0, 0)
+        self.fix.append((len(self.b) - 2, 0, name))
+
+    def done(self) -> bytes:
+        for pos, n, name in self.fix:
+            t = self.labels[name]
+            if n == 0:
+                struct.pack_into("<H", self.b, pos, t)
+            elif n == 1:
+                d = t - (pos + 1)
+                assert -128 <= d < 128, name
+                self.b[pos] = d & 0xFF
+            else:
+                struct.pack_into("<H", self.b, pos, (t - (pos + 2)) & 0xFFFF)
+        return bytes(self.b)
+
+
+def main_code() -> Asm:
+    a = Asm(0)
+    a.at("start")
+    a.raw(0xB8); a.seg(DSEG)                    # mov ax,DSEG
+    a.raw(0x8E, 0xD8)                           # mov ds,ax
+    a.raw(0x1E, 0x0E, 0x1F)                     # push ds; push cs; pop ds
+    a.raw(0xBA); a.label_word("timer")          # mov dx,timer
+    a.raw(0xB8, 0x08, 0x25, 0xCD, 0x21)         # mov ax,2508h; int 21h
+    a.raw(0xBA); a.label_word("kbd")            # mov dx,kbd
+    a.raw(0xB8, 0x09, 0x25, 0xCD, 0x21)         # mov ax,2509h; int 21h
+    a.raw(0x1F)                                 # pop ds
+    a.raw(0xB8, 0x13, 0x00, 0xCD, 0x10)         # mov ax,0013h; int 10h
+    a.raw(0xB8, 0x00, 0xA0, 0x8E, 0xC0)         # mov ax,0A000h; mov es,ax
+    a.raw(0x31, 0xFF)                           # xor di,di
+    a.raw(0xB9, 0x40, 0x01)                     # mov cx,320
+    a.raw(0xB0, 0x01, 0xFC, 0xF3, 0xAA)         # mov al,1; cld; rep stosb
+    a.raw(0xB9, 0x0A, 0x00)                     # mov cx,10
+    a.at("top")
+    a.rel16(0xE8, "fill")                       # call fill
+    a.raw(0x9A); a.w(0); a.seg(FSEG)            # call far FSEG:0000
+    a.rel8(0xE2, "top")                         # loop top
+    a.at("wait")
+    a.raw(0xA0, 0x02, 0x00)                     # mov al,[2]
+    a.raw(0x84, 0xC0)                           # test al,al
+    a.rel8(0x74, "wait")                        # jz wait
+    a.raw(0xB8, 0x00, 0x4C, 0xCD, 0x21)         # mov ax,4C00h; int 21h
+    a.raw(0xF4)                                 # hlt (not reached)
+    a.at("fill")
+    a.raw(0x8B, 0x1E, 0x00, 0x00)               # mov bx,[0]
+    a.raw(0x26, 0x88, 0x07)                     # mov es:[bx],al
+    a.raw(0xC3)                                 # ret
+    a.at("timer")                               # INT 08h (IRQ0)
+    a.raw(0x50, 0x1E)                           # push ax; push ds
+    a.raw(0xB8); a.seg(DSEG)
+    a.raw(0x8E, 0xD8)                           # mov ds,DSEG
+    a.raw(0xFF, 0x06, 0x00, 0x00)               # inc word [0]
+    a.raw(0xB0, 0x20, 0xE6, 0x20)               # mov al,20h; out 20h,al
+    a.raw(0x1F, 0x58, 0xCF)                     # pop ds; pop ax; iret
+    a.at("kbd")                                 # INT 09h
+    a.raw(0x50, 0x1E)
+    a.raw(0xB8); a.seg(DSEG)
+    a.raw(0x8E, 0xD8)
+    a.raw(0xE4, 0x60)                           # in al,60h
+    a.raw(0xA2, 0x02, 0x00)                     # mov [2],al
+    a.raw(0xB0, 0x20, 0xE6, 0x20)
+    a.raw(0x1F, 0x58, 0xCF)
+    return a
+
+
+def far_code() -> Asm:
+    a = Asm(FSEG * 16)
+    if os.environ.get("TP_PLANT") == "push186":    # a sabotage plant: an 80186 form
+        a.raw(0x6A, 0x01, 0x58)                     # push 1; pop ax
+    a.raw(0x83, 0x06, 0x04, 0x00, 0x01)         # add word [4],1
+    a.raw(0xCB)                                 # retf
+    return a
+
+
+def labels() -> dict[str, int]:
+    a = main_code()
+    a.done()
+    return a.labels
+
+
+def image() -> tuple[bytes, list[int]]:
+    m, f = main_code(), far_code()
+    code = m.done()
+    assert len(code) <= FSEG * 16
+    img = bytearray(SSEG * 16 + 0x100)
+    img[:len(code)] = code
+    fc = f.done()
+    img[FSEG * 16:FSEG * 16 + len(fc)] = fc
+    return bytes(img), m.relocs + f.relocs
+
+
+def exe() -> bytes:
+    img, relocs = image()
+    hdr_paras = 4                       # 64 bytes: the header and the relocation table
+    total = hdr_paras * 16 + len(img)
+    h = bytearray(hdr_paras * 16)
+    struct.pack_into("<2sHHHHHHHHHHHHH", h, 0, b"MZ", total % 512, (total + 511) // 512,
+                     len(relocs), hdr_paras, 0, 0xFFFF, SSEG, 0x100, 0, 0, 0, 0x1C, 0)
+    for k, r in enumerate(relocs):
+        struct.pack_into("<HH", h, 0x1C + 4 * k, r & 15, r >> 4)
+    assert 0x1C + 4 * len(relocs) <= len(h)
+    return bytes(h) + img
+
+
+if __name__ == "__main__":
+    out = Path(sys.argv[1])
+    out.mkdir(parents=True, exist_ok=True)
+    (out / NAME).write_bytes(exe())

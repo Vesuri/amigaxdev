@@ -97,7 +97,7 @@ class Unit:
 
 def stub_entries() -> list[tuple[str, int, str, int]]:
     return [(M.ROOT, o.code + e, f"stub {o.stub >> 4:04X} entry {k}", o.code >> 4)
-            for o in M.overlays() for k, e in enumerate(o.entries)]
+            for o in image.overlays() for k, e in enumerate(o.entries)]
 
 
 def seeds(mods: dict[str, M.Module], scope=None) -> list[tuple[str, int, str]]:
@@ -122,9 +122,11 @@ def seeds(mods: dict[str, M.Module], scope=None) -> list[tuple[str, int, str]]:
 class _Descent:
     def __init__(self, mods, scope):
         self.mods = mods
-        ovls = M.overlays()
-        ranges = M.code_ranges(ovls=ovls)
-        segs = M.root_code_segs(M.image_file())
+        ovls = image.overlays()
+        ranges = image.code_ranges(ovls)
+        segs = image.root_code_segs()
+        self.root_end = image.root_code_end(ranges)
+        self.stub_lo, self.stub_hi = image.stubs()
         self.units = {n: Unit(n, mods[n], [r for r in ranges if r.module == n], segs) for n in scope}
         self.stubs = {o.stub >> 4: o for o in ovls}
         self.root_segs = set(segs)
@@ -152,7 +154,7 @@ class _Descent:
         self.inside: dict[tuple[str, int], str] = {}   # flow into a guarded region past its first byte
 
     def seed(self, mod, off, why, cs=None):
-        if mod == M.ROOT and M.STUBS[0] <= off < M.STUBS[1]:
+        if mod == M.ROOT and self.stub_lo <= off < self.stub_hi:
             # a traced transfer to a stub entry runs the overlay's entry (its far jump)
             o = self.stubs[max(k for k in self.stubs if k * 16 <= off)]
             k, rem = divmod(off - o.stub - 0x20, 5)
@@ -179,7 +181,7 @@ class _Descent:
                 raise CfgError(f"{mod}+{at:05X}: far target {f} in stub {f.seg:04X} is no entry")
             target, cs = (M.ROOT, o.code + o.entries[k]), o.code >> 4
             self.units[mod].stub_calls[at] = (o.stub, k)
-        elif f.seg in self.root_segs and f.seg * 16 + f.off < M.ROOT_CODE_END:
+        elif f.seg in self.root_segs and f.seg * 16 + f.off < self.root_end:
             target, cs = (M.ROOT, f.seg * 16 + f.off), f.seg
         else:
             return

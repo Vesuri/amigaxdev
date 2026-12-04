@@ -1,0 +1,3 @@
+port,name,device,in,reason
+20,PIC EOI,,,both handlers
+60,keyboard data,,,the keyboard handler

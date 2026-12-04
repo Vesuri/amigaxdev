@@ -47,6 +47,8 @@ M = image.M
 # paragraph above the load segment (measured; a driver elsewhere matches no row and stops)
 TAG = {r["module"]: r["tag"] for r in image.rows("modules.csv")}
 DRIVER_SEG = {r["module"]: int(r["driver_seg"], 16) for r in image.rows("modules.csv") if r["driver_seg"]}
+if DRIVER_SEG and not port.OPTIONS["drivers"]:
+    raise port.PortError("modules.csv: driver segments under the drivers=False option")
 RET, UNKNOWN, SMC = "ret", "unknown", "smc"
 TERMINAL = {"jmp", "jmpf", "ret", "retf", "iret", "hlt"}
 RUNTIME = ("rt_int", "rt_irq", "rt_fault", "rt_halt", "rt_trap", "rt_in8", "rt_in16", "rt_out8", "rt_out16",
@@ -80,6 +82,8 @@ def pointer_guest() -> list[int]:
 VRAM_MODULES: tuple[str, ...] = tuple(port.get("VRAM_MODULES"))
 # The assembler symbol a sync build defines (port.SYNC_SYMBOL)
 SYNC_SYMBOL = port.get("SYNC_SYMBOL")
+# The EMS option: ES, DS and SS loads checked against the page frame (lower.putseg)
+EMS = bool(port.OPTIONS["ems"])
 
 
 def retried(i) -> bool:
@@ -647,7 +651,7 @@ class Program:
                 raise LowerError(f"frame-calls.csv: {m}+{o:05X} is no far call")
             self.driver_calls.add((m, o))
         # VROOMM: overlays by their code range, the stub cells far transfers reach
-        self.ovls = M.overlays() if M.ROOT in self.units else []
+        self.ovls = image.overlays() if M.ROOT in self.units else []
         self.ovl_of = {f"O{o.stub >> 4:04X}": o for o in self.ovls}
         self.ovl_id = {o.stub: k + 1 for k, o in enumerate(self.ovls)}
         self.stub_ovl = {o.stub: o for o in self.ovls}
@@ -743,7 +747,7 @@ class Program:
 
     def stub_cell(self, mod: str, off: int):
         """(CS, IP, label) of the stub cell at mod+off (an entry or the header), else None."""
-        if mod != M.ROOT or not M.STUBS[0] <= off < M.STUBS[1] or not self.ovls:
+        if mod != M.ROOT or not self.ovls or not M.STUBS[0] <= off < M.STUBS[1]:
             return None
         o = self.stub_ovl[max(k for k in self.stub_ovl if k <= off)]
         k, rem = divmod(off - o.stub - 0x20, 5)
@@ -1361,7 +1365,7 @@ class Program:
                                             for lo, hi in smc_t)),
                    code_regions=() if slot else self.code_regions(cs), seg_limit=self.smc_limit,
                    seg_repeat=label(mod, off) in self.seg_repeat,
-                   program=True, vram=mod in VRAM_MODULES, ems=True, ega=(mod, off) in self.vga_sites,
+                   program=True, vram=mod in VRAM_MODULES, ems=EMS, ega=(mod, off) in self.vga_sites,
                    far_return=i.op == "call" and (mod, off) in self.far_calls,
                    jump_return=(mod, off) in self.jump_returns,
                    push_call=(mod, off) in self.push_calls,

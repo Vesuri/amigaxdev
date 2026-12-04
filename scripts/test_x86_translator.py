@@ -1,0 +1,376 @@
+#!/usr/bin/env python3
+"""The shared x86 translator on its synthetic test port (share/x86-translator/testport):
+
+    python3 scripts/test_x86_translator.py [--keep]
+
+The test port is a small MZ built from encoded 8086 instructions (testport/tools/tp_build.py)
+with the profile cpu=8086, overlays=none, interrupts=async, drivers=False, ems=False: its own
+IRQ0 and INT 9 handlers installed with INT 21h AH=25h, near and far calls, a loop, REP STOSB
+and stores to A000h. In an export under tmp/ (the testport with the canonical translator
+vendored as translator/), the test
+
+1. builds TP.EXE and runs `python3 -m translator.gen`, then `translator.check gen`;
+2. checks the interrupt proof covered both handlers (irq-footprint.csv: the tick count's
+   bytes, the PIC and keyboard ports, both IRETs) and gave sync points;
+3. assembles build/gen/program.s with vasm ($VASM, else vasmm68k_mot on PATH), with and
+   without the sync symbol;
+4. runs each straight-line block of the program (from a seed to its first transfer, IN, OUT
+   or INT) on Unicorn x86-16 and its test-mode 68020 lowering on Unicorn 68020 (the shared
+   build, $AMIGA_UNICORN), over the same guest RAM and registers, and compares registers,
+   segment registers, CF/OF/ZF/SF/PF and guest RAM;
+5. plants, each of which must fail: an 80186 form (push imm) under cpu=8086 stops
+   generation; a missing required port name (VERSION) stops it; a missing required
+   annotation file (modules.csv) stops it; a 68k block with its last store dropped differs.
+"""
+
+from __future__ import annotations
+
+import ctypes as C
+import os
+import random
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+TESTPORT = ROOT / "share/x86-translator/testport"
+TREE = ROOT / "share/x86-translator/translator"
+SEEDS = (0x0000, 0x0018, 0x001E, 0x0047, 0x004F, 0x0100)   # image offsets of block starts
+STOP_OPS = {"int", "in", "out", "outs", "ins", "call", "callf", "jmp", "jmpf", "jcc", "loop",
+            "loope", "loopne", "jcxz", "ret", "retf", "iret", "hlt", "int3", "into"}
+
+
+def vasm() -> str:
+    v = os.environ.get("VASM") or shutil.which("vasmm68k_mot")
+    if not v:
+        sys.exit("no vasm: set VASM or source ~/.local/share/amiga/env.sh")
+    return v
+
+
+def export(base: Path, name: str, plant: str = "") -> Path:
+    work = base / name
+    shutil.copytree(TESTPORT, work, ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(TREE, work / "translator", ignore=shutil.ignore_patterns("__pycache__"))
+    env = dict(os.environ, TP_PLANT=plant)
+    subprocess.run([sys.executable, "-I", str(work / "tools/tp_build.py"), str(work / "ref")],
+                   check=True, env=env)
+    return work
+
+
+def gen(work: Path, plant: str = "") -> subprocess.CompletedProcess:
+    env = dict(os.environ, TP_PLANT=plant, PYTHONDONTWRITEBYTECODE="1")
+    env.pop("X86TR_PORT", None)
+    return subprocess.run([sys.executable, "-m", "translator.gen"], cwd=work, env=env,
+                          capture_output=True, text=True)
+
+
+def check_outputs(work: Path) -> list[str]:
+    bad = []
+    out = work / "build/gen"
+    for f in ("TP.EXE.ir", "TP.EXE.s", "program.s", "support.s", "equates.i", "irq-footprint.csv",
+              "poll-points.csv", "irq-hold.csv", "outline-sites.csv"):
+        if not (out / f).exists():
+            bad.append(f"build/gen/{f} missing")
+    r = subprocess.run([sys.executable, "-m", "translator.check", "gen"], cwd=work,
+                       capture_output=True, text=True, env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
+    if r.returncode:
+        bad.append(f"translator.check gen: {r.stdout[-400:]}")
+    fp = (out / "irq-footprint.csv").read_text() if (out / "irq-footprint.csv").exists() else ""
+    for want in ("mem,0020,0x0000,0x0001,r,TP.EXE+00056",     # the timer's inc word [0]
+                 "mem,0020,0x0000,0x0002,w,",                  # ... and the scan code store
+                 "port,PIC,0x020,0x020,w,TP.EXE+0005C TP.EXE+0006F",
+                 "port,keyboard,0x060,0x060,r,TP.EXE+00068",
+                 "exit,iret,,,,TP.EXE+00060 TP.EXE+00073"):
+        if want not in fp:
+            bad.append(f"irq-footprint.csv: no row {want}")
+    polls = (out / "poll-points.csv").read_text().splitlines()[1:] if (out / "poll-points.csv").exists() else []
+    kinds = {p.split(",")[2] for p in polls}
+    if not {"loop", "access", "int"} <= kinds:
+        bad.append(f"poll-points.csv: kinds {sorted(kinds)}, want loop, access and int")
+    return bad
+
+
+def assemble(work: Path) -> list[str]:
+    bad = []
+    for defs in ((), ("-DTP_SYNC=1",)):
+        r = subprocess.run([vasm(), "-quiet", "-m68020", "-Felf", "-x", "-nowarn=62", *defs, "-o",
+                            str(work / "tmp-program.o"), "program.s"], cwd=work / "build/gen",
+                           capture_output=True, text=True)
+        if r.returncode:
+            bad.append(f"vasm program.s {' '.join(defs)}: {(r.stdout + r.stderr)[-600:]}")
+    return bad
+
+
+# -- Unicorn ---------------------------------------------------------------------------
+LIB = os.environ.get("UNICORN_LIB") or os.path.join(
+    os.environ.get("AMIGA_UNICORN") or os.path.expanduser("~/.local/share/amiga/unicorn"),
+    "lib/libunicorn.2.dylib")
+ARCH_X86, MODE_16 = 4, 2
+ARCH_M68K, MODE_BIG, CPU_68020 = 7, 1 << 30, 2
+HOOK_CODE, HOOK_MEM_WRITE = 4, 1 << 11
+X86 = {"ax": 3, "bx": 8, "cx": 12, "dx": 18, "sp": 47, "bp": 6, "si": 45, "di": 14,
+       "es": 28, "cs": 11, "ss": 49, "ds": 17, "ip": 34, "flags": 252}
+M68K = {**{f"a{k}": 1 + k for k in range(8)}, **{f"d{k}": 9 + k for k in range(8)}, "sr": 17, "pc": 18}
+M68 = {"ax": "d0", "cx": "d1", "dx": "d2", "bx": "d3", "sp": "d4", "bp": "d5", "si": "a4", "di": "a5"}
+REGS = ("ax", "bx", "cx", "dx", "sp", "bp", "si", "di")
+MIRROR = {"sp": 0x7FFF, "bp": 0x7FFF}
+RAM = 0x110000                      # guest linear 0 .. FFFF:FFFF
+GUEST_LO = 0x100000
+TOP = GUEST_LO + 0x120000 - 1       # a6: guest linear L at TOP - L
+STATE = TOP + 1
+CODE, STUB, STACK = 0x400000, 0x300000, 0x380000
+PENDING = STATE + 0x800
+STUBS = ("T_JUMP", "T_CALL", "T_JUMPF", "T_CALLF", "T_INT", "T_FAULT", "T_HALT", "T_END",
+         "rt_in8", "rt_in16", "rt_out8", "rt_out16", "T_RET", "T_TRAP", "rt_ems_seg", "rt_irq")
+STUB_AT = {n: STUB + 4 * k for k, n in enumerate(STUBS)}
+CODE_CB = C.CFUNCTYPE(None, C.c_void_p, C.c_uint64, C.c_uint32, C.c_void_p)
+
+
+class Engine:
+    def __init__(self, arch, mode, model=None):
+        self.uc = uc = C.CDLL(LIB)
+        uc.uc_open.argtypes = [C.c_int, C.c_int, C.POINTER(C.c_void_p)]
+        uc.uc_mem_map.argtypes = [C.c_void_p, C.c_uint64, C.c_size_t, C.c_uint32]
+        uc.uc_mem_write.argtypes = [C.c_void_p, C.c_uint64, C.c_char_p, C.c_size_t]
+        uc.uc_mem_read.argtypes = [C.c_void_p, C.c_uint64, C.c_void_p, C.c_size_t]
+        uc.uc_reg_write.argtypes = [C.c_void_p, C.c_int, C.c_void_p]
+        uc.uc_reg_read.argtypes = [C.c_void_p, C.c_int, C.c_void_p]
+        uc.uc_emu_start.argtypes = [C.c_void_p, C.c_uint64, C.c_uint64, C.c_uint64, C.c_size_t]
+        uc.uc_emu_stop.argtypes = [C.c_void_p]
+        uc.uc_hook_add.argtypes = [C.c_void_p, C.POINTER(C.c_size_t), C.c_int, C.c_void_p, C.c_void_p,
+                                   C.c_uint64, C.c_uint64]
+        uc.uc_ctl.argtypes = [C.c_void_p, C.c_int]
+        self.h = C.c_void_p()
+        assert uc.uc_open(arch, mode, C.byref(self.h)) == 0
+        if model is not None:
+            assert uc.uc_ctl(self.h, 7 | (1 << 26) | (1 << 30), C.c_int(model)) == 0
+        self.keep = []
+
+    def map(self, a, n):
+        assert self.uc.uc_mem_map(self.h, a, n, 7) == 0, hex(a)
+
+    def write(self, a, data):
+        assert self.uc.uc_mem_write(self.h, a, bytes(data), len(data)) == 0
+
+    def read(self, a, n):
+        b = C.create_string_buffer(n)
+        assert self.uc.uc_mem_read(self.h, a, b, n) == 0
+        return b.raw
+
+    def reg(self, r, v=None):
+        x = C.c_uint64(0 if v is None else v)
+        if v is None:
+            self.uc.uc_reg_read(self.h, r, C.byref(x))
+            return x.value
+        self.uc.uc_reg_write(self.h, r, C.byref(x))
+
+    def hook_code(self, fn):
+        cb, hh = CODE_CB(fn), C.c_size_t()
+        self.keep.append(cb)
+        assert self.uc.uc_hook_add(self.h, C.byref(hh), HOOK_CODE, C.cast(cb, C.c_void_p), None,
+                                   C.c_uint64(1), C.c_uint64(0)) == 0
+
+    def start(self, begin, until, count=0):
+        return self.uc.uc_emu_start(self.h, begin, until, 0, count)
+
+
+def state(rng, loadseg):
+    regs = {r: rng.randrange(0x10000) for r in REGS}
+    regs.update(sp=0x0100, ds=loadseg + 0x20, es=rng.choice((loadseg + 0x20, 0xA000)), ss=loadseg + 0x30)
+    flags = {f: rng.randrange(2) for f in ("CF", "OF", "ZF", "SF", "PF", "AF")}
+    flags.update(DF=0, IF=1, TF=0)
+    return regs, flags
+
+
+def run_x86(bg, code_at, code, cs, ip, regs, flags):
+    e = Engine(ARCH_X86, MODE_16)
+    e.map(0, RAM)
+    e.write(0, bg)
+    e.write(code_at, code)
+    for r in REGS + ("es", "ss", "ds"):
+        e.reg(X86[r], regs[r])
+    e.reg(X86["cs"], cs)
+    fl = 2 | flags["CF"] | flags["PF"] << 2 | flags["AF"] << 4 | flags["ZF"] << 6 | flags["SF"] << 7 \
+        | flags["IF"] << 9 | flags["OF"] << 11
+    e.reg(X86["flags"], fl)
+    err = e.start(code_at, code_at + len(code))
+    out = {r: e.reg(X86[r]) & 0xFFFF for r in REGS + ("es", "ss", "ds")}
+    f = e.reg(X86["flags"])
+    of = {"CF": f & 1, "PF": f >> 2 & 1, "ZF": f >> 6 & 1, "SF": f >> 7 & 1, "OF": f >> 11 & 1}
+    return err, out, of, e.read(0, RAM)
+
+
+def run_68k(bg, image, regs, flags):
+    e = Engine(ARCH_M68K, MODE_BIG, CPU_68020)
+    e.map(STATE, 0x1000)
+    e.map(GUEST_LO, TOP + 1 - GUEST_LO)
+    e.write(TOP - RAM + 1, bg[::-1])
+    e.map(STUB, 0x1000)
+    e.write(STUB, b"\x4a\xfc\x4e\x75" * len(STUB_AT))
+    e.map(STACK - 0x10000, 0x20000)
+    e.map(CODE, 0x100000)
+    e.write(CODE, image)
+    stop = []
+    by_addr = {a: n for n, a in STUB_AT.items()}
+
+    def code(h, addr, size, user):
+        n = by_addr.get(addr)
+        if n is None:
+            return
+        if n in ("rt_ems_seg", "rt_irq"):
+            e.reg(M68K["pc"], addr + 2)
+            return
+        stop.append(n)
+        e.uc.uc_emu_stop(h)
+    e.hook_code(code)
+    for r in REGS:
+        e.reg(M68K[M68[r]], regs[r] ^ MIRROR.get(r, 0))
+    for s, a in (("es", "a1"), ("ss", "a2"), ("ds", "a3")):
+        e.reg(M68K[a], TOP - regs[s] * 16 - 0x7FFF)
+    e.reg(M68K["a6"], TOP)
+    st = bytearray(16)
+    ccr = flags["CF"] | flags["OF"] << 1 | flags["ZF"] << 2 | flags["SF"] << 3
+    st[14:16] = bytes([0, ccr])
+    st[13] = 0 if flags["PF"] else 1
+    st[12] = flags["AF"] << 4
+    st[11], st[10], st[9] = flags["DF"], flags["IF"], flags["TF"]
+    for s, at in (("es", 12), ("ss", 14), ("ds", 16)):
+        st[16 - at:16 - at + 2] = regs[s].to_bytes(2, "big")
+    e.write(STATE, st)
+    e.write(PENDING, b"\0")
+    e.write(STACK - 0x100, STUB_AT["T_RET"].to_bytes(4, "big"))
+    e.reg(M68K["sr"], 0)
+    e.reg(M68K["a7"], STACK - 0x100)
+    err = e.start(CODE, 0xFFFFFFFF, 100_000)
+    out = {r: (e.reg(M68K[M68[r]]) ^ MIRROR.get(r, 0)) & 0xFFFF for r in REGS}
+    st = e.read(STATE, 16)
+    for s, at in (("es", 12), ("ss", 14), ("ds", 16)):
+        out[s] = int.from_bytes(st[16 - at:16 - at + 2], "big")
+    fl = st[15]
+    f = {"CF": fl & 1, "OF": fl >> 1 & 1, "ZF": fl >> 2 & 1, "SF": fl >> 3 & 1,
+         "PF": int(bin(st[13]).count("1") % 2 == 0)}
+    return err, stop, out, f, e.read(TOP - RAM + 1, RAM)[::-1]
+
+
+def blocks(work: Path, plant_drop: bool = False) -> tuple[list[str], int]:
+    """Each SEEDS block on both cores; returns the differences and the cases run."""
+    sys.path.insert(0, str(work))
+    from translator import cfg, flags as F, port, support      # noqa: E402
+    from translator.lower import Ctx, hx                         # noqa: E402
+    units = cfg.build()
+    u = units[port.MODEL.ROOT]
+    fixups = set(u.module.fixups)
+    loadseg = port.LOADSEG
+    rng = random.Random(7)
+    bad, cases = [], 0
+    for seed in SEEDS:
+        insns, off = [], seed
+        while off in u.insns and u.insns[off].op not in STOP_OPS:
+            insns.append((off, u.insns[off]))
+            off += u.insns[off].size
+        if not insns:
+            bad.append(f"block {seed:05X}: no straight-line instructions")
+            continue
+        cs = loadseg + u.cs[seed]
+        lives = F.seq_lives([i for _, i in insns])
+        lines, cold = ["case:"], []
+
+        def ctx_for(k):
+            o, i = insns[k]
+            return Ctx(cs=hx(cs), label=f"case_{k}",
+                       reloc=frozenset(p for p in range(i.size) if o + p in fixups))
+        for k, lw in enumerate(F.plan([i for _, i in insns], lives, set(), ctx_for)):
+            lines.append(f"case_{k}:")
+            lines.extend(lw.out)
+            cold += lw.cold
+        if plant_drop:      # the plant: the block's last store to guest memory dropped
+            stores = [k for k, x in enumerate(lines) if x.startswith("\t") and "," in x
+                      and "(" in x.split(",")[-1] and not any(
+                          t in x.split(",")[-1] for t in ("G_", "a6)", "sp)", "a7)"))]
+            if stores:
+                lines[stores[-1]] = "\tnop"
+        lines += ["case_end:", f"\tmove.l #{hx(insns[-1][1].ip + insns[-1][1].size)},d7", "\tjmp T_END"]
+        src = [support.equates()] + [f"{n}\tequ\t${a:x}" for n, a in STUB_AT.items()]
+        src += [f"rt_irq_pending\tequ\t${PENDING:x}", f"\torg\t${CODE:x}"] + lines + cold
+        src.append(support.HELPERS)
+        s = work / "tmp-case.s"
+        s.write_text("\n".join(src) + "\n")
+        r = subprocess.run([vasm(), "-quiet", "-m68020", "-Fbin", "-o", str(work / "tmp-case.bin"), str(s)],
+                           capture_output=True, text=True)
+        if r.returncode:
+            bad.append(f"block {seed:05X}: vasm: {(r.stdout + r.stderr)[-500:]}")
+            continue
+        image = (work / "tmp-case.bin").read_bytes()
+        code = bytearray(u.module.data[seed:off])
+        for p in range(seed, off):          # the x86 side runs the relocated bytes
+            if p in fixups:
+                v = int.from_bytes(code[p - seed:p - seed + 2], "little") + loadseg
+                code[p - seed:p - seed + 2] = (v & 0xFFFF).to_bytes(2, "little")
+        for _ in range(4):
+            cases += 1
+            regs, flags = state(rng, loadseg)
+            ip = u.ip_of(seed)
+            bg = bytearray(rng.randrange(256) for _ in range(0x1000)) * (RAM // 0x1000)
+            bg[cs * 16 + ip:cs * 16 + ip + len(code)] = code      # guest RAM holds the code
+            bg = bytes(bg)
+            xerr, xout, xf, xmem = run_x86(bg, cs * 16 + ip, bytes(code), cs, ip, regs, flags)
+            merr, stop, mout, mf, mmem = run_68k(bg, image, regs, flags)
+            why = []
+            if xerr or merr or stop != ["T_END"]:
+                why.append(f"errors x86 {xerr} 68k {merr} stop {stop}")
+            why += [f"{r} {xout[r]:04x} vs {mout[r]:04x}" for r in xout if xout[r] != mout[r]]
+            why += [f"{f} {xf[f]} vs {mf[f]}" for f in xf if xf[f] != mf[f]]
+            if xmem != mmem:
+                d = [a for a in range(RAM) if xmem[a] != mmem[a]]
+                why.append(f"{len(d)} guest bytes differ, first {d[0]:05X}")
+            if why:
+                bad.append(f"block {seed:05X} ({len(insns)} instructions): " + "; ".join(why))
+                break
+    sys.path.remove(str(work))
+    return bad, cases
+
+
+def main(argv: list[str]) -> int:
+    keep = "--keep" in argv
+    (ROOT / "tmp").mkdir(exist_ok=True)
+    base = Path(tempfile.mkdtemp(prefix="x86-testport-", dir=ROOT / "tmp"))
+    bad = []
+    try:
+        work = export(base, "tp")
+        r = gen(work)
+        if r.returncode:
+            print(r.stdout[-3000:], r.stderr[-3000:])
+            bad.append("make gen of the test port failed")
+        else:
+            bad += check_outputs(work)
+            bad += assemble(work)
+            diffs, cases = blocks(work)
+            bad += diffs
+            print(f"blocks: {len(SEEDS)} blocks, {cases} cases on Unicorn x86-16 and 68020")
+            planted, _ = blocks(work, plant_drop=True)
+            if not planted:
+                bad.append("plant: a 68k block with its last store dropped passed the differential")
+        # plants that must stop generation
+        for name, plant, want in (("push186", "push186", "80186 form under the 8086 CPU option"),
+                                  ("noversion", "noversion", "port.VERSION"),
+                                  ("noannotation", "", "a required annotation file is missing")):
+            w = export(base, f"plant-{name}", plant)
+            if name == "noannotation":
+                (w / "annotations/modules.csv").unlink()
+            r = gen(w, plant)
+            if r.returncode == 0 or want not in r.stdout + r.stderr:
+                bad.append(f"plant {name}: generation did not stop with '{want}' (rc {r.returncode})")
+    finally:
+        if not keep:
+            shutil.rmtree(base, ignore_errors=True)
+    for b in bad:
+        print(b)
+    print(f"x86 translator test port: {'FAIL' if bad else 'ok'} ({len(bad)} problems)"
+          + (f"; kept {base}" if keep else ""))
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

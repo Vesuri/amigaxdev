@@ -1,0 +1,155 @@
+# The x86 translator's port interface: options, names and annotations
+
+A port holds its game's facts in three places, and the translator in `translator/` holds
+none of them:
+
+- `port/`, a Python package at the project root;
+- an image model, which `port/` imports as `MODEL`;
+- `annotations/*.csv`, the tables described here.
+
+`translator/port.py` loads `port/` and checks it before anything is generated. The
+synthetic test port in `testport/` uses the minimal profile; copy it to start a port.
+
+## `port/`
+
+| Name | Required | Meaning |
+|---|---|---|
+| `MODEL` | yes | the image model module (below) |
+| `OPTIONS` | yes | the contract options (below); every option must be given |
+| `VERSION` | yes | the generator name, the first line of every generated file's header |
+| `GEN_INPUTS` | yes | the ignored files `make gen` reads, relative to the project |
+| `LOADSEG` | yes | the load segment the reference runs the program at; generated code adds it to every link paragraph |
+| `GUEST_VECTORS` | yes | the interrupt vectors the game installs handlers for (INT 21h AH=25h). Every other `INT n` is a runtime service, which reads no guest flags |
+| `VRAM_MODULES` | no, `()` | modules whose stores to A000h mark display rows (graphics drivers) |
+| `IRQ_ENTRY` | no, `{}` | handler -> ({register: class}, {flag: class}): entry state beyond the vector's |
+| `SYNC_SYMBOL` | no, `X86_SYNC` | the assembler symbol a sync build defines (poll points test only there) |
+| `BIOS_ENTRY` | no, None | linear address of the BIOS INT 08h handler a timer handler chains to (an `indirect.csv` traced target) |
+| `BIOS_INT15` | no, None | linear address of the BIOS INT 15h handler a keyboard hook chains to |
+| `coverage_checks(traces)` | no, no failures | hook: extra coverage failures, one message each |
+
+`OPTIONS`:
+
+| Option | Values | Meaning |
+|---|---|---|
+| `cpu` | `"8086"`, `"8086+186"` | with `"8086"`, the decoder raises DecodeError on the 80186 forms it knows: `push imm`, `imul r,rm,imm`, shifts by an immediate (C0h/C1h), `enter`, `leave`, `outs`. `pusha`/`popa`, `bound`, `ins` and 0Fh are refused under both values. The semantics are a 386 in real mode either way: shift counts masked to 5 bits, `push sp` pushing the old value |
+| `overlays` | `"none"`, `"stubs"` | `"stubs"`: a stub-based manager (Borland VROOMM), with stub cells and its INT 3Fh trap. `"none"`: no overlay, no stub cells; the overlay rows of the dispatch table are empty |
+| `interrupts` | `"async"` | hardware interrupts delivered asynchronously behind the handler footprint proof (`translator/irq.py`) |
+| `drivers` | `True`, `False` | loaded drivers translated as modules at their measured segments. `False` refuses `modules.csv` driver segments and `irq-gates.csv` rows |
+| `ems` | `True`, `False` | ES, DS and SS loads checked against the EMS page frame (`rt_ems_seg`). `False` refuses INT 67h in a handler |
+
+## The image model (`MODEL`)
+
+Every model gives:
+
+- **Module names:**
+  - `ROOT`: the main program's module name;
+  - `SCOPE`: the modules generated as 68020 code;
+  - `X86_SCOPE`: the modules decoded and lifted;
+  - `OUT_OF_SCOPE`.
+- **The installed program:**
+  - `REF`: the directory of the installed program;
+  - `module_path(name)`;
+  - `image_file()`: the root's load image;
+  - `mz(path)`: (load image, [(offset, segment)] relocations, (CS, IP));
+  - `entry()`: the linear entry address, at load segment 0.
+- **`Module` and `load_modules()`:** a module has `name`, `data` (the load image, unrelocated),
+  `code_start`, `link_seg`, `fixups` (the image offsets of segment words), `link_lo`, `link_hi`,
+  `to_link(off)` and `from_link(linear)`.
+- **`code_ranges()`:** `CodeRange` objects with `name`, `module`, `lo`, `hi`, `base` and `has(off)`.
+  A `base` of None means CS is the highest root code segment at or below the offset.
+- **The trace corpus:** `runs()`, `executed(traces)` and `residency(path)`. They may be empty.
+
+Further names:
+
+- **With `overlays="stubs"`:** `overlays()`, whose objects have `stub`, `code`, `size` and
+  `entries`; `STUBS` (the root offsets of the stub cells); `root_code_segs(image)`; and
+  `ROOT_CODE_END`. `code_ranges` takes `ovls=`.
+- **With `overlays="none"`:**
+  - `root_code_segs(image)` is optional; without it the root has one code segment, the MZ
+    entry's CS;
+  - the root code ends at the end of the root's code ranges.
+- **With `drivers=True`:** `driver_table(data)`, a driver's (function, offset) table, which a
+  call gate needs.
+
+The image an EXEPACK'd program gives the translator is its unpacked image. The model
+unpacks it; the translator never sees the packed file.
+
+## Annotations
+
+Each file is a CSV with a header row. A file that is missing is an empty table, except
+for the required files below:
+
+- `modules.csv` is always required;
+- `irq-handlers.csv` is required with `interrupts="async"`.
+
+Offsets are hex image offsets of the module, with or without `0x`. Other columns, such
+as `reason` and `evidence`, are prose for the port. The translator reads only the
+columns listed here. For `hle.csv`, `reason` and `oracle` are checked for presence, and
+only their presence enters the inputs digest. Every `annotations/*.csv` file is an input
+of every generated file.
+
+### Program structure
+
+| File | Columns read | Meaning |
+|---|---|---|
+| `modules.csv` | module, tag, driver_seg | every module in scope: its label tag (`TAG_OFFSET` labels), and a loaded driver's run-time paragraph above the load segment (empty: not a driver) |
+| `entries.csv` | module, offset, reason | seeds of the descent: the start-up table, far pointers, functions after a RETF, driver entry tables. Reason `interrupt handler` marks a handler: each must be in `irq-handlers.csv` |
+| `runtime.csv` | module, offset, seg_ip, name | seeds with their CS (`seg_ip` SSSS:IIII must match the offset). Name `ZeroDivision` is the guest's INT 00h handler, where a divide error continues |
+| `indirect.csv` | module, offset, switch_targets, traced_targets | targets of indirect transfers: space-separated `MODULE+OFFSET`; `(isr)` after a target marks an interrupt handler the trace entered there. Unlisted sites stop (`rt_stop_unknown`) |
+| `noreturn.csv` | module, offset | routines a call never returns from (flow stops after the call) |
+| `jump-returns.csv` | module, offset | indirect near JMPs that are near returns through a saved IP |
+| `push-calls.csv` | module, offset | direct near calls that push a continuation |
+| `far-jumps.csv` | module, offset | RETFs that are far jumps (push seg/push off/retf) |
+| `far-aliases.csv` | module, offset, cs | a far entry also reached under another CS: a second dispatch row |
+| `frame-pops.csv` | module, offset | POPs that discard the innermost call's return IP |
+| `flags.csv` | module, save, restore | PUSHF/POPF pairs that only save and restore FLAGS |
+
+### Self-modified code
+
+| File | Columns read | Meaning |
+|---|---|---|
+| `self-modifying.csv` | module, first, last, kind, form | regions written at run time. Kind `form` gives one row per cell form: hex bytes with `ww` and `bb` for word and byte operands, or `@OFFSET+LEN` for a template. A region whose longest form fills it is decoded behind an entry guard; any other is a cell walk. Kind `operand` is an immediate or displacement patched at run time; any other kind only lists the region for the CS-store check |
+
+### Display, devices and native code
+
+| File | Columns read | Meaning |
+|---|---|---|
+| `vga-sites.csv` | module, offset | planar VGA (or EGA) memory sites: the device lowering. Mode 13h needs none |
+| `frame-calls.csv` | module, offset | direct far calls into the routine that copies a finished frame to video memory |
+| `driver-slots.csv` | module, slot | DS offsets of the far pointers the game's driver loader fills: calls through them are driver calls |
+| `pointer.csv` | name, offset | the guest's pointer state, in the runtime's order (`emit.POINTER_NAMES`) |
+| `hle.csv` | module, first, last, service, args, reason, oracle, kind, end, resume, exits, entries, ports, start, sync | native replacements (`rt_hle_SERVICE`) of the range first..last. Kind `hook` (the default) or `compute` (a proved native compute row; `translator/compute.py`) |
+
+### Speed (profile-chosen; correctness never depends on them)
+
+| File | Columns read | Meaning |
+|---|---|---|
+| `align.csv` | label, residue | a generated label aligned to a residue mod 4 |
+| `outline.csv` | label | forward jccs whose fall-through range goes out of line |
+| `seg-repeat.csv` | label | segment loads that usually repeat the value held |
+| `bp-regions.csv` | module, writer | BP writes whose components get a guarded copy |
+
+### The interrupt proof (`interrupts="async"`)
+
+| File | Columns read | Meaning |
+|---|---|---|
+| `irq-handlers.csv` | module, offset, vector, kind | kind `hardware`: a handler the game installs for that vector (hex), which the proof covers. Kind `not-hardware`: an `entries.csv` interrupt handler no hardware interrupt enters (a trap, INT 00h) |
+| `irq-ports.csv` | port, name, device, in | every port a handler may touch. The first word of `name` appears in the footprint rows. `device` non-empty: the writes reach a runtime device model (`rt_out8`). `in`: the byte the runtime's model answers, if fixed |
+| `irq-ivt.csv` | first, last | vector table bytes (offsets in segment 0) a handler may access |
+| `irq-stacks.csv` | class, first, top | a private stack a handler switches to (`mov ss,CLASS`; `mov sp,TOP`) |
+| `irq-gates.csv` | module, offset, jump_module, jump_offset, drivers | a call gate into the listed drivers' function tables (function number in AX). Needs `drivers=True` |
+| `irq-bounds.csv` | class, variable, width, lo, hi | bounds of handler-read variables. `variable` is `OFF` or `FIRST-LAST`. `width` is 8, 16, `*` (a table extent) or `far` (a table of far pointers). The host monitor checks them at handler entry and return |
+| `irq-segs.csv` | class, first, last, segment | words a handler loads as segments, and the segment class they hold (`none`: no handler access goes through it) |
+| `irq-stale.csv` | site, width, lo, hi | a private-stack read of an earlier run's word at site `MODULE+OFFSET` |
+| `irq-sync.csv` | module, offset, class, first, last, access | main-code accesses that host runs found meeting the footprint: sync for that span |
+| `irq-stops.csv` | module, offset | calls on a deferred interrupt-level path: the generated call stops |
+| `irq-ds.csv` | module, offset | entries that return the caller's DS where the analysis cannot see it |
+
+Segment classes: a load-relative link paragraph is four hex digits (`0020`); `abs:XXXX`
+is an absolute paragraph; `[C:a-b]` is a runtime class.
+
+### The project files the generator reads besides annotations
+
+- `tests/audit.csv` (counter, expected, reason): the audited counters' expected maxima.
+  A missing file expects 0 of each.
+- The generator writes `build/gen`.

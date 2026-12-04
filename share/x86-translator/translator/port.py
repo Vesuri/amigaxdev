@@ -24,6 +24,8 @@ The project root is, in order:
   here (DEFAULTS);
 - hooks (HOOKS): functions the translator calls at named points, each with a
   default below.
+The options, the model's names and every annotation file are described in the
+translator's ANNOTATIONS.md (share/x86-translator/ANNOTATIONS.md in AmigaXDev).
 """
 
 from __future__ import annotations
@@ -40,10 +42,11 @@ class PortError(Exception):
 
 # Each option and the values the translator implements.
 OPTION_VALUES = {
-    "cpu": ("8086+186",),           # 8086 with the 80186 forms
-    "overlays": ("stubs",),         # a stub-based manager: stub cells and its trap
+    "cpu": ("8086", "8086+186"),    # 8086 only, or with the 80186 forms (decode.py)
+    "overlays": ("none", "stubs"),  # none, or a stub-based manager: stub cells and its trap
     "interrupts": ("async",),       # asynchronous, behind the handler footprint proof
     "drivers": (True, False),       # loaded drivers translated as modules
+    "ems": (True, False),           # EMS page-frame segments checked at segment loads
 }
 # Names every port gives.
 BASE_NAMES = ("MODEL", "OPTIONS", "VERSION", "GEN_INPUTS", "LOADSEG", "GUEST_VECTORS")
@@ -54,7 +57,6 @@ MODEL_NAMES = ("ROOT", "SCOPE", "X86_SCOPE", "OUT_OF_SCOPE", "REF", "Module", "l
 # (option, value) -> (port names, model names) it needs.
 OPTION_NAMES = {
     ("overlays", "stubs"): ((), ("STUBS", "overlays", "root_code_segs", "ROOT_CODE_END")),
-    ("interrupts", "async"): (("BIOS_ENTRY", "BIOS_INT15"), ()),
     ("drivers", True): ((), ("driver_table",)),
 }
 # Optional facts and their defaults.
@@ -62,6 +64,8 @@ DEFAULTS = {
     "VRAM_MODULES": (),     # modules whose stores to A000h mark display rows
     "IRQ_ENTRY": {},        # handler -> ({register: class}, {flag: class}) beyond its vector's
     "SYNC_SYMBOL": "X86_SYNC",  # the assembler symbol a sync build defines
+    "BIOS_ENTRY": None,     # linear address of the BIOS INT 08h handler a timer handler chains to
+    "BIOS_INT15": None,     # linear address of the BIOS INT 15h a keyboard hook chains to
 }
 
 
@@ -134,6 +138,15 @@ VERSION = P.VERSION
 GEN_INPUTS = tuple(P.GEN_INPUTS)
 LOADSEG = P.LOADSEG
 GUEST_VECTORS = frozenset(P.GUEST_VECTORS)
+
+
+def required_annotations() -> set[str]:
+    """The annotation files the options require; any other missing one is empty
+    (share/x86-translator/ANNOTATIONS.md)."""
+    out = {"modules.csv"}
+    if OPTIONS["interrupts"] == "async":
+        out.add("irq-handlers.csv")
+    return out
 
 
 def get(name: str):

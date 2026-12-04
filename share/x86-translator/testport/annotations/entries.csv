@@ -1,0 +1,3 @@
+module,offset,reason
+TP.EXE,0x0004f,interrupt handler
+TP.EXE,0x00061,interrupt handler

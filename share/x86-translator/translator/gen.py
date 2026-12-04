@@ -232,8 +232,10 @@ AUDITED = ("spill", "full-flag materialization", "PF store", "AF store", "dispat
 
 
 def audit(total: Counter, per: dict[str, Counter]) -> int:
-    with AUDIT.open() as f:
-        expected = {r["counter"]: (int(r["expected"]), r["reason"]) for r in csv.DictReader(f)}
+    expected = {}
+    if AUDIT.exists():     # no tests/audit.csv: every audited counter is expected 0
+        with AUDIT.open() as f:
+            expected = {r["counter"]: (int(r["expected"]), r["reason"]) for r in csv.DictReader(f)}
     cols = ("guest instructions", "68k lines", "CCR fused", "flag store", "flag merge",
             "flag load", "return check", "dispatcher exit", "stop_unknown site")
     print(f"{'module':13}" + "".join(f"{c.split()[0][:10]:>11}" for c in cols))

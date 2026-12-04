@@ -80,7 +80,6 @@ from .lower import CC_READS, LOADSEG
 from .sem import lift
 
 M = image.M
-IRQ_ON = port.OPTIONS["interrupts"] == "async"
 # The port's interrupt facts (annotations): the ports the handlers may touch
 # (irq-ports.csv: port -> name), the ones whose writes reach a device model
 # (`device`, rt_out8), and what the runtime's device model answers to an IN
@@ -110,6 +109,8 @@ GATES = {(r["module"], int(r["offset"], 16)): (r["jump_module"], int(r["jump_off
          for r in image.rows("irq-gates.csv")}
 GATE_DRIVERS = tuple(dict.fromkeys(m for r in image.rows("irq-gates.csv") for m in r["drivers"].split()))
 GATE_SLOT = SAVE - (1 << 20)
+if GATES and not port.OPTIONS["drivers"]:
+    raise port.PortError("irq-gates.csv: call gates into drivers under the drivers=False option")
 
 
 def gate_targets(prog, fn: int) -> list[tuple[str, int]]:
@@ -165,8 +166,10 @@ def stack_seg(seg) -> bool:
     return seg == ("e", "ss") or (seg[0] == "s" and len(seg[1]) == 1 and next(iter(seg[1])) in STACKS)
 NULL_CLASS = "abs:0000"   # the EMS resolver's failure result 0000:0000
 BIOS_TICK = ("abs:0040", 0x6C, 0x70)  # rt_bios_int08: tick dword, midnight byte (0040:006C)
-BIOS_ENTRY = ("-", port.need("BIOS_ENTRY")) if IRQ_ON else None   # the BIOS INT 08h chain (indirect.csv target)
-BIOS_INT15 = ("-", port.need("BIOS_INT15")) if IRQ_ON else None   # the keyboard hook's chain (rt_bios_int15)
+# The BIOS INT 08h chain (an indirect.csv target, port.BIOS_ENTRY) and the keyboard hook's
+# chain (rt_bios_int15, port.BIOS_INT15); None: the port's handlers chain to neither
+BIOS_ENTRY = ("-", port.get("BIOS_ENTRY")) if port.get("BIOS_ENTRY") is not None else None
+BIOS_INT15 = ("-", port.get("BIOS_INT15")) if port.get("BIOS_INT15") is not None else None
 # The hardware interrupt handlers the game installs -> vector, and the entries.csv
 # "interrupt handler" rows no hardware interrupt enters (irq-handlers.csv, kind
 # `hardware` or `not-hardware`)
@@ -1193,6 +1196,9 @@ class Handler:
         functions EMS_HANDLER; AH comes back as the status, the other registers and
         the flags as they were; memory facts but those in a module class die (it
         maps frame pages)."""
+        if not port.OPTIONS["ems"]:
+            self.err(n, "INT 67h in the handler without the EMS option")
+            return []
         ah = raw(split(q.regs["ax"], 1))
         if ah[0] != "c" or ah[1] not in EMS_HANDLER:
             self.err(n, f"INT 67h AH={ah} in the handler (allowed: {sorted(EMS_HANDLER)})")
@@ -1390,7 +1396,7 @@ class Handler:
         if mod != M.ROOT:
             return []
         if not hasattr(self, "_ovls"):
-            self._ovls = M.overlays()
+            self._ovls = image.overlays()
         return self._ovls
 
     def transparent(self, n, p, sp):

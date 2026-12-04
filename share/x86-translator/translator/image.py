@@ -21,8 +21,47 @@ def load(ref: Path = M.REF) -> dict[str, M.Module]:
 
 
 def rows(name: str) -> list[dict]:
-    with (ANNOTATIONS / name).open() as f:
-        return list(csv.DictReader(f))
+    """An annotation table's rows. A missing file is an empty table unless the port's
+    options require it (port.required_annotations; the formats: the translator's ANNOTATIONS.md)."""
+    f = ANNOTATIONS / name
+    if not f.exists():
+        if name in port.required_annotations():
+            raise port.PortError(f"{f}: a required annotation file is missing")
+        return []
+    with f.open() as fh:
+        return list(csv.DictReader(fh))
+
+
+# The overlay scheme (port.OPTIONS["overlays"]): with "stubs" the model's stub manager
+# (overlays, STUBS, root_code_segs, ROOT_CODE_END); with "none" no overlay, no stub
+# range, the root's code segments from the model's root_code_segs if it has one, else
+# the MZ entry's CS, and the root code's end from its code ranges.
+STUBBED = port.OPTIONS["overlays"] == "stubs"
+
+
+def overlays() -> list:
+    return M.overlays() if STUBBED else []
+
+
+def stubs() -> tuple[int, int]:
+    """The root offsets of the stub cells (empty without stubs)."""
+    return M.STUBS if STUBBED else (0, 0)
+
+
+def code_ranges(ovls: list) -> list:
+    return M.code_ranges(ovls=ovls) if STUBBED else M.code_ranges()
+
+
+def root_code_segs() -> list[int]:
+    if STUBBED or hasattr(M, "root_code_segs"):
+        return M.root_code_segs(M.image_file())
+    return [M.mz(M.REF / M.ROOT)[2][0]]
+
+
+def root_code_end(ranges: list) -> int:
+    if STUBBED:
+        return M.ROOT_CODE_END
+    return max(r.hi for r in ranges if r.module == M.ROOT)
 
 
 def smc_regions() -> dict[str, list[tuple[int, int]]]:

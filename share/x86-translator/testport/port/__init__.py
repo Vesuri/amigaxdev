@@ -1,0 +1,25 @@
+"""The synthetic test port's facts (translator/port.py): the profile of a single MZ,
+8086 only, no overlays, no drivers, its own IRQ0 and INT 9 handlers delivered
+asynchronously behind the footprint proof."""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "tools"))
+import tp_model as MODEL  # noqa: E402
+
+VERSION = "tp-gen 1 (ir, 68020)"
+OPTIONS = {"cpu": "8086", "overlays": "none", "interrupts": "async", "drivers": False, "ems": False}
+GEN_INPUTS = ("ref/TP.EXE",)
+LOADSEG = 0x0100
+GUEST_VECTORS = frozenset({0x08, 0x09})
+SYNC_SYMBOL = "TP_SYNC"
+
+# A sabotage plant (scripts/test_x86_translator.py): TP_PLANT=noversion drops a
+# required name, which must stop generation.
+if os.environ.get("TP_PLANT") == "noversion":
+    del VERSION

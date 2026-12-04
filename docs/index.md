@@ -48,6 +48,7 @@ search for the affected option, helper or symptom before reading surrounding tex
 | Chip bus, copper, blitter, Paula (including re-hosting PSG and OPL/AdLib sound), DMA, interrupts, mouse, joystick and keyboard, or OS handback | [Amiga hardware](reference/amiga-hardware.md) |
 | Macintosh pointer truncation above 16 MB | [Logical and native addresses](native-port-validation.md#macintosh-logical-addresses-and-native-high-pointers) |
 | Run a DOS original as the reference: the shared scripted DOSBox-X, its settings, game-specific patches, installer scripts, input, determinism, milestones | [The DOS reference](reference/dos-reference.md) |
+| A port of the shared x86 translator: its `port/` package, options, image model and annotation files; the synthetic test port | [The translator's port interface](../share/x86-translator/ANNOTATIONS.md) |
 | x86 real-mode semantics, the CPU-mode census, 386 code and DOS extenders, MZ executables, Unicorn oracle quirks | [x86 real mode](reference/x86-real-mode.md) |
 | Run a Macintosh original as the reference: its media (UDIF, NDIF, partition maps, StuffIt, forks), the MAME machine and System, input, trap logs, captures | [The Macintosh reference](reference/mac-reference.md) |
 | Native Mac 68k code: loading CODE and the A5 world, low-memory shadows, trap dispatch and its cost, the Memory, Resource and File Managers, events, timing, QuickDraw and sound drivers; Mac-native pricing | [The runtime under native Macintosh code](reference/mac-runtime.md) |

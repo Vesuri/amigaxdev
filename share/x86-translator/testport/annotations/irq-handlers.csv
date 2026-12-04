@@ -1,0 +1,3 @@
+module,offset,vector,kind,reason
+TP.EXE,0004F,08,hardware,"IRQ0: installed with INT 21h AH=25h, counts ticks"
+TP.EXE,00061,09,hardware,"INT 09h: installed with INT 21h AH=25h, stores the scan code"
