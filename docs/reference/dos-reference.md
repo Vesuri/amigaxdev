@@ -56,7 +56,7 @@ entry CS:IP that DOS_Execute takes from its MZ header, and needs:
 |---|---|
 | `DOSREF_ROOT=NAME` | the root program's file name (`GAME.EXE`); the trace configures itself only when DOS executes it, so programs run first (an installer, a driver) never see the poll gate |
 | `DOSREF_DATE=YYYY-MM-DD` | the DOS date set at arming, also the host file clock's date |
-| `DOSREF_IMAGE_BYTES=n` | the root image's size when it is not the header's load module: a packed program whose stub expands it in place (the default is the header's size, last-page bytes included). DOSBox-X unpacks EXEPACK itself unless `dos exepack=none`; the trace then arms at the unpacked entry and maps the unpacked image. A PC runs the stub instead: with `exepack=none` the trace arms at the stub's entry, as for any packer. Choose one per port, before the first reference |
+| `DOSREF_IMAGE_BYTES=n` | the root image's size when it is not the header's load module: a packed program whose stub expands it in place (the default is the header's size, last-page bytes included). The pinned build does not unpack EXEPACK: its unpacker is compiled only into OSFREE builds, so the `dos exepack` setting has no effect and the stub runs as on a PC. The trace arms at the stub's entry, as for any packer, with this setting giving the unpacked size. A stub loaded below 64 KiB with A20 on fails (`Packed file is corrupt`); DOSBox-X's `autoa20fix` and `autoloadfix` retry such a load silently, so turn both off and load with `loadfix -a` (plain `loadfix` can leave too little conventional memory for the game) |
 | `DOSREF_CODE_FILES=.OVL,.EXE` | extensions of files whose DOS reads attribute bytes to the file (add a game's driver extension, such as `.ADV`) |
 | `DOSREF_TRACE_DIR=DIR` | where the outputs go |
 
@@ -66,7 +66,7 @@ entry CS:IP that DOS_Execute takes from its MZ header, and needs:
 | mouse, key-chords, release-visits | key-script actions `mx+N`, `my-N`, `mbN`; `shift+`, `ctrl+`, `alt+` | mouse input and modifier chords on visits; releases timed by visits as well |
 | joystick | `DOSREF_JOYSTICK=1` | joystick A axes and buttons as key-script actions; gameport reads as runs (`joystick.csv`) |
 | sound | `DOSREF_OPL=1`, `DOSREF_PROBES=MODULE+HEX:N=name,...` | OPL writes with emulated time; call probes with their stack words |
-| time-limit | `-time-limit` | ends the run cleanly at an emulated deadline. DOSBox-X writes its outputs from `atexit`, so a run killed from outside loses them |
+| time-limit | `-time-limit SECONDS` | ends the run cleanly at an emulated deadline, in seconds of emulated time (fractions allowed). DOSBox-X writes its outputs from `atexit`, so a run killed from outside loses them |
 | read-data | | keeps the bytes of every DOS read (`reads.bin`) for the image proof |
 | date, host-clock | `DOSREF_DATE`, `DOSREF_FIXED_FILE_CLOCK=1` | pin the DOS date at arming and the host file clock (below) |
 | rep-chunks | `DOSREF_REP_CHUNKS=1` | records where DOSBox-X cuts a REP at the end of its cycle slice, so a host run can cut at the same iteration |
