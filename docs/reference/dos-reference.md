@@ -160,7 +160,9 @@ Patches a project adds when its game needs them:
 - **Trigger every input on the Nth visit of a guest instruction**, counted from the
   previous key's release: a poll site such as the game's `kbhit`, its INT 33h AX=3 mouse poll
   or its once-per-frame call. Hold keys for a fixed number of instructions. Snapshots use
-  the same `name@MODULE+HEX#N` form. Alias the poll sites by name (`menu`, `frame`).
+  the same `name@MODULE+HEX#N` form, but count only once the key script has finished and the
+  last key is released, and each counts from the previous snapshot, in the order given. Alias
+  the poll sites by name (`menu`, `frame`).
 - Menus that poll every few fields drop short presses; a key held past the emulated
   keyboard's typematic delay repeats. While a Sound Blaster plays, a press held for 10
   polls was often lost: one game needed 100–300 polls held and about 80 between actions.
