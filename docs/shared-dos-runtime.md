@@ -113,6 +113,10 @@ executables stay byte-identical. The starting list:
 - **Video memory**: chained mode 13h; planar VGA; planar EGA. A changed-block present.
 - **Devices**: the gameport, the keyboard controller, the OPL timers and status, the DSP and
   its 8237 channel, the PIT count.
+- **Frame pacing**: none, or a pass limiter over the exact IRQ0, its rate taken from
+  measurement; later a seam where a port runs its simulation at a fixed step and renders
+  separately, interpolating between world steps. The interrupt timing the game sees stays exact
+  either way.
 - **Pointer**: none, or the hardware-sprite pointer.
 - **FM**: the effect tick rate, the level shift, per-field vibrato and tremolo, the effect-render
   fixes. A version key for cached renders covers them.
