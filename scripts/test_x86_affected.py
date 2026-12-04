@@ -5,6 +5,7 @@
 """
 import contextlib
 import io
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -44,6 +45,13 @@ def run(old, new, traces):
     return out.getvalue()
 
 
+def quiet(fn):
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        fn()
+    return out.getvalue()
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         t = Path(tmp)
@@ -68,8 +76,27 @@ def main():
             missing = [w for w in want if w not in out]
             if missing:
                 sys.exit(f'FAIL: {what}: missing {missing} in\n{out}')
-    print(f'AFFECTED PASS: {len(cases)} cases: header-only change clear, a stub attributed to its '
-          'instruction and selected by the executed bitmap, a support change contract-wide')
+        # record and plan: each check against the code it passed on, and its other inputs
+        os.environ['AMIGA_LEDGER_DIR'] = str(t / 'results')
+        rest = t / 'harness.py'
+        rest.write_text('v1\n')
+        for name in ('hot', 'cold'):
+            quiet(lambda: A.main(['record', name, '--gen', str(base), '--rest', str(rest)]))
+        stub = tree(t / 'p1', stub=' ; changed')
+        out = quiet(lambda: A.main(['plan', f'hot={hot}', f'cold={cold}', 'never', '--gen', str(stub),
+                                    '--make', 't-host-', '--blocks', str(t / 'blocks.txt')]))
+        want = ['run   hot (1 changed instructions executed)', 'clear cold', 'run   never (no record)',
+                't-host-hot t-host-never']
+        if [w for w in want if w not in out] or (t / 'blocks.txt').read_text() != 'T.EXE+00001\n':
+            sys.exit(f'FAIL: plan after a stub change:\n{out}\nblocks {(t / "blocks.txt").read_text()!r}')
+        rest.write_text('v2\n')
+        out = quiet(lambda: A.main(['plan', f'cold={cold}', '--gen', str(base)]))
+        if f'run   cold (inputs: {rest}' not in out:
+            sys.exit(f'FAIL: plan after another input changed:\n{out}')
+    print(f'AFFECTED PASS: {len(cases)} comparisons (header-only change clear, a stub attributed to its '
+          'instruction and selected by the executed bitmap, a support change contract-wide); '
+          'plan from per-check records: executed changes, unexecuted ones clear, a missing record, '
+          'a changed other input, make goals and the block list')
 
 
 if __name__ == '__main__':

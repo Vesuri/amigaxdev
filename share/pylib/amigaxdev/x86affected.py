@@ -1,21 +1,35 @@
 #!/usr/bin/env python3
-"""Which generated code changed, per guest instruction, and which reference traces ran it.
+"""Which generated code changed, per guest instruction, and which checks must run again.
 
     python3 -m amigaxdev.x86tr affected OLD NEW [--trace NAME=DIR]... [--list]
+        compare two generated directories (build/gen)
+    python3 -m amigaxdev.x86tr affected record NAME [--gen DIR] [--rest PATH]...
+        after check NAME passes: keep the generated code it passed on and the digests of its
+        other inputs (the runtime, the harness, the Makefile, its reference trace, ...)
+    python3 -m amigaxdev.x86tr affected plan NAME[=TRACE]... [--gen DIR] [--make PREFIX]
+            [--blocks FILE] [--block-trace DIR]...
+        for each check: `run NAME (why)` or `clear NAME`; with --make, the goals PREFIX+NAME of
+        the checks to run; with --blocks, the changed instructions any --block-trace (or any
+        check's TRACE) executed, one `MODULE+OFFSET` a line, for a block differential
 
-OLD and NEW are generated directories (build/gen). In a module file (a G1 file whose header
-names `; module NAME`), every line belongs to the guest instruction of the last label above it:
-`PREFIX_OFFSET:` and its out-of-line stubs `PREFIX_OFFSET_tag:` (OFFSET hex). An instruction
-changed if its lines changed. A trace (a DOSBox-X trace directory with executed-MODULE.bin) is
-affected if it executed a changed instruction. A change anywhere else (support code, equates,
-the program file, side tables) is a contract change and affects every trace.
+In a module file (a G1 file whose header names `; module NAME`), every line belongs to the guest
+instruction of the last label above it: `PREFIX_OFFSET:` and its out-of-line stubs
+`PREFIX_OFFSET_tag:` (OFFSET hex). Lines under other labels (`R_rm0:`) belong to the label
+before them. An instruction changed if its lines changed. A trace (a DOSBox-X trace directory
+with executed-MODULE.bin) is affected if it executed a changed instruction. A change anywhere
+else in the generated directory (support code, equates, the program file, side tables) is a
+contract change and affects every check.
 
-Exit status 0 always; the report is the result. One line per trace: `affected NAME (N changed
-instructions executed)` or `clear NAME`.
+A check is compared against the code it last passed on, so checks can stand at different
+records after a partial run. A check with no record runs. Records go to RESULTS/affected/
+(RESULTS as for amigaxdev.ledger: $AMIGA_LEDGER_DIR or tmp/results), as gzipped JSON.
 """
 from __future__ import annotations
 
+import gzip
 import hashlib
+import json
+import os
 import re
 import sys
 from collections import defaultdict
@@ -25,48 +39,21 @@ LABEL = re.compile(rb'^([A-Za-z][A-Za-z0-9]*)_([0-9A-F]{4,6})(?:_[A-Za-z0-9_]+)?
 MODULE = re.compile(rb'^; module (\S+)$', re.M)
 
 
-def index(path: Path) -> tuple[str | None, dict[int | None, str]]:
-    """(module name, guest offset -> digest of its lines); None for lines before any label."""
-    data = path.read_bytes()
-    lines = data.split(b'\n')
+def index(path: Path) -> tuple[str | None, dict]:
+    """(module name, guest offset -> digest of its lines); key -1 for lines before any label."""
+    lines = path.read_bytes().split(b'\n')
     m = MODULE.search(b'\n'.join(lines[:4]))
     if not m:
         return None, {}
     body = lines[4:] if len(lines) > 4 and lines[3].startswith(b'; body ') else lines
-    blocks: dict[int | None, list[bytes]] = defaultdict(list)
-    owner = None
+    blocks: dict[int, list[bytes]] = defaultdict(list)
+    owner = -1
     for line in body:
         lm = LABEL.match(line)
         if lm:
             owner = int(lm.group(2), 16)
         blocks[owner].append(line)
     return m.group(1).decode(), {k: hashlib.sha1(b'\n'.join(v)).hexdigest() for k, v in blocks.items()}
-
-
-def changes(old: Path, new: Path) -> tuple[dict[str, set], list[str]]:
-    """(module -> changed offsets, contract-wide changes)."""
-    per_module: dict[str, set] = defaultdict(set)
-    contract = []
-    names = sorted({p.relative_to(old).as_posix() for p in old.rglob('*') if p.is_file()} |
-                   {p.relative_to(new).as_posix() for p in new.rglob('*') if p.is_file()})
-    for rel in names:
-        a, b = old / rel, new / rel
-        if not a.is_file() or not b.is_file():
-            contract.append(f'{rel} {"added" if b.is_file() else "removed"}')
-            continue
-        if a.suffix == '.ir':
-            continue                      # listings: their .s is compared
-        ma, ia = index(a)
-        mb, ib = index(b)
-        if ma and ma == mb:
-            changed = {k for k in set(ia) | set(ib) if ia.get(k) != ib.get(k)}
-            if None in changed:
-                contract.append(f'{rel}: lines before its first label')
-                changed.discard(None)
-            per_module[ma] |= changed
-        elif strip(a) != strip(b):
-            contract.append(rel)
-    return per_module, contract
 
 
 def strip(p: Path) -> bytes:
@@ -76,6 +63,47 @@ def strip(p: Path) -> bytes:
     return lines[4] if len(lines) == 5 and lines[3].startswith(b'; body ') else data
 
 
+def snapshot(gen: Path) -> dict:
+    """{'modules': {module: {offset: digest}}, 'other': {file: digest of its body}}."""
+    mods: dict[str, dict] = {}
+    other = {}
+    for p in sorted(gen.rglob('*')):
+        if not p.is_file() or p.suffix == '.ir':          # listings: their .s is compared
+            continue
+        name, idx = index(p)
+        rel = p.relative_to(gen).as_posix()
+        if name:
+            mods.setdefault(name, {}).update({str(k): v for k, v in idx.items()})
+            other[rel] = 'module'
+        else:
+            other[rel] = hashlib.sha1(strip(p)).hexdigest()
+    return {'modules': mods, 'other': other}
+
+
+def compare(old: dict, new: dict) -> tuple[dict[str, set], list[str]]:
+    """(module -> changed offsets, contract-wide changes)."""
+    per_module: dict[str, set] = defaultdict(set)
+    contract = []
+    for rel in sorted(set(old['other']) | set(new['other'])):
+        a, b = old['other'].get(rel), new['other'].get(rel)
+        if a is None or b is None:
+            contract.append(f'{rel} {"added" if a is None else "removed"}')
+        elif a != b:
+            contract.append(rel)
+    for mod in sorted(set(old['modules']) | set(new['modules'])):
+        a, b = old['modules'].get(mod, {}), new['modules'].get(mod, {})
+        changed = {int(k) for k in set(a) | set(b) if a.get(k) != b.get(k)}
+        if -1 in changed:
+            contract.append(f'{mod}: lines before its first label')
+            changed.discard(-1)
+        per_module[mod] |= changed
+    return per_module, contract
+
+
+def changes(old: Path, new: Path) -> tuple[dict[str, set], list[str]]:
+    return compare(snapshot(old), snapshot(new))
+
+
 def executed(trace: Path, module: str) -> bytes:
     for p in (trace / f'executed-{module}.bin', trace / 'trace' / f'executed-{module}.bin'):
         if p.is_file():
@@ -83,8 +111,116 @@ def executed(trace: Path, module: str) -> bytes:
     return b''
 
 
+def hits(per_module: dict[str, set], trace: Path) -> set[tuple[str, int]]:
+    out = set()
+    for mod, offs in per_module.items():
+        bits = executed(trace, mod)
+        out |= {(mod, o) for o in offs if o < len(bits) and bits[o]}
+    return out
+
+
+# -- records of the code each check passed on ----------------------------------------------------
+
+def records() -> Path:
+    base = Path(os.environ['AMIGA_LEDGER_DIR']) if os.environ.get('AMIGA_LEDGER_DIR') else Path('tmp/results')
+    return base / 'affected'
+
+
+def rest_digests(paths: list[str]) -> dict[str, str]:
+    """Each path's digest (a directory: every file's name and content), by the ledger's cache."""
+    from . import ledger
+    out = {}
+    for spec in paths:
+        p = Path(spec)
+        if not p.exists():
+            out[spec] = 'missing'
+            continue
+        h = hashlib.sha256()
+        for f in ledger.tree(p):
+            h.update(f'{f}\0'.encode() + ledger.file_digest(f).encode())
+        out[spec] = h.hexdigest()
+    ledger.save_cache()
+    return out
+
+
+def record(name: str, gen: Path, rest: list[str]) -> int:
+    d = records()
+    d.mkdir(parents=True, exist_ok=True)
+    rec = {'gen': str(gen), 'snapshot': snapshot(gen), 'rest': rest_digests(rest)}
+    tmp = d / f'{name}.json.gz.tmp'
+    with gzip.open(tmp, 'wt') as f:
+        json.dump(rec, f)
+    tmp.replace(d / f'{name}.json.gz')
+    print(f'recorded {name}: {sum(len(v) for v in rec["snapshot"]["modules"].values())} instructions, '
+          f'{len(rest)} other inputs')
+    return 0
+
+
+def plan(names: list[str], gen: Path, make: str | None, blocks: Path | None, block_traces: list[Path]) -> int:
+    now = snapshot(gen)
+    goals, block_set, traces = [], set(), list(block_traces)
+    any_changed: dict[str, set] = defaultdict(set)
+    for spec in names:
+        name, _, trace = spec.partition('=')
+        if trace:
+            traces.append(Path(trace))
+        p = records() / f'{name}.json.gz'
+        if not p.is_file():
+            print(f'run   {name} (no record)')
+            goals.append(name)
+            continue
+        with gzip.open(p, 'rt') as f:
+            rec = json.load(f)
+        per_module, contract = compare(rec['snapshot'], now)
+        for m, o in per_module.items():
+            any_changed[m] |= o
+        rest_now = rest_digests(list(rec['rest']))
+        rest = [k for k, v in rec['rest'].items() if rest_now.get(k) != v]
+        if contract:
+            why = f'contract: {", ".join(contract[:3])}'
+        elif rest:
+            why = f'inputs: {", ".join(rest[:3])}'
+        elif trace:
+            n = len(hits(per_module, Path(trace)))
+            why = f'{n} changed instructions executed' if n else None
+        else:
+            n = sum(len(v) for v in per_module.values())
+            why = f'{n} changed instructions (no trace given)' if n else None
+        if why:
+            print(f'run   {name} ({why})')
+            goals.append(name)
+        else:
+            print(f'clear {name}')
+    if blocks is not None:
+        for t in traces:
+            block_set |= hits(any_changed, t)
+        blocks.write_text(''.join(f'{m}+{o:05X}\n' for m, o in sorted(block_set)))
+        unexecuted = sum(len(v) for v in any_changed.values()) - len(block_set)
+        print(f'blocks: {len(block_set)} changed instructions executed by a trace ({blocks}); '
+              f'{max(unexecuted, 0)} changed but executed by none')
+    if make is not None:
+        print(' '.join(make + g for g in goals))
+    return 0
+
+
 def main(argv: list[str]) -> int:
     import argparse
+    if argv[:1] == ['record']:
+        ap = argparse.ArgumentParser(prog='python3 -m amigaxdev.x86tr affected record')
+        ap.add_argument('name')
+        ap.add_argument('--gen', type=Path, default=Path('build/gen'))
+        ap.add_argument('--rest', action='append', default=[])
+        a = ap.parse_args(argv[1:])
+        return record(a.name, a.gen, a.rest)
+    if argv[:1] == ['plan']:
+        ap = argparse.ArgumentParser(prog='python3 -m amigaxdev.x86tr affected plan')
+        ap.add_argument('names', nargs='+')
+        ap.add_argument('--gen', type=Path, default=Path('build/gen'))
+        ap.add_argument('--make')
+        ap.add_argument('--blocks', type=Path)
+        ap.add_argument('--block-trace', type=Path, action='append', default=[])
+        a = ap.parse_args(argv[1:])
+        return plan(a.names, a.gen, a.make, a.blocks, a.block_trace)
     ap = argparse.ArgumentParser(prog='python3 -m amigaxdev.x86tr affected', description=__doc__.split('\n')[0])
     ap.add_argument('old', type=Path)
     ap.add_argument('new', type=Path)
@@ -105,11 +241,8 @@ def main(argv: list[str]) -> int:
         if contract:
             print(f'affected {name} (contract-wide change)')
             continue
-        hits = 0
-        for mod, offs in per_module.items():
-            bits = executed(Path(d), mod)
-            hits += sum(1 for o in offs if o < len(bits) and bits[o])
-        print(f'affected {name} ({hits} changed instructions executed)' if hits else f'clear {name}')
+        n = len(hits(per_module, Path(d)))
+        print(f'affected {name} ({n} changed instructions executed)' if n else f'clear {name}')
     return 0
 
 
