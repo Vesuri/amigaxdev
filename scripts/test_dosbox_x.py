@@ -17,6 +17,7 @@ stops the run. With --source, the tree check
 (amigaxdev.dos.dosbox_x verify) must pass on SOURCE and fail on each plant: an edit to a file the
 series touches, a patched file newer than the binary, an edit to a tracked file it does not touch.
 """
+import csv
 import gzip
 import os
 from pathlib import Path
@@ -63,6 +64,21 @@ READS += bytes(DATA - len(READS)) + bytes([0x5A, 0xA5]) + bytes(14)
 WATCH_ROWS = {('T.COM', 0x00, 0x60, 1), ('T.COM', 0x06, 0x60, 2), ('T.COM', 0x0E, 0x60, 1),
               ('T.COM', 0x0F, 0x60, 1)}
 CODE_ROWS = {('T.COM', 0x19, n, 1) for n in range(16)}
+
+# The joystick program: 3 x 65536 reads of 201h with IF clear (over 100 emulated ms, so IRQ0
+# is pending), then sti and 16 more: the second run follows the tick (irq 08).
+JOY = bytes([
+    0xBA, 0x01, 0x02,             # 00 mov dx,201h
+    0xFA,                         # 03 cli
+    0xBB, 0x03, 0x00,             # 04 mov bx,3
+    0xB9, 0x00, 0x00,             # 07 mov cx,0
+    0xEC, 0xE2, 0xFD,             # 0A in al,dx; 0B loop 0Ah
+    0x4B, 0x75, 0xF7,             # 0D dec bx; 0E jnz 07h
+    0xFB,                         # 10 sti
+    0xB9, 0x10, 0x00,             # 11 mov cx,16
+    0xEC, 0xE2, 0xFD,             # 14 in al,dx; 15 loop 14h
+    0xB8, 0x00, 0x4C, 0xCD, 0x21,  # 17 mov ax,4C00h; 1A int 21h
+])
 
 CONF = """[sdl]
 output=surface
@@ -170,6 +186,22 @@ def check_read_watch(binary):
           f'{len(CODE_ROWS)} code reads, events with values, a bad range refused')
 
 
+def check_joystick(binary):
+    with tempfile.TemporaryDirectory() as tmp:
+        scratch = Path(tmp)
+        result, _ = run(binary, scratch, {'DOSREF_DATE': '%04d-%02d-%02d' % DATE, 'DOSREF_JOYSTICK': '1'}, JOY)
+        path = scratch / 'out' / 'joystick.csv'
+        if result.returncode or not path.is_file():
+            sys.exit(f'FAIL: the joystick run exited {result.returncode} without joystick.csv\n'
+                     f'{result.stdout[-2000:]}{result.stderr[-2000:]}')
+        with path.open() as f:
+            got = [(r['write'], int(r['repeat']), r.get('irq')) for r in csv.DictReader(f)]
+        if len(got) != 2 or got[0][:2] != ('0', 3 * 65536) or got[0][2] not in ('', '08') \
+                or got[1] != ('0', 16, '08'):
+            sys.exit(f'FAIL: joystick.csv runs {got}, want {3 * 65536} reads, then 16 after irq 08')
+    print(f'JOYSTICK PASS: a hardware interrupt splits a run of 201h reads and names its vector')
+
+
 def plant(source, path, change):
     """Apply change(path), return verify()'s error or None, then restore bytes and times."""
     path = source / path
@@ -211,6 +243,7 @@ def main():
         sys.exit(__doc__)
     check_run(Path(args[0]).resolve())
     check_read_watch(Path(args[0]).resolve())
+    check_joystick(Path(args[0]).resolve())
     if '--source' in args:
         check_tree(Path(args[args.index("--source") + 1]).resolve())
 
