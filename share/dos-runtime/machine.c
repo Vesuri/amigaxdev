@@ -89,6 +89,122 @@ static void fail_read(int32_t got, int32_t want)
     }
 }
 
+#if RT_EXEC_EXEPACK
+/* An EXEPACK root (RT_EXEC_EXEPACK), unpacked natively as its stub unpacks it. The header
+ * at the stub's CS:0000 is real_IP, real_CS, mem_start, exepack_size, real_SP, real_SS,
+ * dest_len (paragraphs), in the 18-byte layout skip_len (paragraphs; 1 in the 16-byte
+ * one), then "RB"; the header's length is the entry IP. The stub sets mem_start to the load
+ * segment, moves its exepack_size bytes to the load segment + dest_len (left there, as on
+ * a PC), unpacks backward from the packed image's end (the stub's segment, both ends
+ * skip_len - 1 paragraphs lower) over at most 16 FFh bytes of padding: B0h/B1h fills a
+ * count with a byte, B2h/B3h copies a count, bit 0 marks the last command. Then the packed
+ * relocations after the stub's message: 16 sections, a count word and the offsets, the
+ * section's segment 1000h past the previous one's; each fixup adds the load segment. It
+ * leaves through real_CS (relocated in the moved header) : real_IP with AX = the PSP,
+ * BX = 0, CX = 0 (the loops' ends), DX = F000h (the last section), SI = SS = real_SS +
+ * load, DI = SP = real_SP, DS = ES = the PSP and BP as the EXEC gave it. The interrupt and
+ * BIOS frames the timer pushed below the stub's own stack while it ran (18 bytes in a
+ * port's reference, timing-dependent) are not reproduced: a lockstep compare masks them.
+ * Anything else stops. */
+static void exepack(uint16_t psp_seg)
+{
+    static const char message[] = "Packed file is corrupt";
+    uint16_t load = psp_seg + 0x10, head = rt_entry_ip;
+    uint32_t base = lin(load, 0), h = lin(rt_entry_cs, 0);
+    if ((head != 16 && head != 18) || rd16(h + head - 2) != 0x4252) {
+        rt_stop(RT_PORT_EXE " has no EXEPACK header", head, rd16(h + head - 2));
+    }
+    uint16_t size = rd16(h + 6), dest_len = rd16(h + 12), skip = head == 18 ? rd16(h + 14) : 1;
+    uint32_t to = lin((uint16_t)(load + dest_len), 0);
+    if (size < head || skip == 0 || (uint32_t)(skip - 1) * 16u > h - base || to < h ||
+        to + size > RT_GUEST_BYTES) {
+        rt_stop(RT_PORT_EXE ": EXEPACK header out of range", size, skip);
+    }
+    wr16(h + 4, load);                          /* mem_start */
+    for (uint32_t k = size; k--; ) {            /* std; rep movsb */
+        wr8(to + k, rd8(h + k));
+    }
+    uint32_t r = to + head, end = to + size;
+    for (;; ++r) {                              /* the relocations follow the message */
+        if (end - r < sizeof message - 1) {
+            rt_stop(RT_PORT_EXE ": no EXEPACK stub message", size, 0);
+        }
+        uint32_t k = 0;
+        while (k < sizeof message - 1 && rd8(r + k) == (uint8_t)message[k]) {
+            ++k;
+        }
+        if (k == sizeof message - 1) {
+            r += k;
+            break;
+        }
+    }
+    uint32_t src = h - (skip - 1) * 16u, dst = to - (skip - 1) * 16u;
+    for (int n = 0; n < 16 && src > base && rd8(src - 1) == 0xff; ++n) {
+        --src;
+    }
+    for (uint8_t c = 0; !(c & 1); ) {
+        if (src - base < 3) {
+            rt_stop(RT_PORT_EXE ": packed file is corrupt", src, 0);
+        }
+        c = rd8(src - 1);
+        uint16_t n = rd16(src - 3);
+        src -= 3;
+        if ((c & 0xfe) == 0xb0 && src > base && n <= dst - base) {
+            uint8_t fill = rd8(--src);
+            while (n--) {
+                wr8(--dst, fill);
+            }
+        } else if ((c & 0xfe) == 0xb2 && n <= src - base && n <= dst - base) {
+            while (n--) {
+                wr8(--dst, rd8(--src));
+            }
+        } else {
+            rt_stop(RT_PORT_EXE ": packed file is corrupt", src, c);
+        }
+    }
+    for (uint16_t seg = 0; ; seg += 0x1000) {
+        if (end - r < 2) {
+            rt_stop(RT_PORT_EXE ": EXEPACK relocations out of range", seg, 0);
+        }
+        uint16_t n = rd16(r);
+        r += 2;
+        if (n > (end - r) / 2) {
+            rt_stop(RT_PORT_EXE ": EXEPACK relocations out of range", seg, n);
+        }
+        for (; n; --n, r += 2) {
+            uint32_t a = lin((uint16_t)(load + seg), rd16(r));
+            wr16(a, rd16(a) + load);
+        }
+        if (seg == 0xf000) {
+            break;
+        }
+    }
+    wr16(to + 2, rd16(to + 2) + load);          /* real_CS */
+    rt_entry_ip = rd16(to);
+    rt_entry_cs = rd16(to + 2);
+    rt_r.ax = psp_seg; rt_r.bx = 0; rt_r.cx = 0; rt_r.dx = 0xf000;
+    rt_r.si = G_SS = load + rd16(to + 10);
+    rt_r.di = rt_r.sp = rd16(to + 8);
+    G_ES = G_DS = psp_seg;
+}
+
+/* The stub's FLAGS at its far jump: its last flag-setting instruction is SUB AX,10h (the
+ * load segment to the PSP); the moves, MOV BX,0, CLI/STI and the jump after it set none
+ * but IF (STI), and DF is clear from the relocations' CLD. The EXEC's other bits (IOPL,
+ * NT, bit 1) are RT_EXEC_FLAGS'. A PSP whose low byte has even parity sets PF: the
+ * measured 7206h against the EXEC's 7202h. */
+static uint16_t exepack_flags(uint16_t psp_seg)
+{
+    uint16_t load = psp_seg + 0x10, f = (RT_EXEC_FLAGS & ~0x0cd5) | 0x0200, p = 1;
+    for (uint8_t b = (uint8_t)psp_seg; b; b &= (uint8_t)(b - 1)) {
+        p ^= 1;
+    }
+    return f | (load < 0x10 ? 0x01 : 0) | (p ? 0x04 : 0) | ((load ^ 0x10 ^ psp_seg) & 0x10) |
+           (psp_seg ? 0 : 0x40) | (psp_seg & 0x8000 ? 0x80 : 0) |
+           ((load ^ 0x10) & (load ^ psp_seg) & 0x8000 ? 0x800 : 0);
+}
+#endif
+
 /* EXEC of the port's executable at PSP + 10h (the reference load segment). */
 static void exec_root(uint16_t psp_seg)
 {
@@ -171,6 +287,9 @@ static void exec_root(uint16_t psp_seg)
     rt_entry_cs = load + HW(0x16);
     rt_entry_ip = HW(0x14);
 #undef HW
+#if RT_EXEC_EXEPACK
+    exepack(psp_seg);
+#endif
 }
 
 #if defined(RT_BIOS_ROM_NOISE_SEED) && !defined(RT_SYNC)
@@ -237,7 +356,11 @@ void rt_start(uint8_t *mem)
     rt_video_init();
 #endif
     exec_root(psp_seg);
+#if RT_EXEC_EXEPACK
+    rt_set_flags_word(exepack_flags(psp_seg));
+#else
     rt_set_flags_word(RT_EXEC_FLAGS);
+#endif
 }
 
 /* FLAGS bit 2 (PF) | bit 1 per byte value: even parity */

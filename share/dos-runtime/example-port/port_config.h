@@ -150,6 +150,7 @@
 #define RT_COMMAND_TAIL 0
 #define RT_EXEC_WHOLE_PAGES 1
 #define RT_EXEC_BUFFERED 1
+#define RT_EXEC_EXEPACK 0          /* an MZ root; 1: an EXEPACK root, unpacked natively */
 #define RT_BIOS_DATA 1
 #define RT_BIOS_CONFIG 1
 #define RT_INT1A_TICKS 1

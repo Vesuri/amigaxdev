@@ -1334,6 +1334,143 @@ static void test_emm(void)
 }
 #endif
 
+#if RT_EXEC_EXEPACK
+/* A synthetic EXEPACK root: the unpacked image is a 100h-byte prefix left in place, FE00h
+ * bytes filled with 5Ah (B1h, the last command) and 200h bytes copied (B2h), 10100h bytes in
+ * all, with a fixup in the prefix (section 0, offset 10h) and one in the copied bytes
+ * (section 1, offset 20h); FFh padding to the stub's paragraph. The stub: the header (16
+ * bytes, or 18 with skip_len 2 and a paragraph between the packed data and the stub), code
+ * bytes, the message, the 16 sections' relocations. */
+enum { XP_PREFIX = 0x100, XP_FILL = 0xfe00, XP_COPY = 0x200, XP_UNPACKED = XP_PREFIX + XP_FILL + XP_COPY };
+static uint8_t xp_byte(uint32_t k)     /* the unpacked image, before its fixups */
+{
+    return k < XP_PREFIX ? (uint8_t)(k * 7 + 1) : k < XP_PREFIX + XP_FILL ? 0x5a : (uint8_t)(k * 13 + 3);
+}
+
+static uint32_t xp_stub(uint8_t *stub, int head18)
+{
+    static const char message[] = "Packed file is corrupt";
+    uint32_t head = head18 ? 18 : 16, n = head;
+    uint16_t skip = head18 ? 2 : 1;
+    uint16_t fields[9] = {0x1234, 0x0005, 0, 0, 0x0200, 0x0ff0, (uint16_t)(XP_UNPACKED / 16 + skip - 1), skip,
+                          0x4252};
+    if (!head18) {
+        fields[7] = 0x4252;
+    }
+    for (uint32_t k = 0; k < head / 2; ++k) {
+        stub[2 * k] = (uint8_t)fields[k];
+        stub[2 * k + 1] = (uint8_t)(fields[k] >> 8);
+    }
+    for (int k = 0; k < 9; ++k) {
+        stub[n++] = 0x90;
+    }
+    memcpy(stub + n, message, sizeof message - 1);
+    n += sizeof message - 1;
+    for (int sec = 0; sec < 16; ++sec) {
+        uint16_t off = sec == 0 ? 0x0010 : 0x0020;
+        int count = sec < 2;
+        stub[n++] = (uint8_t)count;
+        stub[n++] = 0;
+        if (count) {
+            stub[n++] = (uint8_t)off;
+            stub[n++] = (uint8_t)(off >> 8);
+        }
+    }
+    stub[6] = (uint8_t)n;                       /* exepack_size */
+    stub[7] = (uint8_t)(n >> 8);
+    return n;
+}
+
+static uint32_t xp_write(int head18, uint8_t *stub)
+{
+    static uint8_t f[0x600];
+    uint32_t n = 32;
+    memset(f, 0, sizeof f);
+    for (uint32_t k = 0; k < XP_PREFIX; ++k) {
+        f[n++] = xp_byte(k);
+    }
+    f[n++] = 0x5a;
+    f[n++] = (uint8_t)XP_FILL;
+    f[n++] = (uint8_t)(XP_FILL >> 8);
+    f[n++] = 0xb1;
+    for (uint32_t k = 0; k < XP_COPY; ++k) {
+        f[n++] = xp_byte(XP_PREFIX + XP_FILL + k);
+    }
+    f[n++] = (uint8_t)XP_COPY;
+    f[n++] = (uint8_t)(XP_COPY >> 8);
+    f[n++] = 0xb2;
+    while ((n - 32) % 16) {
+        f[n++] = 0xff;
+    }
+    if (head18) {                               /* skip_len 2: a paragraph before the stub */
+        for (int k = 0; k < 16; ++k) {
+            f[n++] = 0x77;
+        }
+    }
+    uint16_t cs = (uint16_t)((n - 32) / 16);
+    uint32_t size = xp_stub(stub, head18);
+    memcpy(f + n, stub, size);
+    n += size;
+    uint16_t h[14] = {0x5a4d, (uint16_t)(n % 512), (uint16_t)((n + 511) / 512), 0, 2, 0, 0xffff, cs, 0x0080, 0,
+                      (uint16_t)(head18 ? 18 : 16), cs, 0x1c, 0};
+    for (int k = 0; k < 14; ++k) {
+        f[2 * k] = (uint8_t)h[k];
+        f[2 * k + 1] = (uint8_t)(h[k] >> 8);
+    }
+    FILE *o = fopen(RT_PORT_EXE, "wb");     /* whole pages (RT_EXEC_WHOLE_PAGES reads them) */
+    CHECK(o && fwrite(f, 1, (n + 511) & ~511u, o) == ((n + 511) & ~511u));
+    fclose(o);
+    return size;
+}
+
+/* RT_EXEC_EXEPACK: both header layouts unpacked (the fill, the copy, the prefix in place),
+ * the relocations of two sections, the stub left at the load segment + dest_len with
+ * mem_start and real_CS set, the exit registers and FLAGS; a plain MZ root stops. */
+static void test_exepack(void)
+{
+    for (int head18 = 0; head18 < 2; ++head18) {
+        uint8_t stub[0x100];
+        uint32_t size = xp_write(head18, stub);
+        rt_start(mem);
+        uint32_t base = lin(LOAD, 0);
+        for (uint32_t k = 0; k < XP_UNPACKED; ++k) {
+            if ((k | 1) != 0x11 && (k | 1) != 0x10021 && rd8(base + k) != xp_byte(k)) {
+                fail("exepack (%d-byte header): unpacked byte %x = %x, want %x", head18 ? 18 : 16, k,
+                     rd8(base + k), xp_byte(k));
+            }
+        }
+        CHECK_EQ(rd16(base + 0x10), (uint16_t)(xp_byte(0x10) + (xp_byte(0x11) << 8) + LOAD));
+        CHECK_EQ(rd16(base + 0x10020), (uint16_t)(xp_byte(0x10020) + (xp_byte(0x10021) << 8) + LOAD));
+        uint32_t to = lin((uint16_t)(LOAD + XP_UNPACKED / 16 + head18), 0);
+        for (uint32_t k = 0; k < size; ++k) {
+            uint8_t want = k == 4 ? (uint8_t)LOAD : k == 5 ? (uint8_t)(LOAD >> 8) :
+                           k == 2 ? (uint8_t)(5 + LOAD) : k == 3 ? (uint8_t)((5 + LOAD) >> 8) : stub[k];
+            if (rd8(to + k) != want) {
+                fail("exepack (%d-byte header): stub byte %x = %x, want %x", head18 ? 18 : 16, k, rd8(to + k), want);
+            }
+        }
+        CHECK_EQ(rt_entry_cs, LOAD + 5);
+        CHECK_EQ(rt_entry_ip, 0x1234);
+        CHECK_EQ(rt_r.ax, PSP);
+        CHECK_EQ(rt_r.bx, 0);
+        CHECK_EQ(rt_r.cx, 0);
+        CHECK_EQ(rt_r.dx, 0xf000);
+        CHECK_EQ(rt_r.si, LOAD + 0x0ff0);
+        CHECK_EQ(G_SS, LOAD + 0x0ff0);
+        CHECK_EQ(rt_r.di, 0x0200);
+        CHECK_EQ(rt_r.sp, 0x0200);
+        CHECK_EQ(rt_r.bp, RT_EXEC_BP);
+        CHECK_EQ(G_DS, PSP);
+        CHECK_EQ(G_ES, PSP);
+        /* SUB AX,10h of the load segment (PSP 0841h: even parity, PF) and STI */
+        CHECK_EQ(rt_flags_word(), (RT_EXEC_FLAGS & ~0x0cd5) | 0x0206);
+    }
+    write_exe();
+    STOPS(rt_start(mem));
+    puts("exepack: both header layouts unpacked, two sections relocated, the stub left, its exit state");
+}
+#endif
+
 static const struct { const char *name; void (*run)(void); } tests[] = {
     {"exec", test_exec}, {"pit", test_pit}, {"irq0", test_irq0}, {"kbc", test_kbc},
     {"gameport", test_gameport}, {"opl", test_opl}, {"dac", test_dac},
@@ -1351,6 +1488,9 @@ static const struct { const char *name; void (*run)(void); } tests[] = {
 #endif
 #if RT_DEV_EGA
     {"ega", test_ega}, {"egamouse", test_egamouse}, {"patch", test_patch},
+#endif
+#if RT_EXEC_EXEPACK
+    {"exepack", test_exepack},
 #endif
 };
 

@@ -346,6 +346,10 @@
  *                        free (the header, then the rest of the header and the image; a
  *                        platform read may be an OS switch), else the image whole and the
  *                        relocations in blocks of 64; otherwise one read per relocation
+ * RT_EXEC_EXEPACK        the root is an EXEPACK'd MZ: after the load the EXEC unpacks it
+ *                        natively and enters at its real CS:IP with the stub's exit state
+ *                        (machine.c exepack: 16- or 18-byte header, anything else stops);
+ *                        otherwise the root is entered at the MZ header's CS:IP
  * RT_BIOS_DATA           the BIOS data area from the port's bda[] (RT_PORT_DATA_MACHINE);
  *                        otherwise only the text mode 3 and its 80 columns (449h, 44Ah)
  * RT_BIOS_CONFIG         INT 15h AH=C0h with the port's config_table at
@@ -436,7 +440,7 @@
     !defined(RT_MOUSE_SET_POSITION) || !defined(RT_EMS_MAP_COPY) || !defined(RT_STATICS_ALIGNED) || \
     !defined(RT_DOS_GAME_DIR) || !defined(RT_DOS_RESIZE_JOIN) || !defined(RT_DOS_GET_DTA) || \
     !defined(RT_DOS_BREAK_FLAG) || !defined(RT_COMMAND_TAIL) || !defined(RT_EXEC_WHOLE_PAGES) || \
-    !defined(RT_EXEC_BUFFERED) || !defined(RT_BIOS_DATA) || !defined(RT_BIOS_CONFIG) || \
+    !defined(RT_EXEC_BUFFERED) || !defined(RT_EXEC_EXEPACK) || !defined(RT_BIOS_DATA) || !defined(RT_BIOS_CONFIG) || \
     !defined(RT_INT1A_TICKS) || !defined(RT_KEY_DRAIN_FIRST) || !defined(RT_IRQ_HOLD) || \
     !defined(RT_OVERLAYS_PLINK) || !defined(RT_FAR_RETURN_REDIRECT) || !defined(RT_VRAM_STRAY_AT) || \
     !defined(RT_SHORT_BRANCHES) || !defined(RT_PRESENT_PATCH) || !defined(RT_PALETTE_ROWS) || \
