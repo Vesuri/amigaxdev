@@ -126,6 +126,11 @@ Instrument rules:
   execution and wrapper overhead; blitter-wait elapsed time is not pure DMA cost. Missing
   blitter DMA records in a non-cycle-exact recorder do not mean no blitter work. Keep the
   ordinary field/counter interval as the throughput measurement.
+- **Count a loop's instructions per element before calling it bandwidth-bound.** Use a per-PC
+  instruction profile over the loop's body. A compiled compare loop that looked like a memory
+  limit took 9 instructions for each long it read: the limit was instruction count, and
+  tighter code removes it. Call a loop bandwidth-bound only once its accesses, not its
+  instructions, account for its time.
 - **Keep inclusive and exclusive measurements apart.** Never add a parent's inclusive time to
   its children's, or add independently selected probes together.
 - **Label a capture that covers only part of a stall** as slice time, not frame time
