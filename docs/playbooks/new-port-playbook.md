@@ -493,6 +493,18 @@ right. The guardrails against that:
 - Guest code reaches the Amiga only as translator output; fix the translator or its annotations
   and regenerate, never the output. A native replacement of a guest routine is an HLE table entry
   with a reason and an oracle.
+- **A native routine is native 68k code.** One that replicates 8086-isms is a transliteration,
+  not a native routine. Signs: working values squeezed through a few 16-bit registers or spilled
+  to memory temporaries for lack of registers, register-pair arithmetic, segment:offset
+  arithmetic, working data kept in the guest's byte order, flags computed for no reader, string-
+  instruction loops copied step by step. Use the 68k's registers: hold the working set in
+  data and address registers at its natural width and native byte order, use address
+  registers and addressing modes for pointers, and convert at the guest-RAM boundary only. The
+  same applies to a routine recovered by hand into C or 68020 assembly.
+- **"It did not get faster, and we do not know why" is not an acceptable result.** Profile the
+  native routine against the code it replaces on the same workload
+  ([measurement method](../reference/measurement-method.md)) and name where the cycles go.
+  Then fix it, or record the measured cause.
 - **Settle the memory and register contract before mass generation**:
   - byte-reversed guest RAM with biased segment bases;
   - SP/BP mirrored for address arithmetic;
