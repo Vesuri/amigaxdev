@@ -30,7 +30,28 @@ def rows(name: str) -> list[dict]:
             raise port.PortError(f"{f}: a required annotation file is missing")
         return []
     with f.open() as fh:
-        return port.hook("annotation_rows")(name, list(csv.DictReader(fh)))
+        reader = csv.DictReader(fh)
+        got = [Row(f, reader.fieldnames or (), r) for r in reader]
+    return port.hook("annotation_rows")(name, got)
+
+
+class ColumnError(KeyError):
+    """An annotation row read by a column its file lacks."""
+
+    def __str__(self):
+        return self.args[0]
+
+
+class Row(dict):
+    """An annotation row: a missing column is a ColumnError naming the file, the
+    column and the columns it has (ANNOTATIONS.md gives each file's)."""
+
+    def __init__(self, file, columns, data):
+        super().__init__(data)
+        self.file, self.columns = file, tuple(columns)
+
+    def __missing__(self, key):
+        raise ColumnError(f"{self.file}: no column {key!r} (its columns: {', '.join(self.columns)})")
 
 
 # The overlay scheme (port.OPTIONS["overlays"]): with "stubs" the model's stub manager

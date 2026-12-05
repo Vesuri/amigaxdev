@@ -7,7 +7,8 @@ Layout (image offsets; link paragraph = offset / 16):
 - 0000h code segment 0000: start-up, the main loop and the two hardware handlers;
 - 0100h code segment 0010: a far routine;
 - 0200h data segment 0020 (DSEG): the tick count (+0), the last scan code (+2), the far
-  routine's counter (+4), the exit routine's offset (+6);
+  routine's counter (+4), the exit routine's offset (+6), the key tick's offset (+8),
+  the key tick's copy of the scan code (+0Ah);
 - 0300h stack segment 0030, 256 bytes.
 
 The program installs its INT 08h (IRQ0) and INT 09h handlers with INT 21h AH=25h, sets
@@ -16,8 +17,10 @@ near call (a store to A000h at the tick count) and a far call, waits for a key a
 After the handlers: an exit path (an entries.csv seed) that calls the exit routine
 through the word at DSEG:0006 (`push ax; push cs; call word ptr [6]`, indirect.csv; the
 routine is in noreturn.csv), a padding byte (B8h: as code, `mov ax,imm16` over the next
-start), then a far routine entered at the next offset (an entries.csv seed), and the
-exit routine.
+start), then a far routine entered at the next offset (an entries.csv seed), the
+exit routine, and the key tick: the INT 09h handler calls it through the word at
+DSEG:0008 (`call word ptr [8]`, irq-hooks.csv; indirect.csv's one traced target), and
+it stores the scan code at DSEG:000A, a handler write the footprint shows.
 """
 
 from __future__ import annotations
@@ -121,6 +124,7 @@ def main_code() -> Asm:
     a.raw(0x8E, 0xD8)
     a.raw(0xE4, 0x60)                           # in al,60h
     a.raw(0xA2, 0x02, 0x00)                     # mov [2],al
+    a.raw(0xFF, 0x16, 0x08, 0x00)               # call word ptr [8]: the key tick (indirect.csv)
     a.raw(0xB0, 0x20, 0xE6, 0x20)
     a.raw(0x1F, 0x58, 0xCF)
     a.at("leave")                               # the exit path
@@ -132,6 +136,9 @@ def main_code() -> Asm:
     a.at("quit")                                # the exit routine: no return
     a.raw(0xB8, 0x00, 0x4C, 0xCD, 0x21)         # mov ax,4C00h; int 21h
     a.raw(0xF4)                                 # hlt (not reached)
+    a.at("keytick")                             # the key tick, called through DSEG:0008
+    a.raw(0xA2, 0x0A, 0x00)                     # mov [0Ah],al: the last scan code again
+    a.raw(0xC3)                                 # ret
     return a
 
 
@@ -159,6 +166,7 @@ def image() -> tuple[bytes, list[int]]:
     fc = f.done()
     img[FSEG * 16:FSEG * 16 + len(fc)] = fc
     struct.pack_into("<H", img, DSEG * 16 + 6, m.labels["quit"])   # the exit routine's offset
+    struct.pack_into("<H", img, DSEG * 16 + 8, m.labels["keytick"])  # the key tick's offset
     return bytes(img), m.relocs + f.relocs
 
 

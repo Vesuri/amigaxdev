@@ -29,8 +29,11 @@ Proved, else Violation: no interrupted register, flag or stack word is read but
 to save it (a push or its copy), every exit (IRET, or the chain to the BIOS
 handler with the frame in place) has every register, SP and the frame as on entry,
 no DF read, every port in PORTS, no other software interrupt, no recursion, no
-indirect transfer but traced far calls and the BIOS chain. A possible divide
-fault is listed (runtime row).
+indirect transfer but traced far calls, the BIOS chain, and the near indirect calls
+annotations/irq-hooks.csv lists: those follow their indirect.csv traced targets, each
+continuing after its return (a routine that never returns gives none), and the
+generated call stops on any other target (emit.py). A possible divide fault is listed
+(runtime row).
 
 Main code: a forward analysis over emit.Program's graph from the MZ entry with the
 DOS state; the handler entries are not main code. States are kept per context
@@ -433,6 +436,21 @@ def traced_far(prog, n) -> list:
     return list(dict.fromkeys(out))
 
 
+def hooks() -> dict[tuple[str, int], list[tuple[str, int]]]:
+    """irq-hooks.csv: indirect calls the handler reaches -> their traced targets
+    (indirect.csv). The generated call stops on any other target (emit.py)."""
+    traced = {(r["module"], int(r["offset"], 16)): [
+        (t.split("+")[0], int(t.split("+")[1], 16)) for t in r["traced_targets"].split() if t != "(isr)"]
+        for r in image.rows("indirect.csv")}
+    out = {}
+    for r in image.rows("irq-hooks.csv"):
+        n = (r["module"], int(r["offset"], 16))
+        if not traced.get(n):
+            raise Violation(f"irq-hooks.csv: {site(n)} has no traced targets in indirect.csv")
+        out[n] = traced[n]
+    return out
+
+
 # -- abstract values -----------------------------------------------------------
 def pointer_targets(mod, text) -> list:
     """The traced targets of every far transfer in mod through the same fixed
@@ -788,6 +806,7 @@ class Handler:
         self.stale = stale()
         self.fp = Footprint()
         self.stops = stops()
+        self.hooks = hooks()
         self.far = {}
         self._th = {}
 
@@ -1171,6 +1190,18 @@ class Handler:
                     continue
                 if kind == "call":
                     t = ex[1]
+                    if n in self.hooks:
+                        targets = self.hooks[n]     # irq-hooks.csv: other targets stop
+                        ip = t if isinstance(t, int) else t[1] if isinstance(t, tuple) and t[0] == "c" else None
+                        if ip is not None:          # a known target
+                            one = (mod, u.off_of(u.cs[off], ip))
+                            if one not in targets:
+                                self.err(n, f"calls {site(one)}, not a traced target")
+                                continue
+                            targets = [one]
+                        for tt in targets:
+                            out += self.call(ctx, n, q, tt, fall, False)
+                        continue
                     if not isinstance(t, int):
                         self.err(n, "indirect call")
                         continue

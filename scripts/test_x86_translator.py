@@ -94,9 +94,10 @@ def check_outputs(work: Path) -> list[str]:
     fp = (out / "irq-footprint.csv").read_text() if (out / "irq-footprint.csv").exists() else ""
     for want in ("mem,0020,0x0000,0x0001,r,TP.EXE+00056",     # the timer's inc word [0]
                  "mem,0020,0x0000,0x0002,w,",                  # ... and the scan code store
-                 "port,PIC,0x020,0x020,w,TP.EXE+0005C TP.EXE+0006F",
+                 "mem,0020,0x000a,0x000a,w,TP.EXE+00089",     # the hooked key tick's store
+                 "port,PIC,0x020,0x020,w,TP.EXE+0005C TP.EXE+00073",
                  "port,keyboard,0x060,0x060,r,TP.EXE+00068",
-                 "exit,iret,,,,TP.EXE+00060 TP.EXE+00073"):
+                 "exit,iret,,,,TP.EXE+00060 TP.EXE+00077"):
         if want not in fp:
             bad.append(f"irq-footprint.csv: no row {want}")
     polls = (out / "poll-points.csv").read_text().splitlines()[1:] if (out / "poll-points.csv").exists() else []
@@ -447,10 +448,15 @@ def main(argv: list[str]) -> int:
                                   ("thunks", "thunks", "implemented by lineage_b"),
                                   ("plink", "plink", "implemented by lineage_b"),
                                   ("noreturn", "noreturn", "start inside"),
-                                  ("noannotation", "", "a required annotation file is missing")):
+                                  ("nohook", "nohook", "indirect call"),
+                                  ("noannotation", "", "a required annotation file is missing"),
+                                  ("nowriters", "", "no column 'writers' (its columns: module, first, last, kind, form)")):
             w = export(base, f"plant-{name}", plant)
             if name == "noannotation":
                 (w / "annotations/modules.csv").unlink()
+            if name == "nowriters":     # a data byte listed, without the writers column
+                (w / "annotations/self-modifying.csv").write_text(
+                    "module,first,last,kind,form\nTP.EXE,0x00200,0x00200,list,\n")
             r = gen(w, plant)
             if r.returncode == 0 or want not in r.stdout + r.stderr:
                 bad.append(f"plant {name}: generation did not stop with '{want}' (rc {r.returncode})")

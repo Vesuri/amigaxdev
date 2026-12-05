@@ -24,7 +24,9 @@ SYNC_SYMBOL = "TP_SYNC"
 # lineage_b module it lacks, TP_PLANT=thunks and TP_PLANT=plink an overlay scheme without
 # the lineage_b modules that implement it, and TP_PLANT=noreturn drops the noreturn.csv
 # row of the exit routine (the indirect exit call then falls through into its padding,
-# a start inside the next routine); each must stop generation.
+# a start inside the next routine), and TP_PLANT=nohook drops the irq-hooks.csv row of the
+# INT 09h handler's indirect call (the footprint proof then fails on it); each must stop
+# generation.
 if os.environ.get("TP_PLANT") == "noversion":
     del VERSION
 if os.environ.get("TP_PLANT") == "badvariant":
@@ -36,7 +38,9 @@ if os.environ.get("TP_PLANT") in ("thunks", "plink"):
 
 
 def annotation_rows(name, rows):
-    """The noreturn plant (above): noreturn.csv without its rows."""
-    if name == "noreturn.csv" and os.environ.get("TP_PLANT") == "noreturn":
+    """The noreturn and nohook plants (above): noreturn.csv or irq-hooks.csv without
+    its rows."""
+    plant = os.environ.get("TP_PLANT")
+    if (name, plant) in (("noreturn.csv", "noreturn"), ("irq-hooks.csv", "nohook")):
         return []
     return rows

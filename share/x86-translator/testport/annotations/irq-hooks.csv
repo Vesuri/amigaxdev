@@ -1,0 +1,2 @@
+module,offset,reason
+TP.EXE,0x0006d,"the INT 09h handler's key tick call (tools/tp_build.py)"

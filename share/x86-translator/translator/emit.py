@@ -509,6 +509,13 @@ class Program:
         self.seg_repeat = {r["label"] for r in image.rows("seg-repeat.csv")}
         # calls on a deferred interrupt-level path (irq-stops.csv): the call stops
         self.irq_stops = {(r["module"], int(r["offset"], 16)) for r in image.rows("irq-stops.csv")}
+        # near indirect calls the handler follows to their traced targets (irq-hooks.csv,
+        # irq.hooks): the generated call stops on any other target
+        self.irq_hooks = {(r["module"], int(r["offset"], 16)) for r in image.rows("irq-hooks.csv")}
+        for n in sorted(self.irq_hooks):
+            i = self.node_insn(n) if n[0] in self.units else None
+            if i is None or i.op != "call" or not i.operands or isinstance(i.operands[0], Rel):
+                raise LowerError(f"irq-hooks.csv: {n[0]}+{n[1]:05X} is no near indirect call ({i})")
         self.outline_sites: dict[str, tuple] = {}  # outline_cold
         self.offsets: dict[str, list[int]] = {}   # sorted instruction offsets (outline_cold)
         self.run_last: dict[str, dict[int, int]] = {}  # each run's last offset by its first
@@ -1504,7 +1511,8 @@ class Program:
         rel = frozenset(f - off for f in fx[k:k + i.size] if f < off + i.size)
         cs_e, slot = self.cs_of(mod, off)
         return Ctx(cs=cs_e, cs_slot=slot, label=label(mod, off), reloc=rel, near=near, far=far,
-                   near_targets=near_t, complete=bool(sw), far_targets=far_t,
+                   near_targets=near_t, complete=bool(sw) or (mod, off) in self.irq_hooks,
+                   far_targets=far_t,
                    smc_targets=tuple(sorted((u.ip_of(lo), u.ip_of(hi), walk_label(mod, lo))
                                             for lo, hi in smc_t)),
                    code_regions=() if slot else self.code_regions(cs), seg_limit=self.smc_limit,

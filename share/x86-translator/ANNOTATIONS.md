@@ -179,7 +179,7 @@ of every generated file.
 
 | File | Columns read | Meaning |
 |---|---|---|
-| `self-modifying.csv` | module, first, last, kind, form | regions written at run time. Kind `form` gives one row per cell form: hex bytes with `ww` and `bb` for word and byte operands, or `@OFFSET+LEN` for a template. A region whose longest form fills it is decoded behind an entry guard; any other is a cell walk. Kind `operand` is an immediate or displacement patched at run time; any other kind only lists the region for the CS-store check |
+| `self-modifying.csv` | module, first, last, kind, form, writers | regions written at run time. Kind `form` gives one row per cell form: hex bytes with `ww` and `bb` for word and byte operands, or `@OFFSET+LEN` for a template. A region whose longest form fills it is decoded behind an entry guard; any other is a cell walk. Kind `operand` is an immediate or displacement patched at run time; any other kind only lists the region for the CS-store check. `writers` (read by the footprint proof of both lineages) gives the store instructions that write the region, each `+OFFSET` in hex in the region's module, separated by spaces or slashes: an indexed code-segment store by one of them clears only the code-segment words the proof tracks in that region (any other clears them all). Empty when none |
 
 ### Display, devices and native code
 
@@ -215,6 +215,7 @@ of every generated file.
 | `irq-stale.csv` | site, width, lo, hi | a private-stack read of an earlier run's word at site `MODULE+OFFSET` |
 | `irq-sync.csv` | module, offset, class, first, last, access | main-code accesses that host runs found meeting the footprint: sync for that span |
 | `irq-stops.csv` | module, offset | calls on a deferred interrupt-level path: the generated call stops |
+| `irq-hooks.csv` | module, offset | indirect calls the handler reaches (both lineages; the canonical one: near indirect calls only): the footprint proof follows each to its `indirect.csv` traced targets (`(isr)` aside; a listed site without any stops generation), and the generated call stops (`rt_stop_unknown`) on any other target. An unlisted indirect call in a handler is a footprint error |
 | `irq-ds.csv` | module, offset | entries that return the caller's DS where the analysis cannot see it |
 
 Segment classes: a load-relative link paragraph is four hex digits (`0020`); `abs:XXXX`
@@ -227,11 +228,10 @@ Its proof covers one timer handler, the `entries.csv` row whose reason starts wi
 `irq-handlers.csv`. Its classes are the four-hex-digit link paragraphs of the root, `A`
 and four digits for the driver's (at `DRVSEG`), `G`, `S`, `BDA`, `IVT`, `K` and `NULL`
 (`port.irq_facts`). Besides the files above it reads `irq-ports.csv` (port, name,
-device), `irq-bounds.csv`, `irq-sync.csv`, `irq-stops.csv`, `irq-ds.csv`, and:
+device), `irq-bounds.csv`, `irq-sync.csv`, `irq-stops.csv`, `irq-hooks.csv` (above: near and far calls), `irq-ds.csv`, and:
 
 | File | Columns read | Meaning |
 |---|---|---|
-| `irq-hooks.csv` | module, offset | indirect calls the handler reaches: they follow their `indirect.csv` traced targets, and the generated call stops on any other |
 | `irq-polls.csv` | module, offset | production poll points: where the production image takes a pending interrupt |
 | `code-pointers.csv` | module, offset, kind, target, segment | far code the descent seeds: kind `pointer` a far pointer constant (its CS `segment`), any other a function after a RETF (`segment` its CS, or empty: the module's) |
 | `ret-jumps.csv` | module, offset, target | near RETs that pop a continuation the routine pushed itself: the target's offset |
