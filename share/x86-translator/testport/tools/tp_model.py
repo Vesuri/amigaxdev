@@ -16,7 +16,7 @@ ROOT = "TP.EXE"
 X86_SCOPE = [ROOT]
 SCOPE = [ROOT]
 OUT_OF_SCOPE: list[str] = []
-CODE_END = 0x200                    # code segments 0000 and 001A; data from 0020
+CODE_END = 0x200                    # code segments 0000 and 001C; data from 0020
 
 
 @dataclass
@@ -73,7 +73,7 @@ def image_file(ref: Path = REF) -> bytes:
 
 
 def root_code_segs(image: bytes) -> list[int]:
-    return [0x0000, 0x001A]
+    return [0x0000, 0x001C]
 
 
 def code_ranges(ref: Path = REF) -> list[CodeRange]:

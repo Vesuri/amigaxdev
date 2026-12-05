@@ -62,7 +62,8 @@ straight-line code the emitter runs under rt_irq_hold (Proof.held, irq-hold.csv)
 no compute row may contain a sync access, else Violation; main writes of bounded
 variables are checked by the monitor whenever a handler reads them.
 Output build/gen/irq-footprint.csv: kind (mem, port, if, hook, runtime, exit, extent,
-stack, save, dead, stale, sync), class, first, last, access, where.
+stack, save, dead, stale, entry, sync), class, first, last, access, where. An `entry` row is
+an irq-entry-bounds.csv bound: register, lo, hi, step (in the access column) and the site.
 
 Also: the runtime's port answers (PORT_IN, irq-ports.csv), listed vectors through
 segment 0 (IVT, irq-ivt.csv), flags of interrupted state an error only where read, a computed paragraph in a
@@ -312,6 +313,33 @@ def load_bounds() -> dict[tuple[str, int], tuple[int, int]]:
             raise Violation(f"irq-load-bounds.csv: {r['module']}+{r['offset']}: bound {r['lo']}..{r['hi']}")
         out[(r["module"], int(r["offset"], 16))] = (lo, hi)
     return out
+
+
+ENTRY_REGS = ("ax", "bx", "cx", "dx", "si", "di", "bp")
+
+
+def entry_bounds() -> dict[tuple[str, int], list[tuple[str, int, int, int]]]:
+    """annotations/irq-entry-bounds.csv: (module, offset) -> [(register, lo, hi, step)]: at
+    every handler execution of the instruction there, the register holds a value of
+    lo..hi with (value - lo) % step == 0 (derived or measured; the footprint's `entry`
+    row: the monitor checks every execution and stops on any other value)."""
+    out = defaultdict(list)
+    for r in image.rows("irq-entry-bounds.csv"):
+        at = f"{r['module']}+{r['offset']}"
+        reg = r["register"].strip().lower()
+        if reg not in ENTRY_REGS:
+            raise Violation(f"irq-entry-bounds.csv: {at}: register {r['register']!r} "
+                            f"(one of {', '.join(ENTRY_REGS)})")
+        lo, hi = int(r["lo"], 16), int(r["hi"], 16)
+        step = int(r.get("step") or "1", 16)
+        if not 0 <= lo <= hi <= 0xFFFF or step < 1 or (hi - lo) % step:
+            raise Violation(f"irq-entry-bounds.csv: {at}: bound {r['lo']}..{r['hi']} step {r.get('step')} "
+                            f"(lo <= hi <= FFFF, hi - lo a multiple of step)")
+        key = (r["module"], int(r["offset"], 16))
+        if any(b[0] == reg for b in out[key]):
+            raise Violation(f"irq-entry-bounds.csv: {at}: two rows for {reg}")
+        out[key].append((reg, lo, hi, step))
+    return dict(out)
 
 
 def stale() -> dict[tuple[str, int], tuple[int, int, int]]:
@@ -902,6 +930,7 @@ class Handler:
         self.stale = stale()
         self.load_bounds = load_bounds()
         self.load_bound = None
+        self.entry_bounds = entry_bounds()
         self.fp = Footprint()
         self.stops = stops()
         self.hooks = hooks()
@@ -1304,6 +1333,9 @@ class Handler:
         fall = (mod, off + i.size)
         p = thaw(st)
         p.regs["cs"] = self.cs_value(n)
+        for reg, lo, hi, step_ in self.entry_bounds.get(n, ()):
+            if not self.entry_bound(n, p, reg, lo, hi, step_):
+                return []
         self.disp = self.table_disp = None
         if n in GATES:      # the call gate's function number
             p.slots[GATE_SLOT] = (16, raw(p.regs["ax"]))
@@ -1474,6 +1506,28 @@ class Handler:
             if old is not None and old[1][0] == "in":
                 v = ("in", old[1][1], v)    # still the caller's word, now bounded
             q.slots[loc[1]] = (loc[2], v)
+
+    def entry_bound(self, n, p, reg, lo, hi, step_) -> bool:
+        """irq-entry-bounds.csv: the register takes lo..hi here (the monitor stops on any
+        other value); False: no value of it lies in the bound, so this path ends at the
+        monitor's stop (a runtime row names the site)."""
+        name = f"{reg.upper()} {lo:04X}..{hi:04X} step {step_:X}"
+        v = raw(p.regs[reg])
+        r = rng(v, 16) if v[0] not in TAINT else None
+        if r is not None and v[0] in ("c", "r", "b"):
+            a, b = max(lo, r[0]), min(hi, r[1])
+            if a <= b and step_ > 1:    # the bound's values only: the first and last on its step
+                a += -(a - lo) % step_
+                b -= (b - lo) % step_
+            if a > b:
+                self.fp.runtime[f"entry bound {name} cuts a path the proof reached "
+                                f"(irq-entry-bounds.csv; I3 stops there)"].add(site(n))
+                return False
+            if (a, b) != r:
+                p.regs[reg] = mk(a, b, 16)
+            return True
+        p.regs[reg] = mk(lo, hi, 16)     # unknown or interrupted state: the bound
+        return True
 
     def narrow(self, n, i, q, taken) -> bool:
         """After `cmp A,B` / `test R,R` / `or R,R` right before this jcc: bound A (a
@@ -3104,6 +3158,12 @@ class Proof:
                         self.errors.append(f"{' '.join(sorted(by - readers))}: reads {cls}:{a:04X}..{b:04X}, "
                                            f"the dead-store span {cls}:{lo:04X}..{hi:04X} "
                                            f"(irq-dead-stores.csv), not a listed reader")
+        for n in sorted(entry_bounds()):    # every listed site: a handler instruction start
+            if n not in self.fp.nodes:
+                u = self.prog.units.get(n[0])
+                what = "no decoded instruction start" if u is None or n[1] not in u.insns \
+                    else "no instruction a handler runs"
+                self.errors.append(f"irq-entry-bounds.csv: {site(n)} is {what}")
         for n in sorted(load_bounds()):     # every listed site: a handler load
             if site(n) not in self.fp.load_sites:
                 self.errors.append(f"irq-load-bounds.csv: {site(n)} is no handler load")
@@ -3427,6 +3487,9 @@ class Proof:
             # span; a host monitor fails a reader whose bytes a store wrote last)
             out.append(f"dead,{cls},0x{lo:04x},0x{hi:04x},w,{' '.join(sorted(stores))}")
             out.append(f"dead,{cls},0x{lo:04x},0x{hi:04x},r,{' '.join(sorted(readers))}")
+        for n, rows in sorted(entry_bounds().items()):    # irq-entry-bounds.csv: I3's rules
+            for reg, lo, hi, step_ in rows:
+                out.append(f"entry,{reg},0x{lo:04x},0x{hi:04x},{step_:x},{site(n)}")
         for at, (w, lo, hi) in sorted(fp.stale.items()):     # stale private stack words
             out.append(f"stale,{w},0x{lo:04x},0x{hi:04x},r,{at}")
         for v, sites in sorted(fp.ifs.items(), key=str):

@@ -5,7 +5,7 @@ instructions, no third-party bytes.
 
 Layout (image offsets; link paragraph = offset / 16):
 - 0000h code segment 0000: start-up, the main loop and the two hardware handlers;
-- 01A0h code segment 001A: a far routine, and a far return at 001A:0010;
+- 01C0h code segment 001C: a far routine, and a far return at 001C:0010;
 - 0200h data segment 0020 (DSEG): the tick count (+0), the last scan code (+2), the far
   routine's counter (+4), the exit routine's offset (+6), the key tick's offset (+8),
   the key tick's copy of the scan code (+0Ah), the key clear's port byte (+0Ch), its dead slot (+0Eh) and its loops' bytes
@@ -54,7 +54,11 @@ whose entry alternates between the frame's words present and absent, which must 
 count as changes that widen SI (DSEG:0700..072F, not ..07FF). Then a loop of two
 passes counted down in DX (`dec dx; jne`) storing at DSEG:0800+SI, SI one more each
 pass, with a far call in its body (irq_dec_calls): run unrolled, SI is 0 or 1
-(DSEG:0800..0801; joined, it would grow without bound).
+(DSEG:0800..0801; joined, it would grow without bound). Then SI loaded from the word
+DSEG:01C2 (any value), which irq-entry-bounds.csv bounds to 0..0Ah step 2 at the next
+instruction, a store at DSEG:0900+SI (DSEG:0900..090A); and on a flag byte's branch SI
+0F01h at a store with the same bound: no value of it lies in the bound, so the path ends
+there (the monitor stops it) and the store is not in the footprint, only a runtime row.
 """
 
 from __future__ import annotations
@@ -64,7 +68,7 @@ import struct
 import sys
 from pathlib import Path
 
-DSEG, FSEG, SSEG = 0x20, 0x1A, 0x30
+DSEG, FSEG, SSEG = 0x20, 0x1C, 0x30
 NAME = "TP.EXE"
 
 
@@ -251,6 +255,15 @@ def main_code() -> Asm:
     a.raw(0x46, 0x4A)                           # inc si; dec dx
     a.rel8(0x75, "decloop")                     # jne
     a.raw(0x5A)                                 # pop dx
+    a.raw(0x8B, 0x36, 0xC2, 0x01)               # mov si,[1C2h]: any word
+    a.at("entrybd")                             # irq-entry-bounds.csv: SI 0..0Ah step 2
+    a.raw(0x88, 0x84, 0x00, 0x09)               # mov [si+900h],al: DSEG:0900..090A
+    a.raw(0xF6, 0x06, 0xC4, 0x01, 0x01)         # test byte [1C4h],1
+    a.rel8(0x74, "entrypast")                   # jz entrypast
+    a.raw(0xBE, 0x01, 0x0F)                     # mov si,0F01h: outside the bound
+    a.at("entrycut")                            # irq-entry-bounds.csv: the path ends (I3 stops)
+    a.raw(0x88, 0x84, 0x00, 0x0A)               # mov [si+0A00h],al: never in the footprint
+    a.at("entrypast")
     a.raw(0x84, 0xC0)                           # test al,al: the key clear's last flags
     a.raw(0x5E, 0x5B)                           # pop si; pop bx
     a.raw(0xC3)                                 # ret

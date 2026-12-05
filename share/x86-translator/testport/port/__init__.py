@@ -45,8 +45,10 @@ SYNC_SYMBOL = "TP_SYNC"
 # TP_PLANT=noexcept drops the channel bytes' `except` sentinel (the handler's store of
 # FFh then breaks their bound) and TP_PLANT=badexcept gives them a sentinel next to
 # neither end of the bound: each must stop generation. TP_PLANT=deadbound extends the dead slot's bound
-# past its span and TP_PLANT=loadsite moves the load bound to the store after its load:
-# each must stop generation.
+# past its span and TP_PLANT=loadsite moves the load bound to the store after its load,
+# and TP_PLANT=entrymid moves an irq-entry-bounds.csv row into its instruction:
+# each must stop generation. TP_PLANT=noentrybound drops the irq-entry-bounds.csv rows:
+# the bounded store's row and the cut path's runtime row must fail the footprint check.
 _OFF = {"nocallfacts": "irq_call_facts", "nofactpaths": "irq_fact_paths",
         "nosignedbytes": "irq_signed_bytes", "nodeccalls": "irq_dec_calls"}
 if os.environ.get("TP_PLANT") in _OFF:     # one of the proof's precision rules off
@@ -66,7 +68,8 @@ def annotation_rows(name, rows):
     irq-ports.csv without port 61h, irq-dead-stores.csv without its row, its reader or
     its span's second byte, irq-bounds.csv without its word table or with the dead
     slot's bound past the span or the channel bytes without their sentinel or with one
-    apart from their bound, irq-load-bounds.csv without its row or at a store."""
+    apart from their bound, irq-load-bounds.csv without its row or at a store,
+    irq-entry-bounds.csv without its rows or inside an instruction."""
     plant = os.environ.get("TP_PLANT")
     irq = sys.modules.get("translator.irq")
     if plant == "noindexends" and irq is not None:
@@ -108,6 +111,10 @@ def annotation_rows(name, rows):
         return []
     if (name, plant) == ("irq-load-bounds.csv", "loadsite"):     # the store: no load
         return [dict(r, offset="0x000f8") for r in rows]
+    if (name, plant) == ("irq-entry-bounds.csv", "noentrybound"):
+        return []
+    if (name, plant) == ("irq-entry-bounds.csv", "entrymid"):    # inside its instruction
+        return [dict(r, offset="0x00154") if r["offset"] == "0x00153" else r for r in rows]
     if (name, plant) == ("irq-bounds.csv", "deadbound"):    # past the dead slot
         return [dict(r, variable="000E-0010") if r["variable"] == "000E-000F" else r for r in rows]
     if name == "irq-dead-stores.csv" and plant == "nodead":
