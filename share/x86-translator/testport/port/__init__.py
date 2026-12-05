@@ -33,8 +33,8 @@ SYNC_SYMBOL = "TP_SYNC"
 # stop generation. TP_PLANT=narrowjs makes the proof's branch narrowing bound the wrong
 # edge of JS and JNS (annotation_rows patches it once the proof module is loaded); the
 # key clear's loop rows must then fail the footprint check. TP_PLANT=nocallfacts,
-# nofactpaths and nosignedbytes turn the proof's irq_call_facts, irq_fact_paths and
-# irq_signed_bytes off, and TP_PLANT=nowordtable drops the irq-bounds.csv word table:
+# nofactpaths, nosignedbytes and nodeccalls turn the proof's irq_call_facts,
+# irq_fact_paths, irq_signed_bytes and irq_dec_calls off, and TP_PLANT=nowordtable drops the irq-bounds.csv word table:
 # each must fail the footprint check of its row, as must TP_PLANT=noloadbound, which
 # drops the irq-load-bounds.csv row, TP_PLANT=noindexends, which leaves widening only
 # the FFh step below 7FFFh, and TP_PLANT=nofactnarrow, which keeps the not-FFh edge
@@ -48,7 +48,7 @@ SYNC_SYMBOL = "TP_SYNC"
 # past its span and TP_PLANT=loadsite moves the load bound to the store after its load:
 # each must stop generation.
 _OFF = {"nocallfacts": "irq_call_facts", "nofactpaths": "irq_fact_paths",
-        "nosignedbytes": "irq_signed_bytes"}
+        "nosignedbytes": "irq_signed_bytes", "nodeccalls": "irq_dec_calls"}
 if os.environ.get("TP_PLANT") in _OFF:     # one of the proof's precision rules off
     VARIANTS = {_OFF[os.environ["TP_PLANT"]]: False}
 if os.environ.get("TP_PLANT") == "noversion":

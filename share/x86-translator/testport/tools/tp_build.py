@@ -5,7 +5,7 @@ instructions, no third-party bytes.
 
 Layout (image offsets; link paragraph = offset / 16):
 - 0000h code segment 0000: start-up, the main loop and the two hardware handlers;
-- 0180h code segment 0018: a far routine;
+- 01A0h code segment 001A: a far routine, and a far return at 001A:0010;
 - 0200h data segment 0020 (DSEG): the tick count (+0), the last scan code (+2), the far
   routine's counter (+4), the exit routine's offset (+6), the key tick's offset (+8),
   the key tick's copy of the scan code (+0Ah), the key clear's port byte (+0Ch), its dead slot (+0Eh) and its loops' bytes
@@ -51,7 +51,10 @@ irq_ctx_limit) and then with SI 10h..2Fh from a loop calling it directly (the
 interrupted frame in its window) and through a routine that calls it under 40h bytes
 of locals (out of it) and again after them: those calls share one joined context
 whose entry alternates between the frame's words present and absent, which must not
-count as changes that widen SI (DSEG:0700..072F, not ..07FF).
+count as changes that widen SI (DSEG:0700..072F, not ..07FF). Then a loop of two
+passes counted down in DX (`dec dx; jne`) storing at DSEG:0800+SI, SI one more each
+pass, with a far call in its body (irq_dec_calls): run unrolled, SI is 0 or 1
+(DSEG:0800..0801; joined, it would grow without bound).
 """
 
 from __future__ import annotations
@@ -61,7 +64,7 @@ import struct
 import sys
 from pathlib import Path
 
-DSEG, FSEG, SSEG = 0x20, 0x18, 0x30
+DSEG, FSEG, SSEG = 0x20, 0x1A, 0x30
 NAME = "TP.EXE"
 
 
@@ -241,6 +244,13 @@ def main_code() -> Asm:
     a.rel16(0xE8, "deep")                       # call deep: without it, then with it
     a.raw(0x46, 0x83, 0xFE, 0x30)               # inc si; cmp si,30h
     a.rel8(0x72, "oscloop")                     # jb
+    a.raw(0x52, 0x31, 0xF6, 0xBA, 0x02, 0x00)   # push dx; xor si,si; mov dx,2
+    a.at("decloop")                             # two passes, DX counting down: unrolled
+    a.raw(0x88, 0x84, 0x00, 0x08)               # mov [si+800h],al: DSEG:0800..0801
+    a.raw(0x9A); a.w(0x10); a.seg(FSEG)         # call far FSEG:0010
+    a.raw(0x46, 0x4A)                           # inc si; dec dx
+    a.rel8(0x75, "decloop")                     # jne
+    a.raw(0x5A)                                 # pop dx
     a.raw(0x84, 0xC0)                           # test al,al: the key clear's last flags
     a.raw(0x5E, 0x5B)                           # pop si; pop bx
     a.raw(0xC3)                                 # ret
@@ -280,6 +290,8 @@ def far_code() -> Asm:
         a.raw(0x6A, 0x01, 0x58)                     # push 1; pop ax
     a.raw(0x83, 0x06, 0x04, 0x00, 0x01)         # add word [4],1
     a.raw(0xCB)                                 # retf
+    a.raw(*([0x90] * (0x10 - len(a.b))))        # padding (never runs)
+    a.raw(0xCB)                                 # FSEG:0010, the key clear's far call: retf
     return a
 
 

@@ -38,7 +38,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 TESTPORT = ROOT / "share/x86-translator/testport"
 TREE = ROOT / "share/x86-translator/translator"
-SEEDS = (0x0000, 0x0018, 0x001E, 0x0047, 0x004F, 0x0180)   # image offsets of block starts
+SEEDS = (0x0000, 0x0018, 0x001E, 0x0047, 0x004F, 0x01A0)   # image offsets of block starts
 STOP_OPS = {"int", "in", "out", "outs", "ins", "call", "callf", "jmp", "jmpf", "jcc", "loop",
             "loope", "loopne", "jcxz", "ret", "retf", "iret", "hlt", "int3", "into"}
 
@@ -102,7 +102,7 @@ def check_outputs(work: Path, exact: bool = True) -> list[str]:
                  "mem,0020,0x0020,0x0024,w,TP.EXE+000A5",     # ... its `dec bx; jns` loop's stores
                  "mem,0020,0x0028,0x002c,w,TP.EXE+000B2",     # ... and its `dec bx; js` loop's
                  "mem,0020,0x0050,0x0053,w,TP.EXE+000C4",     # ... its word-table loop's stores
-                 "mem,0020,0x006a,0x006a,w,TP.EXE+0015F",     # ... a fact entering a callee
+                 "mem,0020,0x006a,0x006a,w,TP.EXE+00173",     # ... a fact entering a callee
                  "mem,0020,0x0073,0x0073,w,TP.EXE+000D7",     # ... and one leaving it
                  "mem,0020,0x01a0,0x01a0,w,TP.EXE+000E4",     # ... paths apart by a flag byte
                  "mem,0020,0x0084,0x0184,w,TP.EXE+000F0",     # ... a signed high byte
@@ -110,8 +110,9 @@ def check_outputs(work: Path, exact: bool = True) -> list[str]:
                  "runtime,load bound 0000..0005 (irq-load-bounds.csv; I3 checks every execution),,,,"
                  "TP.EXE+000F4",                              # ... which the monitor checks
                  "mem,0020,0x0400,0x05ff,w,TP.EXE+0010D",     # ... an index widened by the 1FFh step
-                 "mem,0020,0x0210,0x0218,w,TP.EXE+00144",     # ... a channel byte not FFh (except)
-                 "mem,0020,0x0700,0x072f,w,TP.EXE+00156",     # ... a joined context, frame or not
+                 "mem,0020,0x0210,0x0218,w,TP.EXE+00158",     # ... a channel byte not FFh (except)
+                 "mem,0020,0x0700,0x072f,w,TP.EXE+0016A",     # ... a joined context, frame or not
+                 "mem,0020,0x0800,0x0801,w,TP.EXE+00141",     # ... a `dec dx; jne` loop calling far
                  "dead,0020,0x000e,0x000f,w,TP.EXE+00098",    # ... its dead store (irq-dead-stores.csv)
                  "dead,0020,0x000e,0x000f,r,TP.EXE+00095",    # ... and the slot's reader
                  # ... whose bound the monitor checks at that read (not after the dead store)
@@ -467,7 +468,7 @@ def main(argv: list[str]) -> int:
         # plants of the proof's precision: each must fail the footprint check of its rows
         # (the narrowing on the wrong edge of JS/JNS; an option off; the word table or the load bound
         # gone; widening without the index steps; no memory-fact narrowing; unknown bytes
-        # joined as a pair, not X)
+        # joined as a pair, not X; `dec R; jne` loops with calls or over DX not unrolled)
         for plant, rows in (("narrowjs", ("0x0020,0x0024", "0x0028,0x002c")),
                             ("nocallfacts", ("0x006a,0x006a", "0x0073,0x0073")),
                             ("nofactpaths", ("0x01a0,0x01a0",)),
@@ -476,7 +477,8 @@ def main(argv: list[str]) -> int:
                             ("noloadbound", ("0x01d0,0x01d5",)),
                             ("noindexends", ("0x0400,0x05ff",)),
                             ("nofactnarrow", ("0x0210,0x0218",)),
-                            ("joinx", ("0x0700,0x072f",))):
+                            ("joinx", ("0x0700,0x072f",)),
+                            ("nodeccalls", ("0x0800,0x0801",))):
             w = export(base, f"plant-{plant}", plant)
             r = gen(w, plant)
             failed = [x for x in check_outputs(w) if any(k in x for k in rows)]

@@ -111,6 +111,8 @@ VARIANT_DEFAULTS: dict = {
     "irq_signed_bytes": True,       # a signed word's high byte stays signed (-1..0) across
                                     # a low-byte write
     "irq_fact_paths": True,         # states apart by their constant-address byte facts' values
+    "irq_dec_calls": True,          # a `dec R; jne` loop (DX too) calling direct functions runs
+                                    # unrolled up to UNROLL counts
     "irq_narrow": True,             # a low byte's compare bounds its word; a fixed-class word
                                     # compared as a number
     # sem.py (and lineage_b lower.py)

@@ -942,12 +942,14 @@ class Handler:
         self.changes: Counter = Counter()
         self.done: dict = defaultdict(set)
         self.work, self.queued = [], set()
-        self.conts: dict = defaultdict(set)     # ctx -> {(caller ctx, return node, d, caller state)}
-        self.exits: dict = defaultdict(set)     # ctx -> {exit state (callee-relative)}
+        # conts, exits and grown in insertion order (dicts as sets): the order returns are
+        # joined in must not depend on string hashing (PYTHONHASHSEED), or the result would
+        self.conts: dict = defaultdict(dict)    # ctx -> {(caller ctx, return node, d, caller state)}
+        self.exits: dict = defaultdict(dict)    # ctx -> {exit state (callee-relative)}
         self.edges: dict = defaultdict(set)     # ctx -> {(callee ctx, d)}
         self.local: Counter = Counter()         # ctx -> bytes below its entry it writes
         self.writes: dict = defaultdict(set)    # ctx -> stack bytes at or above its entry it may write
-        self.grown: set = set()                 # contexts whose writes grew: their returns re-run
+        self.grown: dict = {}                   # contexts whose writes grew: their returns re-run
         self.count = 0
         self.inputs: Counter = Counter()        # function entry -> exact input contexts
         self.joined_consts: Counter = Counter()  # function entry -> joined contexts split by constants
@@ -962,7 +964,8 @@ class Handler:
                 for nctx, nn, ns in self.step(ctx, n, st):
                     self.add(nctx, nn, ns)
             while self.grown:
-                g = self.grown.pop()
+                g = next(iter(self.grown))
+                del self.grown[g]
                 for c in list(self.conts[g]):
                     for r in list(self.exits[g]):
                         self.add(*self.back(c, r, g))
@@ -977,7 +980,8 @@ class Handler:
             sig += fact_paths(ns, self.tested_flags())
         for k in self.unrolled(n):      # a counted leaf loop: one state per count
             v = raw(ns[0][k])
-            sig += (v if v[0] == "c" and (v[1] & 0xFFFF) <= DEC_UNROLL else None,)
+            lim = self._unroll_lim.get((n[0], n[1], k), DEC_UNROLL)
+            sig += (v if v[0] == "c" and (v[1] & 0xFFFF) <= lim else None,)
         if len(have) >= SIGNATURES and sig not in have:
             sig = None      # too many: one joined state
             if None not in have:
@@ -1026,9 +1030,14 @@ class Handler:
         after `cmp R,imm` (imm below UNROLL) with no call, interrupt or indirect jump
         between its target and it. States there are kept apart per constant
         counter (the loop runs unrolled, so an index moving with the counter stays
-        exact); a counter that is no constant joins as before."""
+        exact); a counter that is no constant joins as before. Also `dec R; jne` loops
+        (a device poll counting down, up to DEC_UNROLL), and with irq_dec_calls DX as R
+        and direct near and far calls in the body, then up to UNROLL counts (an outer
+        loop over a voice's operators whose index moves with the counter: joined, the
+        index grows without bound)."""
         if not hasattr(self, "_unroll"):
             self._unroll = defaultdict(tuple)
+            self._unroll_lim = {}       # (unit, offset, counter) -> constants kept apart
             for m, ss in self.prog.succ.items():
                 i = self.prog.node_insn(m)
                 if i.op not in ("jcc", "loop"):
@@ -1041,8 +1050,10 @@ class Handler:
                     j = self.prog.node_insn(self._prev[m]) if self.preds_ok(m) else None
                     # Also `dec R; jne` (a device poll counting down), kept
                     # apart while the counter is a constant up to DEC_UNROLL (add)
+                    calls = V("irq_dec_calls")
                     dec = j is not None and j.op == "dec" and i.op == "jcc" and i.cc == "ne" and \
-                        isinstance(j.operands[0], Reg) and j.operands[0].name in ("si", "di", "cx", "bx")
+                        isinstance(j.operands[0], Reg) and \
+                        j.operands[0].name in ("si", "di", "cx", "bx") + (("dx",) if calls else ())
                     # and LOOP (CX)
                     if i.op == "loop":
                         k = REGS.index("cx")
@@ -1055,16 +1066,23 @@ class Handler:
                         k = REGS.index(j.operands[0].name)
                     # A counted `cmp R,imm` loop may call direct near functions
                     # (a register-file write loop through a near routine)
-                    near_ok = not dec and i.op != "loop"
-                    if any(u.insns[o].op in ("callf", "int", "jmpf") or
-                           u.insns[o].op == "call" and (not near_ok or
-                                                       isinstance(u.insns[o].operands[0], (Mem, Reg))) or
+                    # A `dec R; jne` loop may call direct near and far functions too
+                    # (an outer loop over a voice's two operators, each written through
+                    # a far port routine), kept apart only up to UNROLL counts then
+                    near_ok = i.op != "loop" and (calls or not dec)
+                    direct = [o for o in body if u.insns[o].op in ("call", "callf")]
+                    if any(u.insns[o].op in ("int", "jmpf") or
+                           u.insns[o].op == "callf" and not (dec and calls) or
+                           u.insns[o].op in ("call", "callf") and (not near_ok or
+                                                                  isinstance(u.insns[o].operands[0], (Mem, Reg))) or
                            u.insns[o].op == "jmp" and isinstance(u.insns[o].operands[0], (Mem, Reg))
                            for o in body):
                         continue
+                    lim = UNROLL if dec and direct else DEC_UNROLL
                     for o in body:
                         if k not in self._unroll[(m[0], o)]:
                             self._unroll[(m[0], o)] += (k,)
+                        self._unroll_lim[(m[0], o, k)] = min(self._unroll_lim.get((m[0], o, k), lim), lim)
         return self._unroll.get(n, ())
 
     def heads(self):
@@ -1175,7 +1193,7 @@ class Handler:
         self.edges[ctx].add((callee, d))
         out = [(callee, target, entry)]
         if cont not in self.conts[callee]:
-            self.conts[callee].add(cont)
+            self.conts[callee][cont] = None
             out += [self.back(cont, r, callee) for r in self.exits[callee]]
         return out
 
@@ -1184,7 +1202,7 @@ class Handler:
         new = {k for k in offsets if k >= 0} - self.writes[ctx]
         if new and ctx[1] != "root":
             self.writes[ctx] |= new
-            self.grown.add(ctx)
+            self.grown[ctx] = None
 
     def back(self, cont, r, callee):
         """The caller's state after a return with callee exit state r: input
@@ -1262,7 +1280,7 @@ class Handler:
             return []
         exit_ = p.freeze()
         if exit_ not in self.exits[ctx]:
-            self.exits[ctx].add(exit_)
+            self.exits[ctx][exit_] = None
             return [self.back(c, exit_, ctx) for c in self.conts[ctx]]
         return []
 
