@@ -15,8 +15,10 @@ Seeds (all from annotations/ and the images, no traces): the MZ entry, every stu
 (the overlay's entry k), `entries.csv` (the sweep's start-up table, far pointers, the
 functions after a RETF, the driver entry tables, the interrupt handlers), `runtime.csv`,
 and the switch and traced targets of `indirect.csv`. Follows fall-through and direct
-near and far transfers; stops at returns and indirect jumps, and after a near call to a
-routine of `noreturn.csv`. A far target in a stub segment at an entry (20h + 5k) is the
+near and far transfers; stops at returns and indirect jumps, after a near call to a
+routine of `noreturn.csv`, and after an indirect near call whose `indirect.csv` targets
+(switch and traced, `(isr)` aside) are all `noreturn.csv` routines (a site without
+targets, or with any other, falls through). A far target in a stub segment at an entry (20h + 5k) is the
 overlay's entry k (`stub_calls` keeps the stub cell it goes through, emit.py); in a root code segment, the root; anything else (no literal far
 transfer in a driver; `jmp far FFFF:0000` in the root) is not followed. A start is
 reached with one CS; a seed without one takes the CS its runtime.csv row names, else
@@ -119,6 +121,18 @@ def seeds(mods: dict[str, M.Module], scope=None) -> list[tuple[str, int, str]]:
     return [s for s in out if s[0] in scope]
 
 
+def noreturn_calls(noreturn: set) -> set[tuple[str, int]]:
+    """indirect.csv sites whose targets (switch and traced, `(isr)` aside) are all
+    noreturn.csv routines: an indirect call there does not return."""
+    out = set()
+    for r in image.rows("indirect.csv"):
+        targets = [t for col in ("switch_targets", "traced_targets") for t in r[col].split()
+                   if t != "(isr)"]
+        if targets and all((t.split("+")[0], int(t.split("+")[1], 16)) in noreturn for t in targets):
+            out.add((r["module"], int(r["offset"], 16)))
+    return out
+
+
 class _Descent:
     def __init__(self, mods, scope):
         self.mods = mods
@@ -136,6 +150,7 @@ class _Descent:
         for (mod, lo, hi), forms in self.guards.items():
             self.units[mod].guards[lo] = (hi, forms)
         self.noreturn = {(r["module"], int(r["offset"], 16)) for r in image.rows("noreturn.csv")}
+        self.noreturn_calls = noreturn_calls(self.noreturn)
         # runtime.csv rows name their CS (seg_ip): a routine below a later root code
         # segment (a near target from it) runs with that segment's CS
         self.known_cs: dict[tuple[str, int], int] = {}
@@ -390,6 +405,8 @@ class _Descent:
                     return
             elif n.op in ("jmp", "jmpf"):
                 return
+            elif n.op == "call" and (mod, off) in self.noreturn_calls:
+                return  # an indirect near call of noreturn.csv routines only
             off += n.size
 
 

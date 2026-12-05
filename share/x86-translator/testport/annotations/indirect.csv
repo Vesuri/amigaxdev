@@ -1,0 +1,2 @@
+module,offset,instruction,executed,switch_targets,traced_targets
+TP.EXE,0x00076,call word ptr [0x6],1,,TP.EXE+0x0007f

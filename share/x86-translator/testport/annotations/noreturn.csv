@@ -1,0 +1,2 @@
+module,offset,name,evidence
+TP.EXE,0x0007f,quit,"INT 21h AH=4Ch, then hlt (tools/tp_build.py)"

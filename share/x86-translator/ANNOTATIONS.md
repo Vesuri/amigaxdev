@@ -166,8 +166,8 @@ of every generated file.
 | `modules.csv` | module, tag, driver_seg | every module in scope: its label tag (`TAG_OFFSET` labels), and a loaded driver's run-time paragraph above the load segment (empty: not a driver) |
 | `entries.csv` | module, offset, reason | seeds of the descent: the start-up table, far pointers, functions after a RETF, driver entry tables. Reason `interrupt handler` marks a handler: each must be in `irq-handlers.csv` |
 | `runtime.csv` | module, offset, seg_ip, name | seeds with their CS (`seg_ip` SSSS:IIII must match the offset). Name `ZeroDivision` is the guest's INT 00h handler, where a divide error continues |
-| `indirect.csv` | module, offset, switch_targets, traced_targets | targets of indirect transfers: space-separated `MODULE+OFFSET`; `(isr)` after a target marks an interrupt handler the trace entered there. Unlisted sites stop (`rt_stop_unknown`) |
-| `noreturn.csv` | module, offset | routines a call never returns from (flow stops after the call) |
+| `indirect.csv` | module, offset, switch_targets, traced_targets | targets of indirect transfers: space-separated `MODULE+OFFSET`; `(isr)` after a target marks an interrupt handler the trace entered there. Unlisted sites stop (`rt_stop_unknown`). An indirect near call whose targets are all `noreturn.csv` routines has no fall-through |
+| `noreturn.csv` | module, offset | routines a call never returns from: flow stops after a direct call of one, and after an indirect near call whose `indirect.csv` targets are all such routines |
 | `jump-returns.csv` | module, offset | indirect near JMPs that are near returns through a saved IP |
 | `push-calls.csv` | module, offset | direct near calls that push a continuation |
 | `far-jumps.csv` | module, offset | RETFs that are far jumps (push seg/push off/retf) |

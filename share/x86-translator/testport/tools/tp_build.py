@@ -7,12 +7,17 @@ Layout (image offsets; link paragraph = offset / 16):
 - 0000h code segment 0000: start-up, the main loop and the two hardware handlers;
 - 0100h code segment 0010: a far routine;
 - 0200h data segment 0020 (DSEG): the tick count (+0), the last scan code (+2), the far
-  routine's counter (+4);
+  routine's counter (+4), the exit routine's offset (+6);
 - 0300h stack segment 0030, 256 bytes.
 
 The program installs its INT 08h (IRQ0) and INT 09h handlers with INT 21h AH=25h, sets
 mode 13h, fills the first row of A000h with REP STOSB, then loops ten times through a
 near call (a store to A000h at the tick count) and a far call, waits for a key and exits.
+After the handlers: an exit path (an entries.csv seed) that calls the exit routine
+through the word at DSEG:0006 (`push ax; push cs; call word ptr [6]`, indirect.csv; the
+routine is in noreturn.csv), a padding byte (B8h: as code, `mov ax,imm16` over the next
+start), then a far routine entered at the next offset (an entries.csv seed), and the
+exit routine.
 """
 
 from __future__ import annotations
@@ -118,6 +123,15 @@ def main_code() -> Asm:
     a.raw(0xA2, 0x02, 0x00)                     # mov [2],al
     a.raw(0xB0, 0x20, 0xE6, 0x20)
     a.raw(0x1F, 0x58, 0xCF)
+    a.at("leave")                               # the exit path
+    a.raw(0x50, 0x0E)                           # push ax; push cs
+    a.raw(0xFF, 0x16, 0x06, 0x00)               # call word ptr [6]: the exit routine
+    a.raw(0xB8)                                 # padding (never runs)
+    a.at("after")                               # a far routine at the next offset
+    a.raw(0xA1, 0x04, 0x00, 0xCB)               # mov ax,[4]; retf
+    a.at("quit")                                # the exit routine: no return
+    a.raw(0xB8, 0x00, 0x4C, 0xCD, 0x21)         # mov ax,4C00h; int 21h
+    a.raw(0xF4)                                 # hlt (not reached)
     return a
 
 
@@ -144,6 +158,7 @@ def image() -> tuple[bytes, list[int]]:
     img[:len(code)] = code
     fc = f.done()
     img[FSEG * 16:FSEG * 16 + len(fc)] = fc
+    struct.pack_into("<H", img, DSEG * 16 + 6, m.labels["quit"])   # the exit routine's offset
     return bytes(img), m.relocs + f.relocs
 
 

@@ -446,6 +446,7 @@ def main(argv: list[str]) -> int:
                                   ("badlineage", "badlineage", "no lineage_b module"),
                                   ("thunks", "thunks", "implemented by lineage_b"),
                                   ("plink", "plink", "implemented by lineage_b"),
+                                  ("noreturn", "noreturn", "start inside"),
                                   ("noannotation", "", "a required annotation file is missing")):
             w = export(base, f"plant-{name}", plant)
             if name == "noannotation":
