@@ -1471,6 +1471,72 @@ static void test_exepack(void)
 }
 #endif
 
+#if RT_PIT_UNLATCHED
+/* RT_PIT_UNLATCHED: counter reads with no latch command take the live count's bytes lo, hi
+ * alternating (the measured use: channel 0 at 43h=36h, divisor 2000h, then 40h, 40h, 42h,
+ * 42h; channel 2 never programmed, its count frozen); a latch interleaved with them wins
+ * and shares the read flip-flop, a second latch is ignored, a control word resets the
+ * flip-flop and drops the latch; access 1 and 2 read one byte; the timer 2 gate stops. */
+static void test_unlatched(void)
+{
+    start();
+    out8(0x43, 0x36);
+    out8(0x40, 0x00);
+    out8(0x40, 0x20);
+    CHECK_EQ(rt_pit_divisor, 0x2000);
+    pit_now[0] = 0x1234;
+    pit_now[2] = 0xabcd;        /* gate off: the platform's held count */
+    CHECK_EQ(in8(0x40), 0x34);
+    pit_now[0] = 0x1100;        /* the count runs on between the two reads */
+    CHECK_EQ(in8(0x40), 0x11);
+    CHECK_EQ(in8(0x42), 0xcd);  /* unprogrammed: lo/hi from the reset flip-flop */
+    CHECK_EQ(in8(0x42), 0xab);
+    CHECK_EQ(in8(0x42), 0xcd);
+    CHECK_EQ(in8(0x42), 0xab);
+    /* A latch after a live low byte: its high byte, then its low, then the live count's. */
+    pit_now[0] = 0x5678;
+    CHECK_EQ(in8(0x40), 0x78);
+    out8(0x43, 0x00);
+    pit_now[0] = 0x0102;
+    CHECK_EQ(in8(0x40), 0x56);
+    CHECK_EQ(in8(0x40), 0x78);
+    CHECK_EQ(in8(0x40), 0x01);  /* the live high byte, */
+    CHECK_EQ(in8(0x40), 0x02);
+    CHECK_EQ(in8(0x40), 0x01);  /* the flip-flop back at the low byte */
+    /* A latch at the low byte; a second one before it is read is ignored. */
+    pit_now[0] = 0x4321;
+    out8(0x43, 0x00);
+    pit_now[0] = 0x1111;
+    out8(0x43, 0x00);
+    CHECK_EQ(in8(0x40), 0x21);
+    CHECK_EQ(in8(0x40), 0x43);
+    CHECK_EQ(in8(0x40), 0x11);
+    /* A control word resets the flip-flop and drops a latch not read. */
+    pit_now[0] = 0x2468;
+    out8(0x43, 0x00);
+    out8(0x43, 0x36);
+    pit_now[0] = 0x1357;
+    CHECK_EQ(in8(0x40), 0x57);
+    CHECK_EQ(in8(0x40), 0x13);
+    /* Access 1 and 2: one byte per read, latched or live. */
+    out8(0x43, 0x90);
+    CHECK_EQ(in8(0x42), 0xcd);
+    CHECK_EQ(in8(0x42), 0xcd);
+    out8(0x43, 0x80);
+    pit_now[2] = 0x5a5a;
+    CHECK_EQ(in8(0x42), 0xcd);
+    CHECK_EQ(in8(0x42), 0x5a);
+    out8(0x43, 0xa0);
+    pit_now[2] = 0xa55a;
+    CHECK_EQ(in8(0x42), 0xa5);
+    CHECK_EQ(in8(0x42), 0xa5);
+    /* Channel 2's gate on (61h bit 0) stops where it is set. */
+    CHECK_EQ(in8(0x61) & 0x21, 0x20);
+    STOPS(out8(0x61, 0x01));
+    puts("unlatched: live count lo/hi alternating, a latch wins and shares the flip-flop, the gate stops");
+}
+#endif
+
 static const struct { const char *name; void (*run)(void); } tests[] = {
     {"exec", test_exec}, {"pit", test_pit}, {"irq0", test_irq0}, {"kbc", test_kbc},
     {"gameport", test_gameport}, {"opl", test_opl}, {"dac", test_dac},
@@ -1491,6 +1557,9 @@ static const struct { const char *name; void (*run)(void); } tests[] = {
 #endif
 #if RT_EXEC_EXEPACK
     {"exepack", test_exepack},
+#endif
+#if RT_PIT_UNLATCHED
+    {"unlatched", test_unlatched},
 #endif
 };
 

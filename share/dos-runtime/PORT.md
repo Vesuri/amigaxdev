@@ -98,6 +98,7 @@ Each is 0 or 1; an option at 0 compiles to nothing.
 | `RT_DEV_SLAVE_PIC` | the slave PIC's mask at A1h, a change stops | A1h stops |
 | `RT_PIT_LATCHES` | PIT counter latches (control word access 0) and the reads of a latched count | a latch command stops |
 | `RT_PIT_LATCH_ANY` | *needs RT_PIT_LATCHES*: counter latch reads of channels 0-2 (`plat_pit_count(ch)`) | a latch of channel 1 or 2 stops |
+| `RT_PIT_UNLATCHED` | a counter read (channels 0-2) with no latch pending answers the next byte of the live count, `RT_PIT_LATCH_COUNT(ch)` (whatever count the platform holds; frozen while a gate is off), per the channel's access mode: lo, hi, or lo/hi by an 8254 read flip-flop per channel (lo first), apart from the write toggle, shared by latched and unlatched reads and reset by a control word. A pending latch's bytes win (taken after a live low byte, the latch answers its high byte, then its low); a second latch before they are read is ignored; a control word drops it. A channel never programmed reads lo/hi. Channel 2 with its gate on is refused where the gate is set: `RT_DEV_PORT61` stops on 61h bit 0, without it every 61h write stops | a read without a latch stops |
 | `RT_OPL_ADLIB` | the OPL2 at the AdLib's 388h/389h | at the Sound Blaster's 228h/229h |
 | `RT_DEV_OPL_TIMERS` | the OPL2 timers (register 4) and the status port at `RT_OPL_BASE` | the status port stops |
 | `RT_DEV_DSP` | the Sound Blaster DSP at 22xh, 8237 channel 1, IRQ 7 | 22xh and the DMA ports stop |
@@ -272,7 +273,7 @@ needed only with its option:
 | Function | Needed with |
 |---|---|
 | `plat_make_dir` | `RT_DOS_MAKE_DIR` |
-| `plat_pit_count` | any PIT latch read |
+| `plat_pit_count` | any PIT latch read; with `RT_PIT_UNLATCHED` any PIT counter read |
 | `plat_dsp_status` | `RT_DEV_DSP` or `RT_DEV_OPL_TIMERS` (the status port's timing) |
 | `plat_sb_block`, `plat_sb_halt` | `RT_DEV_DSP` without `RT_DSP_CARD` |
 | `plat_sb_block` (answering whether the block before it was dropped unposted), `plat_sb_pause`, `plat_sb_irq` | `RT_DSP_CARD` |
@@ -284,7 +285,7 @@ Optional C hooks, defined in `port_config.h` (`port.h` gives the defaults):
 | Macro | Meaning | Default |
 |---|---|---|
 | `RT_FILE_READ_HOOK(p, n)` | sees every block the runtime reads from the game's files (the executable's header, image and relocations, INT 21h AH=3Fh), in file order, before it reaches guest memory | nothing |
-| `RT_PIT_LATCH_COUNT(ch)` | a latched PIT count | `plat_pit_count(ch)` |
+| `RT_PIT_LATCH_COUNT(ch)` | a latched PIT count; with `RT_PIT_UNLATCHED` also the count an unlatched read takes its byte from | `plat_pit_count(ch)` |
 | `RT_COMMAND_TAIL_HOOK(t)` | *with RT_COMMAND_TAIL*: adjusts the port's `command_tail` `t` at start, before the PSP takes it (arguments from the platform's choices) | nothing |
 | `RT_OVERLAY_RECORD_BYTES`, `RT_OVERLAY_RESIDENT(a)` | *with RT_OVERLAYS_PLINK*: the overlay records' size, and the resident flag of the record at linear `a` | 16 bytes; `rd16(a) & 8000h` (the flags word's bit 15) |
 

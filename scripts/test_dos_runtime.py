@@ -64,6 +64,14 @@ A fifth build, the example with an EXEPACK root (RT_EXEC_EXEPACK), runs:
   fixups in two relocation sections, the stub left at the load segment + dest_len with
   mem_start and real_CS set, the exit registers and FLAGS; a plain MZ root stops.
 
+A sixth build, the example with counter reads without a latch (RT_PIT_UNLATCHED), runs:
+
+- unlatched: channel 0 at a 2000h divisor and channel 2 never programmed read lo, hi
+  alternating from the live count with no latch command; a latch after a live low byte
+  answers its high byte, then its low (the flip-flop shared); a second latch ignored, a
+  control word resetting the flip-flop and dropping the latch; access 1 and 2 one byte
+  each; channel 2's gate on (61h bit 0) stops.
+
 The files test also checks IOCTL 07h of a file (RT_DOS_STATUS_FILES), AH=0Eh
 (RT_DOS_SELECT_DRIVE) and AH=2Ah (RT_DOS_GET_DATE).
 
@@ -105,6 +113,8 @@ TESTS_DSP = ("dsp",)
 TESTS_EMS = ("emm",)
 # Run in a fifth build, the example with an EXEPACK root (EXEPACK below).
 TESTS_EXEPACK = ("exepack",)
+# Run in a sixth build, the example with counter reads without a latch (UNLATCHED below).
+TESTS_UNLATCHED = ("unlatched",)
 M68K_CC = os.environ.get("M68K_CC", str(Path.home() / ".local/opt/bin/m68k-amiga-elf-gcc"))
 M68K_OBJDUMP = M68K_CC[:-3] + "objdump" if M68K_CC.endswith("gcc") else "m68k-amiga-elf-objdump"
 
@@ -202,6 +212,10 @@ PLANTS = [
     ("machine.c", "skip = head == 18 ? rd16(h + 14) : 1;", "skip = 1;", "exepack"),
     ("machine.c", "rt_r.cx = 0; rt_r.dx = 0xf000;", "rt_r.cx = 0; rt_r.dx = 0;", "exepack"),
     ("machine.c", "| (p ? 0x04 : 0) |", "| (p ? 0 : 0) |", "exepack"),
+    ("ports.c", "        pit_read_high[ch] ^= 1;\n", "", "unlatched"),
+    ("ports.c", "    if (pit_latch_left[ch]) {\n        --pit_latch_left[ch];\n        count = pit_latched[ch];",
+     "    if (0) {\n        --pit_latch_left[ch];\n        count = pit_latched[ch];", "unlatched"),
+    ("ports.c", "            return;     /* a second latch", "            ;     /* a second latch", "unlatched"),
 ]
 
 # Profile variants: (name, extra cc flags, {option: value} over the example's port_config.h,
@@ -218,12 +232,15 @@ EMS_CONSTANTS = ["#define RT_EMS_PAGES 0x0040u", "#define RT_EMS_DRIVER_SEG 0xc4
 EMS = {"RT_EMS": "1", "RT_DOS_EMM_DEVICE": "1"}
 # An EXEPACK root over the example (the fifth build's profile).
 EXEPACK = {"RT_EXEC_EXEPACK": "1"}
+# Counter reads without a latch over the example (the sixth build's profile).
+UNLATCHED = {"RT_PIT_UNLATCHED": "1"}
 # The segment window's frames (RT_VRAM_WINDOW: no graphics driver) over the example.
 VRAM_WINDOW = {"RT_VRAM_WINDOW": "1", "RT_VRAM_STRAY_AT": "0", "RT_PRESENT_WINDOW": "1", "RT_FRAME_MOUSE_POLL": "1",
           "RT_FRAME_DRAWN": "0", "RT_FRAME_UNFLIPPED_FIELDS": "0", "RT_PALETTE_ROWS": "0"}
 # The profile (overrides, appended lines) of each test's build.
 PROFILE_OF = dict([(t, (EGA, [])) for t in TESTS_EGA] + [(t, (DSP, [])) for t in TESTS_DSP] +
-                  [(t, (EMS, EMS_CONSTANTS)) for t in TESTS_EMS] + [(t, (EXEPACK, [])) for t in TESTS_EXEPACK])
+                  [(t, (EMS, EMS_CONSTANTS)) for t in TESTS_EMS] + [(t, (EXEPACK, [])) for t in TESTS_EXEPACK] +
+                  [(t, (UNLATCHED, [])) for t in TESTS_UNLATCHED])
 VARIANTS = [
     ("example", [], {}, [], True),
     ("example sync", ["-DPORT_SYNC"], {}, [], True),
@@ -236,7 +253,7 @@ VARIANTS = [
       "RT_DEV_SLAVE_PIC": "1", "RT_DOS_DISK_FREE": "1", "RT_DOS_MAKE_DIR": "1",
       "RT_DOS_WRITE_STRING": "1", "RT_INT02_IRET": "1", "RT_PIT_LATCH_ANY": "0",
       "RT_GAMEPORT_TICKED": "0", "RT_INT20_EXIT": "0", "RT_DOS_GET_DRIVE": "0",
-      "RT_DOS_FREE_MEM": "0", "RT_EXEC_EXEPACK": "1"},
+      "RT_DOS_FREE_MEM": "0", "RT_EXEC_EXEPACK": "1", "RT_PIT_UNLATCHED": "1"},
      ["#define RT_EMS_PAGES 0x0040u", "#define RT_EMS_DRIVER_SEG 0xc400", "#define RT_PIC_MASK2 0x2c",
       "#define RT_DRIVE_FREE_CLUSTERS 0xf000"], True),
     ("the EMS model with guards and the fast INT 67h, the window present", [],
@@ -278,6 +295,7 @@ VARIANTS = [
     ("the card's DSP model with the owed ends", [], {"RT_DEV_DSP": "1", "RT_DSP_CARD": "1"}, [], False),
     ("the proved IRQ0 handler, vectors to the DOS top, the frame bench off, a resume", ["-DRT_RESUME"],
      {"RT_ASYNC_HANDLER_TABLE": "1", "RT_GUEST_VECTOR_TOP": "1", "RT_BENCH": "0", "RT_EMS": "1",
+      "RT_PIT_UNLATCHED": "1",
       "RT_EMS_GUARDS": "1", "RT_EMS_MERGED_ALIASES": "1", "RT_EMS_SAVE_MAP": "0", "RT_OVERLAYS_PLINK": "1"},
      ["#define RT_EMS_PAGES 0x0040u", "#define RT_EMS_DRIVER_SEG 0xc400", "#define RT_EMS_STORE_PAGES 16",
       "#define RT_RESUME_TAG \"TEST\"", "#define RT_RESUME_PORT_FIELDS",
@@ -326,6 +344,8 @@ VARIANTS = [
     ("the directory entries with the found directories", [], {"RT_DOS_DIR_ENTRIES": "1"}, [], False),
     ("dot paths without the current directory", [], {"RT_DOS_CURRENT_DIR": "0"}, [], False),
     ("an option against its dependency", [], {"RT_PIT_LATCHES": "0"}, [], False),
+    ("counter reads without a latch, no latches, sync", ["-DPORT_SYNC"],
+     {"RT_PIT_LATCHES": "0", "RT_PIT_LATCH_ANY": "0", "RT_PIT_UNLATCHED": "1"}, [], True),
     ("a path option without the game directory", [], {"RT_DOS_GAME_DIR": "0"}, [], False),
     ("no devices", [],
      {"RT_DEV_KBC": "0", "RT_IRQ1_GUEST": "0", "RT_DEV_PORT61": "0", "RT_DEV_GAMEPORT": "0",
@@ -524,13 +544,26 @@ def main(argv: list[str]) -> int:
         listed = run([str(exepack_binary)]).stdout.split()
         if tuple(listed) != TESTS + TESTS_EXEPACK:
             failed.append(f"the EXEPACK build lists {listed}, the script {list(TESTS + TESTS_EXEPACK)}")
+        unlatched_port = work / "unlatched-port"
+        shutil.copytree(TREE / "example-port", unlatched_port)
+        (unlatched_port / "port_config.h").write_text(port_config(UNLATCHED, []))
+        unlatched_binary = work / "t-unlatched"
+        err = build(TREE, unlatched_binary, unlatched_port)
+        if err:
+            print(err)
+            return 1
+        listed = run([str(unlatched_binary)]).stdout.split()
+        if tuple(listed) != TESTS + TESTS_UNLATCHED:
+            failed.append(f"the unlatched build lists {listed}, the script {list(TESTS + TESTS_UNLATCHED)}")
 
         def binary_of(n: str) -> Path:
             return (ega_binary if n in TESTS_EGA else dsp_binary if n in TESTS_DSP
-                    else ems_binary if n in TESTS_EMS else exepack_binary if n in TESTS_EXEPACK else binary)
+                    else ems_binary if n in TESTS_EMS else exepack_binary if n in TESTS_EXEPACK
+                    else unlatched_binary if n in TESTS_UNLATCHED else binary)
         with ThreadPoolExecutor(JOBS) as pool:
             results = list(pool.map(lambda n: (n, run_test(binary_of(n), n, work)),
-                                    TESTS + TESTS_EGA + TESTS_DSP + TESTS_EMS + TESTS_EXEPACK))
+                                    TESTS + TESTS_EGA + TESTS_DSP + TESTS_EMS + TESTS_EXEPACK +
+                                    TESTS_UNLATCHED))
             for name, r in results:
                 if r.returncode:
                     failed.append(f"{name}: {(r.stdout + r.stderr).strip()}")

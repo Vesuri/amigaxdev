@@ -153,6 +153,17 @@
  *                        of a latched count; otherwise a latch command stops
  * RT_PIT_LATCH_ANY       counter latch reads on PIT channels 0-2 (otherwise channel 0 only;
  *                        a latch of another stops; needs RT_PIT_LATCHES)
+ * RT_PIT_UNLATCHED       a counter read of channel 0-2 with no latch pending answers the
+ *                        next byte of the live count (RT_PIT_LATCH_COUNT(ch), the
+ *                        platform's held count: frozen while a gate is off) per the
+ *                        channel's access mode; an 8254 read flip-flop per channel (lo
+ *                        first) shared by latched and unlatched reads, reset by a control
+ *                        word; a pending latch's bytes win, a second latch before they are
+ *                        read is ignored, a control word drops it; a channel never
+ *                        programmed reads lo/hi. Channel 2 with its gate on (61h bit 0) is
+ *                        refused where the gate is set: RT_DEV_PORT61 stops on bit 0 and
+ *                        without it every 61h write stops. Otherwise a read without a latch
+ *                        stops
  * RT_OPL_ADLIB           the OPL2 at the AdLib's 388h/389h (otherwise the Sound Blaster's
  *                        228h/229h); RT_OPL_BASE is the index port
  * RT_DEV_OPL_TIMERS      the OPL2 timers and the status port (RT_OPL_BASE)
@@ -440,7 +451,7 @@
     !defined(RT_MOUSE_SET_POSITION) || !defined(RT_EMS_MAP_COPY) || !defined(RT_STATICS_ALIGNED) || \
     !defined(RT_DOS_GAME_DIR) || !defined(RT_DOS_RESIZE_JOIN) || !defined(RT_DOS_GET_DTA) || \
     !defined(RT_DOS_BREAK_FLAG) || !defined(RT_COMMAND_TAIL) || !defined(RT_EXEC_WHOLE_PAGES) || \
-    !defined(RT_EXEC_BUFFERED) || !defined(RT_EXEC_EXEPACK) || !defined(RT_BIOS_DATA) || !defined(RT_BIOS_CONFIG) || \
+    !defined(RT_EXEC_BUFFERED) || !defined(RT_EXEC_EXEPACK) || !defined(RT_PIT_UNLATCHED) || !defined(RT_BIOS_DATA) || !defined(RT_BIOS_CONFIG) || \
     !defined(RT_INT1A_TICKS) || !defined(RT_KEY_DRAIN_FIRST) || !defined(RT_IRQ_HOLD) || \
     !defined(RT_OVERLAYS_PLINK) || !defined(RT_FAR_RETURN_REDIRECT) || !defined(RT_VRAM_STRAY_AT) || \
     !defined(RT_SHORT_BRANCHES) || !defined(RT_PRESENT_PATCH) || !defined(RT_PALETTE_ROWS) || \
@@ -588,8 +599,9 @@
  *                          executable's header, image and relocations, INT 21h AH=3Fh) in
  *                          file order, before it reaches guest memory (a port's effect
  *                          capture keys on the bytes); default: nothing
- * RT_PIT_LATCH_COUNT(ch)   a latched PIT count; default plat_pit_count(ch) (a port's effect
- *                          capture may answer its own)
+ * RT_PIT_LATCH_COUNT(ch)   a latched PIT count (with RT_PIT_UNLATCHED also the count an
+ *                          unlatched read takes its byte from); default plat_pit_count(ch)
+ *                          (a port's effect capture may answer its own)
  * RT_COMMAND_TAIL_HOOK(t)  with RT_COMMAND_TAIL: adjusts the port's command_tail t at start,
  *                          before the PSP takes it (arguments from the platform's choices);
  *                          default: nothing

@@ -30,6 +30,12 @@ int rt_pic_masked(uint8_t irq)
  * and the lo/hi toggle; channel 0's reload (0 = 65536) sets the tick rate.
  * BIOS start state: all channels lo/hi. */
 static uint8_t pit_access[3] = {3, 3, 3}, pit_high[3];
+#if RT_PIT_UNLATCHED
+/* The 8254's read flip-flop per channel (1: the next byte read in access 3 is
+ * the high one), apart from the write toggle pit_high: reads and writes of a
+ * channel may interleave. Latched and unlatched reads share it. */
+static uint8_t pit_read_high[3];
+#endif
 #if RT_PIT_LATCHES
 /* Counter latch (control word access 0): the count plat_pit_count gave and
  * the bytes of it still to read (2 lo/hi, 1 for access 1 or 2): channel 0
@@ -145,6 +151,11 @@ static void pit_control(uint8_t v)
             rt_stop("PIT latch of another channel than 0", v, 0);
         }
 #endif
+#if RT_PIT_UNLATCHED
+        if (pit_latch_left[ch]) {
+            return;     /* a second latch before the first is read: ignored (8254) */
+        }
+#endif
         pit_latched[ch] = RT_PIT_LATCH_COUNT(ch);
         pit_latch_left[ch] = pit_access[ch] == 3 ? 2 : 1;
         return;
@@ -152,6 +163,12 @@ static void pit_control(uint8_t v)
 #endif
     pit_access[ch] = access;
     pit_high[ch] = 0;
+#if RT_PIT_UNLATCHED
+    pit_read_high[ch] = 0;      /* a control word resets the read flip-flop */
+#if RT_PIT_LATCHES
+    pit_latch_left[ch] = 0;     /* and drops a latch not yet read */
+#endif
+#endif
 }
 
 static void pit_data(uint8_t ch, uint8_t v)
@@ -585,7 +602,35 @@ static void dma_out(uint16_t port, uint8_t v)
 }
 #endif
 
+#if RT_PIT_UNLATCHED
+/* A counter read: the next byte of a pending latch's count, otherwise of the live
+ * count (RT_PIT_LATCH_COUNT: what the platform holds, frozen while the gate is off).
+ * Access 1 the low byte, 2 the high, 3 the byte the read flip-flop names, which
+ * toggles on every read, latched or not: a latch taken after the low byte of a
+ * live count answers its high byte, then its low (the 8254's two reads). A
+ * channel 2 gate is never on here: port 61h's bit 0 stops where it is set
+ * (p61_out; without RT_DEV_PORT61 every 61h write stops). */
+static uint8_t pit_read(uint8_t ch)
+{
+    uint8_t access = pit_access[ch];
+    int high = access == 2 || (access == 3 && pit_read_high[ch]);
+    if (access == 3) {
+        pit_read_high[ch] ^= 1;
+    }
+    uint16_t count;
 #if RT_PIT_LATCHES
+    if (pit_latch_left[ch]) {
+        --pit_latch_left[ch];
+        count = pit_latched[ch];
+    } else {
+        count = RT_PIT_LATCH_COUNT(ch);
+    }
+#else
+    count = RT_PIT_LATCH_COUNT(ch);
+#endif
+    return (uint8_t)(high ? count >> 8 : count);
+}
+#elif RT_PIT_LATCHES
 /* A counter read: the latched count's next byte (lo first in access 3). */
 static uint8_t pit_read(uint8_t ch)
 {
@@ -697,7 +742,7 @@ uint32_t rt_port_in(uint32_t port, uint32_t width)
 #if RT_DEV_PORT61
         case 0x61: return p61_in();
 #endif
-#if RT_PIT_LATCHES
+#if RT_PIT_LATCHES || RT_PIT_UNLATCHED
         case 0x40: case 0x41: case 0x42: return pit_read((uint8_t)(port - 0x40));
 #endif
 #if RT_DEV_DAC
@@ -847,6 +892,9 @@ int rt_ports_fields(rt_field_fn *f, void *ctx, int saving)
 #if RT_PIT_LATCHES
     f(ctx, "ports.pit_latched", pit_latched, sizeof pit_latched);
     f(ctx, "ports.pit_latch_left", pit_latch_left, sizeof pit_latch_left);
+#endif
+#if RT_PIT_UNLATCHED
+    f(ctx, "ports.pit_read_high", pit_read_high, sizeof pit_read_high);
 #endif
     f(ctx, "ports.pit_divisor", &rt_pit_divisor, sizeof rt_pit_divisor);
     f(ctx, "ports.opl_index", &rt_opl_index, sizeof rt_opl_index);

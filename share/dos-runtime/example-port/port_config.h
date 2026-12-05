@@ -161,6 +161,7 @@
 #define RT_VRAM_STRAY_AT 1
 #define RT_SHORT_BRANCHES 0
 #define RT_PIT_LATCHES 1
+#define RT_PIT_UNLATCHED 0         /* a counter read without a latch stops; 1: the live count */
 #define RT_DEV_DAC 1
 #define RT_DEV_EGA 0
 #define RT_KEY_READS 1
