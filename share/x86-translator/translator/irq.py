@@ -196,6 +196,8 @@ EMS_HANDLER = {0x44: "map a page", 0x47: "save the page map", 0x48: "restore the
 # INT 16h in a handler (the keyboard hook drains the BIOS buffer): rt_int16
 KEY_HANDLER = {0x00: "read a key", 0x01: "check for a key"}
 SIGNATURES = 64                      # signatures per context and instruction before joining
+INDEX_ENDS = {0xFF, 0x1FF, 0x3FF, 0xFFF}    # widening's upper steps below 7FFFh: a byte, a
+                                            # byte index scaled to words or dwords, 4K
 WIDEN = 6                            # joins that change a loop head's state before widening (4x elsewhere)
 STATES = 400_000                     # handler states (context, instruction, signature) at most
 WINDOW = 0x40                        # caller stack bytes above a callee's return address it sees
@@ -217,7 +219,8 @@ class Violation(Exception):
 def bounds() -> dict[tuple[str, int, int], tuple[int, int, int]]:
     """(class, first, width) -> (lo, hi, last): every element at first..last (a
     variable, or `first-last` a table of bytes or of words, `last` its last byte)
-    holds lo..hi; a load that lies inside takes the bound (in a word table, one
+    holds lo..hi (with an `except` sentinel next to it, the interval holding both:
+    FFh or 0..8 is -1..8); a load that lies inside takes the bound (in a word table, one
     starting at an element: the monitor checks the alignment)."""
     out = {}
     for r in image.rows("irq-bounds.csv"):
@@ -227,8 +230,17 @@ def bounds() -> dict[tuple[str, int, int], tuple[int, int, int]]:
         w = int(r["width"])
         if last and (w not in (8, 16) or w == 16 and (int(last, 16) - int(first, 16)) % 2 != 1):
             raise Violation(f"irq-bounds.csv: table {r['class']}:{r['variable']} of {w}-bit elements")
-        out[(r["class"], int(first, 16), w)] = (int(r["lo"], 16), int(r["hi"], 16),
-                                               int(last or first, 16))
+        lo, hi = int(r["lo"], 16), int(r["hi"], 16)
+        if (r.get("except") or "").strip():     # a sentinel, else lo..hi: as one interval
+            x = int(r["except"], 16)
+            if x == hi + 1 and hi + 1 <= mask(w):
+                hi = x
+            elif x == mask(w) and lo == 0:
+                lo = -1     # FFh (FFFFh) or 0..hi: the signed interval -1..hi
+            else:
+                raise Violation(f"irq-bounds.csv: {r['class']}:{r['variable']} except {r['except']}: "
+                                f"not next to {r['lo']}..{r['hi']} (FFh or FFFFh below 0, or hi+1)")
+        out[(r["class"], int(first, 16), w)] = (lo, hi, int(last or first, 16))
     return out
 
 
@@ -708,8 +720,8 @@ def seg_join(a, b):
 
 def widen(o, v, th=()):
     """v widened from o: a range bound that grew goes to the next threshold (th:
-    the compare constants near a loop head), a byte's end (FFh), the end of the
-    signed positive half, then the end; a lower bound that fell, to the next of the
+    the compare constants near a loop head), the next index size's end (INDEX_ENDS:
+    FFh, 1FFh, 3FFh, FFFh), the end of the signed positive half, then the end; a lower bound that fell, to the next of the
     thresholds, 0, -1, -80h and -100h (a sign-extended byte; a word whose high byte is
     FFh: irq_signed_bytes), then -8000h."""
     if v[0] == "in":
@@ -732,7 +744,7 @@ def widen(o, v, th=()):
     lo = old[0] if v[1] >= old[0] else \
         max((t for t in set(th) | low if t <= v[1]), default=-0x8000)
     hi = old[1] if v[2] <= old[1] else \
-        min(t for t in set(th) | {0xFF, 0x7FFF, 0xFFFF} if t >= v[2])
+        min(t for t in set(th) | INDEX_ENDS | {0x7FFF, 0xFFFF} if t >= v[2])
     return mk(lo, hi, 16)
 
 
@@ -1124,9 +1136,10 @@ class Handler:
             # A constant-address fact (a number or a segment) enters the callee: its
             # DS is the caller's, and the callee's own stores and register writes kill
             # it as anywhere (a reload of a word the caller just stored keeps its bound)
+            # (a fact through a base or index register too: the callee's registers
+            # are the caller's at entry, and a write of one kills it)
             for k, (w, v) in q.slots.items():
-                if k >= FACT and not (FACT_FORM[k][1] or FACT_FORM[k][2]) and \
-                        raw(v)[0] in ("c", "r", "b", "s", "sd"):
+                if k >= FACT and raw(v)[0] in ("c", "r", "b", "s", "sd"):
                     slots[k] = (w, raw(v))
         slots[0] = (16, ("ret", "ip"))
         if far or borland:
@@ -1187,8 +1200,7 @@ class Handler:
             # The callee's constant-address facts at its return hold (its stores and
             # register writes killed the others): the caller's now, over the caller's own
             for k, (w, v) in e.slots.items():
-                if k >= FACT and not (FACT_FORM[k][1] or FACT_FORM[k][2]) and \
-                        raw(v)[0] in ("c", "r", "b", "s", "sd"):
+                if k >= FACT and raw(v)[0] in ("c", "r", "b", "s", "sd"):
                     slots[k] = (w, raw(v))
         if cctx[1] == "root" and V("irq_kept_facts") and not V("irq_call_facts"):
             # A constant-address fact in a module class outlives a call from the handler
@@ -1485,7 +1497,7 @@ class Handler:
                 if (lo2, hi2) != (lo, hi):
                     whole = (reg, mk(lo2, hi2, 16))
         if whole is not None:
-            ok = self.narrow_value(n, q, la, x, w, cc, b)
+            ok = self.narrow_value(n, q, la, x, w, cc, b, a)
             self.loc_put(n, q, ("reg", whole[0]), whole[1])
             return ok
         return self.narrow_value(n, q, la, x, w, cc, b, a)
@@ -1520,8 +1532,15 @@ class Handler:
         if got is not None:
             self.loc_put(n, q, la, got)
             src = self.loaded_from(self._prev[n], q, a) if la[0] == "reg" and a is not None else None
+            if src is not None and src[1] >= FACT:
+                # memory: only a bounded variable's bytes (irq-bounds.csv: an `except`
+                # sentinel's not-equal edge); a fact per compare elsewhere grows loop
+                # states, which then widen sooner
+                mb = self.mem_bound(q, src)
+                src = src if mb is not None else None
             if src is not None:     # the slot the register was just loaded from, too
-                got2 = bound(self.loc_get(q, src)[0] or x, w, cc, y)
+                got2 = bound(self.loc_get(q, src)[0] or (mb if src[1] >= FACT else None) or x,
+                             w, cc, y)
                 if got2 is False:
                     return False
                 if got2 is not None:
@@ -1544,17 +1563,55 @@ class Handler:
         got = bound_of(self.bounds, next(iter(seg[1])), o.disp, o.disp + o.width // 8 - 1, o.width)
         return mk(*got, o.width) if got else None
 
+    def mem_bound(self, q, loc):
+        """The irq-bounds.csv bound of the memory fact location loc's bytes (its
+        segment one class, its address registers bounded), else None."""
+        if loc[0] != "slot" or loc[1] < FACT:
+            return None
+        sr, base, index, disp, w = FACT_FORM[loc[1]]
+        seg = raw(q.regs[sr])
+        if seg[0] != "s" or len(seg[1]) != 1:
+            return None
+        lo = hi = disp
+        for r in (base, index):
+            if r:
+                got = srng(q.regs[r], 16)
+                if got is None:
+                    return None
+                lo, hi = lo + got[0], hi + got[1]
+        if lo < 0 or hi > 0xFFFF or hi - lo >= 0x100:
+            return None
+        cls = next(iter(seg[1]))
+        out = None
+        for a in range(lo, hi + 1):     # every address the registers allow
+            got = bound_of(self.bounds, cls, a, a + w // 8 - 1, w)
+            if got is None:
+                return None
+            out = mk(*got, w) if out is None else join(out, mk(*got, w))
+        return out
+
     def loaded_from(self, at, q, a):
-        """The stack slot location register a was loaded from by the instruction
-        before node `at` (`mov a,[bp+d]`), if that is how `at` is entered."""
+        """The location register a was loaded from by the instruction before node
+        `at`, if that is how `at` is entered: a stack slot (`mov a,[bp+d]`) or the
+        memory fact of the bytes it loaded (`mov al,[bx+d]`; on this edge they hold
+        the register's value)."""
         if not self.preds_ok(at):
             return None
         i = self.prog.node_insn(self._prev[at])
         if i.op != "mov" or i.operands[0] != a:
             return None
-        loc = self.location(q, i.operands[1])
-        return loc if loc is not None and loc[0] == "slot" and loc[1] < FACT and \
-            loc[2] == a.width else None
+        o = i.operands[1]
+        loc = self.location(q, o)
+        if loc is not None and loc[0] == "slot" and loc[1] < FACT and loc[2] == a.width:
+            return loc
+        if isinstance(o, Mem) and o.seg != "ss" and o.width == a.width and o.width in (8, 16) \
+                and isinstance(a, Reg):
+            # A memory byte or word: its fact, unless the load wrote an address
+            # register (`mov bl,[bx+d]`: the fact's BX is another)
+            full = HALF[a.name][0] if a.name in HALF else a.name
+            if full not in {r for r in (o.seg, o.base, o.index) if r}:
+                return ("slot", fact_key(o), o.width)
+        return None
 
     def overlays(self, mod):
         if mod != M.ROOT:
@@ -1843,6 +1900,8 @@ class Handler:
                     if bc == cls and bv <= b and a <= last + bw // 8 - 1:
                         exact_ = bound_of({(bc, bv, bw): (blo, bhi, last)}, cls, a, b, w) is not None
                         got = rng(val, bw) if val is not None and exact_ else None
+                        if got is not None and blo < 0:     # a signed bound (an except row)
+                            got = signed(*srng(val, bw), bw)
                         if got is not None and blo <= got[0] and got[1] <= bhi:
                             continue
                         if got is not None and (got[1] < blo or bhi < got[0]):
@@ -1874,7 +1933,8 @@ class Handler:
     @staticmethod
     def apart(p, f, seg, off, size):
         """A store that cannot meet a constant-address fact in a module class:
-        through other module classes, or its own class at other bytes."""
+        through other module classes, or its own class at other bytes (a store
+        wrapping past FFFFh meets the bottom too)."""
         mod = re.compile(r"[0-9A-F]{4}")
         sv = raw(p.regs[f[0]])
         if f[1] or f[2] or sv[0] != "s" or len(sv[1]) != 1 or seg[0] != "s" or \
@@ -1884,7 +1944,7 @@ class Handler:
         if c not in seg[1]:
             return True
         r = srng(off, 16)
-        return seg[1] == {c} and r is not None and 0 <= r[0] and \
+        return seg[1] == {c} and r is not None and 0 <= r[0] and r[1] + size - 1 <= 0xFFFF and \
             (r[1] + size - 1 < f[3] or f[3] + f[4] // 8 - 1 < r[0])
 
     def stack_read(self, n, p, d, w):

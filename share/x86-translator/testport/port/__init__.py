@@ -36,7 +36,12 @@ SYNC_SYMBOL = "TP_SYNC"
 # nofactpaths and nosignedbytes turn the proof's irq_call_facts, irq_fact_paths and
 # irq_signed_bytes off, and TP_PLANT=nowordtable drops the irq-bounds.csv word table:
 # each must fail the footprint check of its row, as must TP_PLANT=noloadbound, which
-# drops the irq-load-bounds.csv row. TP_PLANT=deadbound extends the dead slot's bound
+# drops the irq-load-bounds.csv row, TP_PLANT=noindexends, which leaves widening only
+# the FFh step below 7FFFh, and TP_PLANT=nofactnarrow, which keeps the not-FFh edge
+# from narrowing the memory fact the compared register was loaded from.
+# TP_PLANT=noexcept drops the channel bytes' `except` sentinel (the handler's store of
+# FFh then breaks their bound) and TP_PLANT=badexcept gives them a sentinel next to
+# neither end of the bound: each must stop generation. TP_PLANT=deadbound extends the dead slot's bound
 # past its span and TP_PLANT=loadsite moves the load bound to the store after its load:
 # each must stop generation.
 _OFF = {"nocallfacts": "irq_call_facts", "nofactpaths": "irq_fact_paths",
@@ -57,8 +62,23 @@ def annotation_rows(name, rows):
     """The annotation plants (above): noreturn.csv or irq-hooks.csv without its rows,
     irq-ports.csv without port 61h, irq-dead-stores.csv without its row, its reader or
     its span's second byte, irq-bounds.csv without its word table or with the dead
-    slot's bound past the span, irq-load-bounds.csv without its row or at a store."""
+    slot's bound past the span or the channel bytes without their sentinel or with one
+    apart from their bound, irq-load-bounds.csv without its row or at a store."""
     plant = os.environ.get("TP_PLANT")
+    irq = sys.modules.get("translator.irq")
+    if plant == "noindexends" and irq is not None:
+        irq.INDEX_ENDS = {0xFF}
+    if plant == "nofactnarrow" and irq is not None and not getattr(irq.Handler.mem_bound, "planted", False):
+        right = irq.Handler.loaded_from
+
+        def loaded_from(self, at, q, a):
+            got = right(self, at, q, a)
+            return got if got is None or got[1] < irq.FACT else None
+        irq.Handler.loaded_from = loaded_from
+        irq.Handler.mem_bound.planted = True
+    if name == "irq-bounds.csv" and plant in ("noexcept", "badexcept"):
+        return [dict(r, **{"except": "" if plant == "noexcept" else "0x80"}) if r.get("except") else r
+                for r in rows]
     if plant == "narrowjs" and name == "irq-dead-stores.csv":     # read as a handler starts
         irq = sys.modules.get("translator.irq")
         if irq is not None and not getattr(irq.Handler.narrow, "planted", False):

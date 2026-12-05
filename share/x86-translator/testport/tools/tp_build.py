@@ -39,7 +39,13 @@ with it clear, then a store at DSEG:01A0+BX only on the clear flag (irq_fact_pat
 the paths stay apart, so BX is 0 there); and BX FFFFh or 0 under `mov bl,4`, a
 store at DSEG:0180+BX (irq_signed_bytes: BX FF04h..0004h, DSEG:0084..0184); and SI
 loaded from the word DSEG:01C0, which irq-load-bounds.csv bounds to 0..5 at that load,
-then a store at DSEG:01D0+SI (DSEG:01D0..01D5).
+then a store at DSEG:01D0+SI (DSEG:01D0..01D5). Then a loop testing BX against 0C0h
+at its head, SI = 2 x BX inside, and a store at DSEG:0400+SI after it: SI at the head
+converges at 0..17Eh after widening, which the 1FFh step keeps (DSEG:0400..05FF). Then
+the channel bytes DSEG:01F0..01F2, FFh (idle) or 0..8 (irq-bounds.csv `except`): a
+store of FFh, a load of channel 1's byte, `cmp al,0FFh; je`, and a call on the
+not-FFh edge to a routine that reloads the byte into BL and stores at DSEG:0210+BX
+(the narrowed memory fact enters the call: DSEG:0210..0218).
 """
 
 from __future__ import annotations
@@ -204,7 +210,27 @@ def main_code() -> Asm:
     a.at("loadbound")
     a.raw(0x8B, 0x36, 0xC0, 0x01)               # mov si,[1C0h]: 0..5 (irq-load-bounds.csv)
     a.raw(0x88, 0x84, 0xD0, 0x01)               # mov [si+1D0h],al: DSEG:01D0..01D5
+    a.raw(0x31, 0xDB, 0x31, 0xF6)               # xor bx,bx; xor si,si
+    a.at("idxloop")                             # SI = 2 x the last BX: 0..17Eh at the head
+    a.raw(0x81, 0xFB, 0xC0, 0x00)               # cmp bx,0C0h
+    a.rel8(0x73, "idxdone")                     # jae idxdone
+    a.raw(0x8B, 0xF3, 0xD1, 0xE6, 0x43)         # mov si,bx; shl si,1; inc bx
+    a.rel8(0xEB, "idxloop")                     # jmp idxloop
+    a.at("idxdone")
+    a.raw(0x88, 0x84, 0x00, 0x04)               # mov [si+400h],al: DSEG:0400..05FF (1FFh step)
+    a.raw(0xC6, 0x06, 0xF0, 0x01, 0xFF)         # mov byte [1F0h],0FFh: channel 0 idle
+    a.raw(0xBB, 0x01, 0x00)                     # mov bx,1
+    a.raw(0x8A, 0x87, 0xF0, 0x01)               # mov al,[bx+1F0h]: FFh or 0..8 (except)
+    a.raw(0x3C, 0xFF)                           # cmp al,0FFh
+    a.rel8(0x74, "chanidle")                    # je: idle
+    a.rel16(0xE8, "chan")                       # call chan: the fact [bx+1F0h] 0..8 enters
+    a.at("chanidle")
+    a.raw(0x84, 0xC0)                           # test al,al: the key clear's last flags
     a.raw(0x5E, 0x5B)                           # pop si; pop bx
+    a.raw(0xC3)                                 # ret
+    a.at("chan")                                # a channel's command: reloads its byte
+    a.raw(0x8A, 0x9F, 0xF0, 0x01)               # mov bl,[bx+1F0h]: the caller's fact, 0..8
+    a.raw(0x88, 0x87, 0x10, 0x02)               # mov [bx+210h],al: DSEG:0210..0218
     a.raw(0xC3)                                 # ret
     a.at("facts")                               # reads its caller's fact, sets one
     a.raw(0x8B, 0x1E, 0x60, 0x00)               # mov bx,[60h]: 2

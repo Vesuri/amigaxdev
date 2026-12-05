@@ -1,3 +1,4 @@
-class,variable,width,lo,hi,reason
-0020,0040-0045,16,0,3,"the key clear's word table (tools/tp_build.py): three words 0..3 its loop loads as SI"
-0020,000E-000F,8,0,FF,"the key clear's dead slot (irq-dead-stores.csv): a bound its listed reader takes, checked at that read (the interrupted DI it also holds is no value a reader takes)"
+class,variable,width,lo,hi,except,reason
+0020,0040-0045,16,0,3,,the key clear's word table (tools/tp_build.py): three words 0..3 its loop loads as SI
+0020,000E-000F,8,0,FF,,"the key clear's dead slot (irq-dead-stores.csv): a bound its listed reader takes, checked at that read (the interrupted DI it also holds is no value a reader takes)"
+0020,01F0-01F2,8,0,8,FF,"the channel bytes: FFh for an idle channel, else its voice 0..8 (the monitor checks FFh or 0..8 at handler entry)"

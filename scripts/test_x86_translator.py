@@ -102,13 +102,15 @@ def check_outputs(work: Path, exact: bool = True) -> list[str]:
                  "mem,0020,0x0020,0x0024,w,TP.EXE+000A5",     # ... its `dec bx; jns` loop's stores
                  "mem,0020,0x0028,0x002c,w,TP.EXE+000B2",     # ... and its `dec bx; js` loop's
                  "mem,0020,0x0050,0x0053,w,TP.EXE+000C4",     # ... its word-table loop's stores
-                 "mem,0020,0x006a,0x006a,w,TP.EXE+00103",     # ... a fact entering a callee
+                 "mem,0020,0x006a,0x006a,w,TP.EXE+00136",     # ... a fact entering a callee
                  "mem,0020,0x0073,0x0073,w,TP.EXE+000D7",     # ... and one leaving it
                  "mem,0020,0x01a0,0x01a0,w,TP.EXE+000E4",     # ... paths apart by a flag byte
                  "mem,0020,0x0084,0x0184,w,TP.EXE+000F0",     # ... a signed high byte
                  "mem,0020,0x01d0,0x01d5,w,TP.EXE+000F8",     # ... an index a load bound gives
                  "runtime,load bound 0000..0005 (irq-load-bounds.csv; I3 checks every execution),,,,"
                  "TP.EXE+000F4",                              # ... which the monitor checks
+                 "mem,0020,0x0400,0x05ff,w,TP.EXE+0010D",     # ... an index widened by the 1FFh step
+                 "mem,0020,0x0210,0x0218,w,TP.EXE+0012D",     # ... a channel byte not FFh (except)
                  "dead,0020,0x000e,0x000f,w,TP.EXE+00098",    # ... its dead store (irq-dead-stores.csv)
                  "dead,0020,0x000e,0x000f,r,TP.EXE+00095",    # ... and the slot's reader
                  # ... whose bound the monitor checks at that read (not after the dead store)
@@ -462,13 +464,16 @@ def main(argv: list[str]) -> int:
             print(f"other variants: {len(SEEDS)} blocks, {cases} cases")
         bad += cache_checks(base)
         # plants of the proof's precision: each must fail the footprint check of its rows
-        # (the narrowing on the wrong edge of JS/JNS; an option off; the word table or the load bound gone)
+        # (the narrowing on the wrong edge of JS/JNS; an option off; the word table or the load bound
+        # gone; widening without the index steps; no memory-fact narrowing)
         for plant, rows in (("narrowjs", ("0x0020,0x0024", "0x0028,0x002c")),
                             ("nocallfacts", ("0x006a,0x006a", "0x0073,0x0073")),
                             ("nofactpaths", ("0x01a0,0x01a0",)),
                             ("nosignedbytes", ("0x0084,0x0184",)),
                             ("nowordtable", ("0x0050,0x0053",)),
-                            ("noloadbound", ("0x01d0,0x01d5",))):
+                            ("noloadbound", ("0x01d0,0x01d5",)),
+                            ("noindexends", ("0x0400,0x05ff",)),
+                            ("nofactnarrow", ("0x0210,0x0218",))):
             w = export(base, f"plant-{plant}", plant)
             r = gen(w, plant)
             failed = [x for x in check_outputs(w) if any(k in x for k in rows)]
@@ -490,6 +495,8 @@ def main(argv: list[str]) -> int:
                                   ("deadspan", "deadspan", "outside its irq-dead-stores.csv span"),
                                   ("deadbound", "deadbound", "meets the dead-store span"),
                                   ("loadsite", "loadsite", "TP.EXE+000F8 is no handler load"),
+                                  ("noexcept", "noexcept", "into bounded 0020:01F0"),
+                                  ("badexcept", "badexcept", "except 0x80: not next to"),
                                   ("noannotation", "", "a required annotation file is missing"),
                                   ("nowriters", "", "no column 'writers' (its columns: module, first, last, kind, form)")):
             w = export(base, f"plant-{name}", plant)
