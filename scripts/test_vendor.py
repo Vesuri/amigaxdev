@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """amigaxdev.vendor on a synthetic AmigaXDev checkout and a synthetic port (git repos in a temp
-directory): sync, verify and its refusals, diff, baseline and fleet.
+directory): sync, verify and its refusals, diff, baseline and fleet; and amigaxdev.dosrt lint on a project with the canonical runtime vendored.
 
     python3 scripts/test_vendor.py
 """
@@ -17,6 +17,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'share/pylib'))
 from amigaxdev import vendor as V  # noqa: E402
 from amigaxdev.x86tr import TREE  # noqa: E402
+from amigaxdev import dosrtlint  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
 
 GEN = '''import os, hashlib, sys
 from pathlib import Path
@@ -170,9 +173,29 @@ def main():
         # the port tree was never written
         if V.git(port, 'status', '--porcelain').strip() != '':
             sys.exit('FAIL: the port tree changed')
+
+        # dosrt lint: a project's vendored runtime and its port; a planted option mismatch fails
+        proj = t / 'dosproj'
+        shutil.copytree(ROOT / 'share/dos-runtime', proj / 'src/runtime')
+        shutil.copytree(ROOT / 'share/dos-runtime/example-port', proj / 'src/port')
+        cfg = proj / 'src/port/port_config.h'
+        cfg.write_text(cfg.read_text().replace('"EX"', '"QZ"').replace('"PROGRAM.EXE"', '"QZGAME.EXE"')
+                       .replace('"GAMEDIR"', '"QZDIR"'))
+        r, out = quiet(lambda: dosrtlint.project_main([str(proj)]))
+        if r != 0 or ' 0 violations' not in out:
+            sys.exit(f'FAIL: dosrt lint on a clean project: {r} {out}')
+        with open(proj / 'src/port/port_entry.i', 'a') as f:
+            f.write('RT_EMS macro\n')
+        r, out = quiet(lambda: dosrtlint.project_main([str(proj)]))
+        if r != 1 or 'RT_EMS is 0' not in out:
+            sys.exit(f'FAIL: dosrt lint missed a planted option mismatch: {r} {out}')
+        r, _ = quiet(lambda: dosrtlint.project_main([str(t / 'nowhere')]))
+        if r != 2:
+            sys.exit(f'FAIL: dosrt lint on a missing project: {r}')
     print('VENDOR PASS: sync, verify (4 plants refused), dirty trees refused, diff with commits, '
           'baseline with frozen inputs, fleet same at another path and a changed tree caught, '
-          'ELF debug-only changes told apart from code changes')
+          'ELF debug-only changes told apart from code changes, dosrt lint on a project (a planted '
+          'option mismatch exits 1)')
 
 
 if __name__ == '__main__':
