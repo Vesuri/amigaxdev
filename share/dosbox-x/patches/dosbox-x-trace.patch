@@ -4,10 +4,10 @@ there, executed-byte bitmaps, edges, interrupt, port, VGA and code-write aggrega
 snapshots, key triggers, the service log and the poll-point interrupt gate.
 diff --git a/include/dosref_trace.h b/include/dosref_trace.h
 new file mode 100644
-index 0000000..0712d1e
+index 0000000..e696491
 --- /dev/null
 +++ b/include/dosref_trace.h
-@@ -0,0 +1,35 @@
+@@ -0,0 +1,38 @@
 +/* DOSREF: reference instrumentation for a DOS game (AmigaXDev).
 + * Off unless DOSREF_TRACE is set; armed at the MZ entry of the root program DOSREF_ROOT. */
 +#ifndef DOSBOX_DOSREF_TRACE_H
@@ -37,6 +37,9 @@ index 0000000..0712d1e
 +/* INT 21h AH=40h (dos.cpp), after a write to a file or device: logged as DOSREF_DosRead is. */
 +void DOSREF_DosWrite(uint16_t handle, uint32_t buffer, uint32_t file_pos,
 +                    uint16_t requested, uint16_t actual);
++/* INT 21h AH=3Ch, 5Ah, 5Bh and 6Ch (when it creates or truncates), after the call: the
++   handle gets the name, so later reads, writes and closes are named. */
++void DOSREF_DosCreate(const char *name, bool ok, uint16_t handle, uint16_t attr, uint8_t func);
 +
 +static inline bool DOSREF_WatchedAddress(const uint32_t address) {
 +	return address < 0xc0000u;
@@ -167,7 +170,7 @@ index 84b0e9a..819dd33 100644
  #if C_DEBUG
  # if C_HEAVY_DEBUG
 diff --git a/src/dos/dos.cpp b/src/dos/dos.cpp
-index 7b98322..f34055e 100644
+index 7b98322..1014277 100644
 --- a/src/dos/dos.cpp
 +++ b/src/dos/dos.cpp
 @@ -29,6 +29,7 @@
@@ -178,7 +181,20 @@ index 7b98322..f34055e 100644
  #include "dos_inc.h"
  #include "bios_disk.h"
  #include "bios.h"
-@@ -1983,6 +1984,7 @@ static Bitu DOS_21Handler(void) {
+@@ -1919,10 +1920,12 @@ static Bitu DOS_21Handler(void) {
+             unmask_irq0 |= disk_io_unmask_irq0;
+             MEM_StrCopy(SegPhys(ds)+reg_dx,name1,DOSNAMEBUF);
+             if (DOS_CreateFile(name1,reg_cx,&reg_ax)) {
++                DOSREF_DosCreate(name1, true, reg_ax, reg_cx, 0x3c);
+                 diskio_delay_handle(reg_ax, 2048);
+                 CALLBACK_SCF(false);
+             } else {
+                 reg_ax=dos.errorcode;
++                DOSREF_DosCreate(name1, false, 0, reg_cx, 0x3c);
+                 CALLBACK_SCF(true);
+             }
+ 			force_sfn = false;
+@@ -1983,6 +1986,7 @@ static Bitu DOS_21Handler(void) {
  			uint8_t oldal=reg_al;
  			force_sfn = true;
              if (DOS_OpenFile(name1,reg_al,&reg_ax)) {
@@ -186,7 +202,7 @@ index 7b98322..f34055e 100644
  #if defined(USE_TTF)
                  if (ttf.inUse&&wpType==1) {
                      int len = (int)strlen(name1);
-@@ -2000,6 +2002,7 @@ static Bitu DOS_21Handler(void) {
+@@ -2000,6 +2004,7 @@ static Bitu DOS_21Handler(void) {
  					CALLBACK_SCF(false);
  				} else {
                      reg_ax=dos.errorcode;
@@ -194,7 +210,7 @@ index 7b98322..f34055e 100644
                      CALLBACK_SCF(true);
                  }
              }
-@@ -2028,6 +2031,7 @@ static Bitu DOS_21Handler(void) {
+@@ -2028,6 +2033,7 @@ static Bitu DOS_21Handler(void) {
              uint8_t handle = RealHandle(reg_bx);
              uint8_t drive = (handle != 0xff && Files[handle]) ? Files[handle]->GetDrive() : DOS_DRIVES;
              unmask_irq0 |= disk_io_unmask_irq0;
@@ -202,7 +218,7 @@ index 7b98322..f34055e 100644
              if (DOS_CloseFile(reg_bx, false, &reg_al)) {
  #if defined(USE_TTF)
                  if (ttf.inUse&&reg_bx == WPvga512CHMhandle)
-@@ -2082,8 +2086,12 @@ static Bitu DOS_21Handler(void) {
+@@ -2082,8 +2088,12 @@ static Bitu DOS_21Handler(void) {
                  }
                  else
                  {
@@ -215,7 +231,7 @@ index 7b98322..f34055e 100644
                          diskio_delay_handle(reg_bx, toread);
                      }
                  }
-@@ -2166,7 +2174,11 @@ static Bitu DOS_21Handler(void) {
+@@ -2166,7 +2176,11 @@ static Bitu DOS_21Handler(void) {
                          towrite = real_readw(dos.dcp, 18);
                      }
                      else {
@@ -227,7 +243,7 @@ index 7b98322..f34055e 100644
                              diskio_delay_handle(reg_bx, towrite);
                          }
                      }
-@@ -2198,6 +2210,7 @@ static Bitu DOS_21Handler(void) {
+@@ -2198,6 +2212,7 @@ static Bitu DOS_21Handler(void) {
              {
                  uint32_t pos=((uint32_t)reg_cx << 16u) + reg_dx;
                  if (DOS_SeekFile(reg_bx,&pos,reg_al)) {
@@ -235,6 +251,53 @@ index 7b98322..f34055e 100644
                      reg_dx=(uint16_t)((unsigned int)pos >> 16u);
                      reg_ax=(uint16_t)(pos & 0xFFFF);
                      diskio_delay_handle(reg_bx, 32);
+@@ -2532,6 +2547,7 @@ static Bitu DOS_21Handler(void) {
+                 uint16_t handle;
+                 MEM_StrCopy(SegPhys(ds)+reg_dx,name1,DOSNAMEBUF);
+                 if (DOS_CreateTempFile(name1,&handle)) {
++                    DOSREF_DosCreate(name1, true, handle, reg_cx, 0x5a);
+                     reg_ax=handle;
+                     MEM_BlockWrite(SegPhys(ds)+reg_dx,name1,(Bitu)(strlen(name1)+1));
+                     CALLBACK_SCF(false);
+@@ -2553,14 +2569,17 @@ static Bitu DOS_21Handler(void) {
+                 if (DOS_OpenFile(name1,0,&handle)) {
+                     DOS_CloseFile(handle);
+                     DOS_SetError(DOSERR_FILE_ALREADY_EXISTS);
++                    DOSREF_DosCreate(name1, false, 0, reg_cx, 0x5b);
+                     reg_ax=dos.errorcode;
+                     CALLBACK_SCF(true);
+                     break;
+                 }
+                 if (DOS_CreateFile(name1,reg_cx,&handle)) {
++                    DOSREF_DosCreate(name1, true, handle, reg_cx, 0x5b);
+                     reg_ax=handle;
+                     CALLBACK_SCF(false);
+                 } else {
++                    DOSREF_DosCreate(name1, false, 0, reg_cx, 0x5b);
+                     reg_ax=dos.errorcode;
+                     CALLBACK_SCF(true);
+                 }
+@@ -3000,12 +3019,20 @@ static Bitu DOS_21Handler(void) {
+ #endif
+         case 0x6c:                  /* Extended Open/Create */
+             MEM_StrCopy(SegPhys(ds)+reg_si,name1,DOSNAMEBUF);
++            {
++            const uint8_t dosref_mode = reg_bl;
++            const uint16_t dosref_attr = reg_cx;
+             if (DOS_OpenFileExtended(name1,reg_bx,reg_cx,reg_dx,&reg_ax,&reg_cx)) {
++                /* CX: 1 opened, 2 created, 3 truncated */
++                if (reg_cx == 1) DOSREF_DosOpen(name1, true, reg_ax, dosref_mode);
++                else DOSREF_DosCreate(name1, true, reg_ax, dosref_attr, 0x6c);
+                 CALLBACK_SCF(false);
+             } else {
++                DOSREF_DosCreate(name1, false, 0, dosref_attr, 0x6c);
+                 reg_ax=dos.errorcode;
+                 CALLBACK_SCF(true);
+             }
++            }
+             break;
+ #if !defined(OSFREE)
+         case 0x6d:                  /* ROM - Find first ROM program */
 diff --git a/src/dos/dos_execute.cpp b/src/dos/dos_execute.cpp
 index ef7d196..968b883 100644
 --- a/src/dos/dos_execute.cpp
@@ -394,10 +457,10 @@ index e31e63f..1186438 100644
 +libmisc_a_SOURCES = clipboard.cpp cross.cpp ethernet.cpp ethernet_pcap.cpp ethernet_slirp.cpp ethernet_ethnet.cpp ethernet_nothing.cpp messages.cpp programs.cpp setup.cpp support.cpp regionalloctracking.cpp savestates.cpp shiftjis.cpp iconvpp.cpp mkdir_p.cpp dosref_trace.cpp
 diff --git a/src/misc/dosref_trace.cpp b/src/misc/dosref_trace.cpp
 new file mode 100644
-index 0000000..2d963de
+index 0000000..5fb31b6
 --- /dev/null
 +++ b/src/misc/dosref_trace.cpp
-@@ -0,0 +1,768 @@
+@@ -0,0 +1,776 @@
 +/* DOSREF: reference instrumentation for a DOS game under DOSBox-X (AmigaXDev).
 + *
 + * Enabled by DOSREF_TRACE=1; armed at the first instruction of the root program
@@ -1101,6 +1164,14 @@ index 0000000..2d963de
 +	const auto base = BaseName(name);
 +	if (ok) files[handle] = OpenFile{base, 0};
 +	Event("open", "%s ok=%d handle=%u mode=%02x", base.c_str(), ok, handle, mode);
++}
++
++void DOSREF_DosCreate(const char *name, const bool ok, const uint16_t handle, const uint16_t attr,
++                      const uint8_t func) {
++	if (!dosref_active) return;
++	const auto base = BaseName(name);
++	if (ok) files[handle] = OpenFile{base, 0};
++	Event("create", "%s ok=%d handle=%u attr=%04x func=%02x", base.c_str(), ok, handle, attr, func);
 +}
 +
 +void DOSREF_DosClose(const uint16_t handle) {

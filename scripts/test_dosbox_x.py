@@ -215,6 +215,18 @@ def check_run(binary):
             arm = [line for line in f if ',arm,' in line]
         if len(arm) != 1 or 'dos_date=%04d-%02d-%02d' % DATE not in arm[0]:
             sys.exit(f'FAIL: arm events {arm}')
+        # The create names its handle: the write, seek and close after it carry OUT.TXT, not ?.
+        with gzip.open(out / 'events.csv.gz', 'rt') as f:
+            files = [(r['kind'], r['detail']) for r in csv.DictReader(f)
+                     if r['kind'] in ('create', 'open', 'write', 'seek', 'close')]
+        handle = files[0][1].split('handle=')[1].split(' ')[0] if files and 'handle=' in files[0][1] else None
+        want = [('create', f'OUT.TXT ok=1 handle={handle} attr=0000 func=3c'),
+                ('write', f'OUT.TXT handle={handle} '), ('seek', f'OUT.TXT handle={handle} '),
+                ('close', f'OUT.TXT handle={handle}')]
+        if handle is None or len(files) != len(want) \
+                or any(k != wk or not d.startswith(wd) for (k, d), (wk, wd) in zip(files, want)):
+            sys.exit(f'FAIL: file events {files}, want the create to name handle {handle} as OUT.TXT '
+                     f'for the write, seek and close after it')
         written = drive / 'OUT.TXT'
         want = time.mktime((*DATE, 12, 0, 0, 0, 0, -1))
         if not written.is_file() or written.stat().st_mtime != want:
@@ -224,7 +236,8 @@ def check_run(binary):
         result, _ = run(binary, Path(tmp), {})
         if result.returncode == 0 or 'DOSREF_DATE' not in result.stdout + result.stderr:
             sys.exit(f'FAIL: a run without DOSREF_DATE exited {result.returncode} without naming it')
-    print(f'RUN PASS: armed at T.COM, {EXECUTED} instructions executed, DOSREF_DATE in DOS and on the host file')
+    print(f'RUN PASS: armed at T.COM, {EXECUTED} instructions executed, DOSREF_DATE in DOS and on the host file, '
+          'the created file named in its write, seek and close')
 
 
 def rows(path):
