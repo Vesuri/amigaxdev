@@ -45,7 +45,13 @@ converges at 0..17Eh after widening, which the 1FFh step keeps (DSEG:0400..05FF)
 the channel bytes DSEG:01F0..01F2, FFh (idle) or 0..8 (irq-bounds.csv `except`): a
 store of FFh, a load of channel 1's byte, `cmp al,0FFh; je`, and a call on the
 not-FFh edge to a routine that reloads the byte into BL and stores at DSEG:0210+BX
-(the narrowed memory fact enters the call: DSEG:0210..0218).
+(the narrowed memory fact enters the call: DSEG:0210..0218). Then a routine storing
+at DSEG:0700+SI, called with SI 0..0Fh by an unrolled loop (its exact contexts, up to
+irq_ctx_limit) and then with SI 10h..2Fh from a loop calling it directly (the
+interrupted frame in its window) and through a routine that calls it under 40h bytes
+of locals (out of it) and again after them: those calls share one joined context
+whose entry alternates between the frame's words present and absent, which must not
+count as changes that widen SI (DSEG:0700..072F, not ..07FF).
 """
 
 from __future__ import annotations
@@ -225,12 +231,31 @@ def main_code() -> Asm:
     a.rel8(0x74, "chanidle")                    # je: idle
     a.rel16(0xE8, "chan")                       # call chan: the fact [bx+1F0h] 0..8 enters
     a.at("chanidle")
+    a.raw(0x31, 0xF6)                           # xor si,si
+    a.at("exactloop")                           # osc's 16 exact contexts (SI 0..0Fh, unrolled)
+    a.rel16(0xE8, "osc")                        # call osc
+    a.raw(0x46, 0x83, 0xFE, 0x10)               # inc si; cmp si,10h
+    a.rel8(0x72, "exactloop")                   # jb
+    a.at("oscloop")                             # SI 10h..2Fh: osc's joined context
+    a.rel16(0xE8, "osc")                        # call osc: the interrupted frame in its window
+    a.rel16(0xE8, "deep")                       # call deep: without it, then with it
+    a.raw(0x46, 0x83, 0xFE, 0x30)               # inc si; cmp si,30h
+    a.rel8(0x72, "oscloop")                     # jb
     a.raw(0x84, 0xC0)                           # test al,al: the key clear's last flags
     a.raw(0x5E, 0x5B)                           # pop si; pop bx
     a.raw(0xC3)                                 # ret
     a.at("chan")                                # a channel's command: reloads its byte
     a.raw(0x8A, 0x9F, 0xF0, 0x01)               # mov bl,[bx+1F0h]: the caller's fact, 0..8
     a.raw(0x88, 0x87, 0x10, 0x02)               # mov [bx+210h],al: DSEG:0210..0218
+    a.raw(0xC3)                                 # ret
+    a.at("deep")                                # osc under 40h bytes of locals, then not
+    a.raw(0x83, 0xEC, 0x40)                     # sub sp,40h
+    a.rel16(0xE8, "osc")                        # call osc: the interrupted frame out of its window
+    a.raw(0x83, 0xC4, 0x40)                     # add sp,40h
+    a.rel16(0xE8, "osc")                        # call osc: in it
+    a.raw(0xC3)                                 # ret
+    a.at("osc")
+    a.raw(0x88, 0x84, 0x00, 0x07)               # mov [si+700h],al: DSEG:0700..072F
     a.raw(0xC3)                                 # ret
     a.at("facts")                               # reads its caller's fact, sets one
     a.raw(0x8B, 0x1E, 0x60, 0x00)               # mov bx,[60h]: 2

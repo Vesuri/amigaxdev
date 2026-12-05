@@ -609,6 +609,8 @@ def split(v, k):
     t = v[0]
     if t == "c":
         return ("c", v[1] >> 8 * k & 0xFF)
+    if t == "r" and not k and v[1] >> 8 == v[2] >> 8:     # one high byte: the low bytes exact
+        return mk(v[1] & 0xFF, v[2] & 0xFF, 8)
     if t == "r" and v[1] < 0:      # a signed word: its high byte signed (-1..0: 00h or FFh)
         return mk(v[1] >> 8, v[2] >> 8, 8) if k and V("irq_signed_bytes") else ("r", 0, 0xFF)
     if t == "r":
@@ -629,6 +631,11 @@ def combine(lo, hi):
         return ("c", lo[1] | hi[1] << 8)
     if lo[0] == "h" and hi[0] == "h" and lo[1] == hi[1] and (lo[2], hi[2]) == (0, 1):
         return ("e", lo[1])
+    # nothing known of either byte: X, so that join absorbs X (a caller's word on one
+    # path only joins to X, join_states; as a pair, the next caller's word made it a pair
+    # again and every caller flipped a joined context's entry, changes that widen)
+    if lo == X and hi == X:
+        return X
     if lo[0] in TAINT or hi[0] in TAINT:
         return ("p", lo, hi)
     if hi[0] == "r" and hi[1] < 0 and V("irq_signed_bytes"):    # a signed high byte (split)
@@ -723,14 +730,16 @@ def widen(o, v, th=()):
     the compare constants near a loop head), the next index size's end (INDEX_ENDS:
     FFh, 1FFh, 3FFh, FFFh), the end of the signed positive half, then the end; a lower bound that fell, to the next of the
     thresholds, 0, -1, -80h and -100h (a sign-extended byte; a word whose high byte is
-    FFh: irq_signed_bytes), then -8000h."""
+    FFh: irq_signed_bytes), then -8000h. Bytes kept apart widen as their word interval
+    (srng), as a range would: which of the two forms a join gives depends on the order
+    the paths arrive in, and widening must not lose more for one of them."""
     if v[0] == "in":
         return ("in", v[1], widen(o[2] if o and o[0] == "in" else None, v[2], th))
     if v[0] == "sd":
         return ("sd", v[1], v[2], 0xFFFF)
-    if v[0] == "b":     # a byte that changed: all its values
-        was = o if o is not None and o[0] == "b" else (None, None, None)
-        return combine(*(v[1 + k] if was[1 + k] == v[1 + k] else ("r", 0, 0xFF) for k in (0, 1)))
+    if v[0] == "b":     # bytes apart: widened as their word interval
+        r = srng(v, 16)
+        return widen(o, mk(*r, 16), th) if r is not None else ("r", 0, 0xFFFF)
     if v[0] != "r":
         return v
     old = srng(o, 16) if o is not None else None

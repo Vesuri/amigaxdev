@@ -38,7 +38,10 @@ SYNC_SYMBOL = "TP_SYNC"
 # each must fail the footprint check of its row, as must TP_PLANT=noloadbound, which
 # drops the irq-load-bounds.csv row, TP_PLANT=noindexends, which leaves widening only
 # the FFh step below 7FFFh, and TP_PLANT=nofactnarrow, which keeps the not-FFh edge
-# from narrowing the memory fact the compared register was loaded from.
+# from narrowing the memory fact the compared register was loaded from, and
+# TP_PLANT=joinx, which makes two unknown bytes a pair again rather than X (a joined
+# context's entry then changes on every caller with or without the interrupted frame
+# in its window, and the changes widen its index).
 # TP_PLANT=noexcept drops the channel bytes' `except` sentinel (the handler's store of
 # FFh then breaks their bound) and TP_PLANT=badexcept gives them a sentinel next to
 # neither end of the bound: each must stop generation. TP_PLANT=deadbound extends the dead slot's bound
@@ -68,6 +71,13 @@ def annotation_rows(name, rows):
     irq = sys.modules.get("translator.irq")
     if plant == "noindexends" and irq is not None:
         irq.INDEX_ENDS = {0xFF}
+    if plant == "joinx" and irq is not None and not getattr(irq.combine, "planted", False):
+        right = irq.combine
+
+        def combine(lo, hi):
+            return ("p", lo, hi) if lo == irq.X and hi == irq.X else right(lo, hi)
+        combine.planted = True
+        irq.combine = combine
     if plant == "nofactnarrow" and irq is not None and not getattr(irq.Handler.mem_bound, "planted", False):
         right = irq.Handler.loaded_from
 
