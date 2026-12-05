@@ -10,7 +10,8 @@ RT_REPLAY	macro
 
 ; The options rt_entry.s and audio/fm_effect_run.s compile, one empty macro for each that
 ; port_config.h sets to 1 (port.h lists them: RT_EMS, RT_DEV_DSP, RT_KEY_IDLE, RT_BENCH,
-; RT_VRAM_WINDOW, ..., FM_EFFECT_FIXES); scripts/lint_dos_runtime.py checks that the two agree.
+; RT_VRAM_WINDOW, ..., FM_EFFECT_FIXES); `python3 -m amigaxdev.dosrt lint PROJECT
+; [--port DIR]` checks that the two agree.
 RT_DEV_OPL_TIMERS	macro
 	endm
 RT_IRQ1_GUEST	macro

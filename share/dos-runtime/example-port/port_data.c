@@ -23,7 +23,7 @@ static const struct { uint8_t vector; uint16_t seg, off; } vectors[] = {
     {0x10, 0xc000, 0x00ee}, {0x15, 0xf000, RT_BIOS_INT15_OFF}, {0x16, 0xf000, 0xcfa0},
     {0x1a, 0xf000, 0xcbc0}, {0x1c, 0xf000, 0xcbe0}, {0x20, 0xf000, 0xd0c0},
     {0x21, 0xf000, 0xd0e0}, {0x22, RT_PSP_INT22_SEG, RT_PSP_INT22_OFF},
-    {0x23, RT_PARENT_PSP, RT_PSP_INT23_OFF}, {0x24, RT_PARENT_PSP, RT_PSP_INT24_OFF},
+    {0x23, RT_PSP_HANDLER_SEG, RT_PSP_INT23_OFF}, {0x24, RT_PSP_HANDLER_SEG, RT_PSP_INT24_OFF},
     {0x74, RT_BIOS_INT74_SEG, RT_BIOS_INT74_OFF},
 };
 

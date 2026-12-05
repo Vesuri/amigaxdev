@@ -45,9 +45,10 @@ The interface grows only through this file and `port.h` together.
 |---|---|
 | `RT_ENV_SEG`, `RT_ENV_PARAS` | the environment block and its MCB's size; that MCB is the first DOS gives programs (the chain starts there) |
 | `RT_TOP_SEG` | the first segment past DOS memory (the PSP's memory top, the last MCB's end) |
-| `RT_PARENT_PSP` | the shell's PSP |
+| `RT_PARENT_PSP` | the shell's PSP (the PSP's parent, PSP+16h) |
+| `RT_PSP_HANDLER_SEG` | the segment of the PSP's Ctrl-Break and critical-error handlers (PSP+10h, +14h): `RT_PARENT_PSP` when the shell EXECs the program; a loader between them (such as LOADFIX) is the parent while the handlers stay in the shell's segment |
 | `RT_PSP_INT22_SEG`, `RT_PSP_INT22_OFF` | the PSP's terminate address |
-| `RT_PSP_INT23_OFF`, `RT_PSP_INT24_OFF` | the PSP's Ctrl-Break and critical-error handlers, in the shell's segment |
+| `RT_PSP_INT23_OFF`, `RT_PSP_INT24_OFF` | the PSP's Ctrl-Break and critical-error handlers, in `RT_PSP_HANDLER_SEG` |
 | `RT_PSP_SAVED_SP`, `RT_PSP_SAVED_SS` | the shell's SS:SP in the PSP |
 | `RT_EXEC_BP`, `RT_EXEC_FLAGS` | the EXEC register state the MZ header does not give |
 | `RT_DOS_SDA` | the swappable data area (INT 21h AH=34h's): the current drive, DTA and PSP live there |
@@ -166,7 +167,7 @@ Each is 0 or 1; an option at 0 compiles to nothing.
 | `RT_DOS_RAW_INPUT` | AH=07h, read as AH=08h | unsupported |
 | `RT_STATICS_ALIGNED` | the runtime's statics of 4 bytes or more long-aligned (`runtime.h` `RT_ALIGNED`: m68k GCC aligns 32-bit data to 2, and a misaligned longword costs the 68020 a second bus cycle) | GCC's alignment |
 | `RT_COMMAND_TAIL` | the launch passes arguments: the PSP's command tail is the port's `command_tail` (`RT_PORT_DATA_MACHINE`), adjusted at start by `RT_COMMAND_TAIL_HOOK`; FCBs 1 and 2 hold its first two arguments | an empty tail, blank FCBs |
-| `RT_EXEC_WHOLE_PAGES` | the EXEC loads the MZ's whole pages, as DOSBox-X (the last-page count not applied: the bytes after the load module to the page's end are in RAM) | the load module's exact size |
+| `RT_EXEC_WHOLE_PAGES` | the EXEC loads the MZ's whole pages, as DOSBox-X (the last-page count not applied: the bytes after the load module to the page's end are in RAM); the file must run to its last page's end: one that ends at the header's module length (its last page short) stops on a short read | the load module's exact size |
 | `RT_EXEC_BUFFERED` | the EXEC reads the executable in two reads when a buffer for it is free (a platform read may be an OS switch, as under WHDLoad): the header, then the rest of the header and the image; without the buffer the image whole and the relocations in blocks of 64 | one read per relocation |
 | `RT_EXEC_EXEPACK` | the root is an EXEPACK'd MZ (16- or 18-byte header): after the load the EXEC unpacks it natively (the fill and copy commands, the packed relocations), leaves the stub at the load segment plus `dest_len` as the stub leaves itself and enters at the real CS:IP with the stub's exit registers and FLAGS; the timing-dependent interrupt frame bytes below the stub's stack are not reproduced (a lockstep compare masks them); another header stops | the root entered at the MZ header's CS:IP |
 | `RT_BIOS_DATA` | the BIOS data area from the port's `bda[]` | only the text mode 3 and its 80 columns (449h, 44Ah) |
@@ -255,7 +256,7 @@ its symbol order.
 
 | Name | Meaning |
 |---|---|
-| `RT_EMS`, `RT_DEV_OPL_TIMERS`, `RT_DEV_DSP`, `RT_IRQ1_GUEST`, `RT_OPL_ADLIB`, `RT_VIDEO_PLANAR`, `RT_POINTER_SPRITE`, `RT_INT67_FAST`, `RT_EMS_GUARDS`, `RT_EMS_MAP_COPY`, `RT_OPL_CAPTURE`, `RT_DEV_EGA`, `RT_KEY_IDLE`, `RT_KEY_INT15`, `RT_FAR_RETURN_REDIRECT`, `RT_VRAM_STRAY_AT`, `RT_SHORT_BRANCHES`, `RT_BENCH`, `RT_DSP_CARD`, `RT_EMS_MERGED_ALIASES`, `RT_SMC_WINDOW`, `RT_VRAM_WINDOW`, `FM_EFFECT_FIXES` | an empty macro for each option that is 1 in `port_config.h`, tested with `ifmacrod` (`FM_EFFECT_FIXES` by `audio/fm_effect_run.s`); `scripts/lint_dos_runtime.py --port DIR` checks that the two agree |
+| `RT_EMS`, `RT_DEV_OPL_TIMERS`, `RT_DEV_DSP`, `RT_IRQ1_GUEST`, `RT_OPL_ADLIB`, `RT_VIDEO_PLANAR`, `RT_POINTER_SPRITE`, `RT_INT67_FAST`, `RT_EMS_GUARDS`, `RT_EMS_MAP_COPY`, `RT_OPL_CAPTURE`, `RT_DEV_EGA`, `RT_KEY_IDLE`, `RT_KEY_INT15`, `RT_FAR_RETURN_REDIRECT`, `RT_VRAM_STRAY_AT`, `RT_SHORT_BRANCHES`, `RT_BENCH`, `RT_DSP_CARD`, `RT_EMS_MERGED_ALIASES`, `RT_SMC_WINDOW`, `RT_VRAM_WINDOW`, `FM_EFFECT_FIXES` | an empty macro for each option that is 1 in `port_config.h`, tested with `ifmacrod` (`FM_EFFECT_FIXES` by `audio/fm_effect_run.s`); `python3 -m amigaxdev.dosrt lint PROJECT [--port DIR]` checks that the two agree |
 | `RT_REPLAY` | an empty macro in the replay build |
 | `PORT_IRQ_STACK` | defines the equates `IRQ_SS` and `IRQ_SP` (= `RT_IRQ_SS`, `RT_IRQ_SP`) |
 | `PORT_HLE_XDEF`, `PORT_HLE_XREF`, `PORT_HLE_CODE` | the high-level entries (`rt_hle_<service>`): their `xdef`s, the port data they `xref`, their code; may be empty |

@@ -37,6 +37,9 @@
 #define RT_ENV_PARAS 0x40          /* PLACEHOLDER */
 #define RT_TOP_SEG 0x9fff          /* PLACEHOLDER */
 #define RT_PARENT_PSP 0x0700       /* PLACEHOLDER */
+/* the PSP's Ctrl-Break and critical-error handlers' segment: the shell's PSP when the shell
+ * EXECs the program; under a loader (LOADFIX) the parent is the loader's PSP, this the shell's */
+#define RT_PSP_HANDLER_SEG RT_PARENT_PSP
 #define RT_PSP_INT22_SEG 0xf000    /* PLACEHOLDER */
 #define RT_PSP_INT22_OFF 0xdac8    /* PLACEHOLDER */
 #define RT_PSP_INT23_OFF 0x0128    /* PLACEHOLDER */
@@ -148,7 +151,7 @@
 #define RT_SMC_WINDOW 0
 #define RT_VRAM_WINDOW 0
 #define RT_COMMAND_TAIL 0
-#define RT_EXEC_WHOLE_PAGES 1
+#define RT_EXEC_WHOLE_PAGES 1      /* whole pages: the file must run to its last page's end */
 #define RT_EXEC_BUFFERED 1
 #define RT_EXEC_EXEPACK 0          /* an MZ root; 1: an EXEPACK root, unpacked natively */
 #define RT_BIOS_DATA 1

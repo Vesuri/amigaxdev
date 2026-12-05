@@ -57,10 +57,14 @@
  * RT_ENV_SEG, RT_ENV_PARAS      the environment block and its MCB's size; its MCB is the
  *                               first one DOS gives programs
  * RT_TOP_SEG                    the first segment past DOS memory
- * RT_PARENT_PSP                 the shell's PSP
+ * RT_PARENT_PSP                 the shell's PSP (the PSP's parent, PSP+16h)
+ * RT_PSP_HANDLER_SEG            the segment of the PSP's Ctrl-Break and critical-error
+ *                               handlers (PSP+10h, +14h): the shell's, RT_PARENT_PSP, when
+ *                               the shell EXECs the program; a loader between them (such as
+ *                               LOADFIX) is the parent while the handlers stay the shell's
  * RT_PSP_INT22_SEG, _OFF        the PSP's terminate address
- * RT_PSP_INT23_OFF, _INT24_OFF  the PSP's Ctrl-Break and critical-error handlers (in the
- *                               shell's segment)
+ * RT_PSP_INT23_OFF, _INT24_OFF  the PSP's Ctrl-Break and critical-error handlers (in
+ *                               RT_PSP_HANDLER_SEG)
  * RT_PSP_SAVED_SP, _SS          the shell's SS:SP in the PSP
  * RT_EXEC_BP, RT_EXEC_FLAGS     the EXEC register state not given by the MZ header
  * RT_DOS_SDA                    the DOS swappable data area (INT 21h AH=34h's)
@@ -86,7 +90,7 @@
  * RT_UMB_MCB_OWNER, _PARAS, _NAME  optional: the MCB at RT_TOP_SEG linking to upper
  *                               memory (none when RT_UMB_MCB_NAME is undefined) */
 #if !defined(RT_ENV_SEG) || !defined(RT_ENV_PARAS) || !defined(RT_TOP_SEG) || \
-    !defined(RT_PARENT_PSP) || !defined(RT_PSP_INT22_SEG) || \
+    !defined(RT_PARENT_PSP) || !defined(RT_PSP_HANDLER_SEG) || !defined(RT_PSP_INT22_SEG) || \
     !defined(RT_PSP_INT22_OFF) || !defined(RT_PSP_INT23_OFF) || \
     !defined(RT_PSP_INT24_OFF) || !defined(RT_PSP_SAVED_SP) || \
     !defined(RT_PSP_SAVED_SS) || !defined(RT_EXEC_BP) || \
@@ -352,7 +356,9 @@
  *                        RT_COMMAND_TAIL_HOOK, and FCBs 1 and 2 hold its first two
  *                        arguments; otherwise an empty tail and blank FCBs
  * RT_EXEC_WHOLE_PAGES    the EXEC loads the MZ's whole pages, as DOSBox-X (the last-page
- *                        count not applied); otherwise the load module's exact size
+ *                        count not applied): the file must run to its last page's end (a
+ *                        file ending at the header's module length, its last page short,
+ *                        stops on a short read); otherwise the load module's exact size
  * RT_EXEC_BUFFERED       the EXEC reads the executable in two reads when a buffer for it is
  *                        free (the header, then the rest of the header and the image; a
  *                        platform read may be an OS switch), else the image whole and the
@@ -428,7 +434,8 @@
  * RT_DEV_EGA, RT_KEY_IDLE, RT_KEY_INT15, RT_FAR_RETURN_REDIRECT, RT_VRAM_STRAY_AT,
  * RT_SHORT_BRANCHES, RT_BENCH, RT_DSP_CARD, RT_EMS_MERGED_ALIASES, RT_SMC_WINDOW and
  * RT_VRAM_WINDOW are also port_entry.i's macros when 1 (rt_entry.s cannot read this
- * header): the two must agree (scripts/lint_dos_runtime.py --port checks them).
+ * header): the two must agree (`python3 -m amigaxdev.dosrt lint PROJECT [--port DIR]` checks
+ * them).
  * The VGA register whitelist (vga.c, with RT_DEV_VGA): RT_VGA_SEQ_MEMORY_OK(v), RT_VGA_GC_MODE_OK(v),
  *   RT_VGA_GC_MISC_OK(v), RT_VGA_CRTC_MAX_SCAN_OK(v), RT_VGA_CRTC_UNDERLINE_OK(v),
  *   RT_VGA_CRTC_MODE_OK(v): the values the game writes; any other write stops. */

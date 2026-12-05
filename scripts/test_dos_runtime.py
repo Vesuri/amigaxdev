@@ -7,10 +7,13 @@ The tree's C modules, audio/fm_paula.c, audio/file_buffer.c and scripts/test_dos
 program's symbols stubbed, one function per test) are built with the host cc against the
 example port's profile (share/dos-runtime/example-port: no EMS, chained mode 13h, no
 pointer, no DSP, the AdLib at 388h, PIT latches on any channel, the gameport counted with
-IF set). Each test runs in its own process in an empty game directory:
+IF set; the main build's RT_PSP_HANDLER_SEG apart from RT_PARENT_PSP, as under a loader:
+MAIN below). Each test runs in its own process in an empty game directory:
 
-- exec: the MZ's EXEC, relocation, registers, PSP and MCB chain; the executable in two
-  reads (RT_EXEC_BUFFERED), and without a buffer the image and the relocations in a read each;
+- exec: the MZ's EXEC, relocation, registers, PSP (its handler vectors' segment and its
+  parent) and MCB chain; the executable in two reads (RT_EXEC_BUFFERED), and without a
+  buffer the image and the relocations in a read each; a file whose last page is short
+  stops on the whole-page read (RT_EXEC_WHOLE_PAGES);
 - pit: channel 0 reprogrammed, the counter latch of channels 0 and 2 read low then high;
 - irq0: the game's IRQ0 handler, the tick ring counted through a long service, the BIOS tick
   advanced only by the handler's chain (INT 1Ah reads it), the BIOS's own vector;
@@ -122,6 +125,8 @@ M68K_OBJDUMP = M68K_CC[:-3] + "objdump" if M68K_CC.endswith("gcc") else "m68k-am
 PLANTS = [
     ("machine.c", "        wr16(a, rd16(a) + load);\n    }\n    if (rest) {", "        wr16(a, rd16(a));\n    }\n    if (rest) {",
      "exec"),
+    ("machine.c", "wr16(p + 0x10, RT_PSP_HANDLER_SEG);", "wr16(p + 0x10, RT_PARENT_PSP);", "exec"),
+    ("machine.c", "wr16(p + 0x14, RT_PSP_HANDLER_SEG);", "wr16(p + 0x14, RT_PARENT_PSP);", "exec"),
     ("machine.c", "relocs_at >= sizeof h ? plat_alloc(skip + size) : 0;", "relocs_at >= sizeof h ? (uint8_t *)0 : 0;", "exec"),
     ("machine.c", "        if (!rest && k % BLOCK == 0) {", "        if (!rest && k % BLOCK == 1) {", "exec"),
     ("ports.c", "#if !RT_PIT_LATCH_ANY\n", "#if 1\n", "pit"),
@@ -218,6 +223,9 @@ PLANTS = [
     ("ports.c", "            return;     /* a second latch", "            ;     /* a second latch", "unlatched"),
 ]
 
+# The main build's profile over the example: the shell's handlers in another segment than
+# the parent PSP (a loader such as LOADFIX between them), so that exec tells them apart.
+MAIN = {"RT_PSP_HANDLER_SEG": "0x0712"}
 # Profile variants: (name, extra cc flags, {option: value} over the example's port_config.h,
 # lines appended, whether it must compile)
 POINTER = ["#define RT_POINTER_TRANSPARENT 0xfd", "#define RT_POINTER_FILL 0xfe",
@@ -243,6 +251,7 @@ PROFILE_OF = dict([(t, (EGA, [])) for t in TESTS_EGA] + [(t, (DSP, [])) for t in
                   [(t, (UNLATCHED, [])) for t in TESTS_UNLATCHED])
 VARIANTS = [
     ("example", [], {}, [], True),
+    ("the main build's: the handlers' segment apart from the parent PSP", [], MAIN, [], True),
     ("example sync", ["-DPORT_SYNC"], {}, [], True),
     ("an EXEPACK root, sync", ["-DPORT_SYNC"], EXEPACK, [], True),
     ("planar, pointer, mouse poll, CRTC start", [],
@@ -351,6 +360,7 @@ VARIANTS = [
      {"RT_DEV_KBC": "0", "RT_IRQ1_GUEST": "0", "RT_DEV_PORT61": "0", "RT_DEV_GAMEPORT": "0",
       "RT_GAMEPORT_TICKED": "0", "RT_DEV_OPL_TIMERS": "0"}, [], True),
     ("a missing option name", [], {"RT_GAMEPORT_TICKED": None}, [], False),
+    ("a missing reference machine constant: the handlers' segment", [], {"RT_PSP_HANDLER_SEG": None}, [], False),
     ("an option without its constant", [], {"RT_EMS": "1"}, [], False),
 ]
 
@@ -473,11 +483,9 @@ def plant(work: Path, k: int, p) -> str | None:
             return None
         return None if check_align(tree, work) else f"plant {k} ({file}, {test}): not caught"
     binary = tree / "t"
-    port = None
-    if test in PROFILE_OF:
-        port = work / f"plant{k}-profile-port"
-        shutil.copytree(tree / "example-port", port)
-        (port / "port_config.h").write_text(port_config(*PROFILE_OF[test], tree))
+    port = work / f"plant{k}-profile-port"
+    shutil.copytree(tree / "example-port", port)
+    (port / "port_config.h").write_text(port_config(*PROFILE_OF.get(test, (MAIN, [])), tree))
     err = build(tree, binary, port)
     if err:
         return f"plant {k} ({file}, {test}): does not build: {err.strip().splitlines()[0]}"
@@ -493,7 +501,10 @@ def main(argv: list[str]) -> int:
     failed = []
     try:
         binary = work / "t"
-        err = build(TREE, binary)
+        main_port = work / "main-port"
+        shutil.copytree(TREE / "example-port", main_port)
+        (main_port / "port_config.h").write_text(port_config(MAIN, []))
+        err = build(TREE, binary, main_port)
         if err:
             print(err)
             return 1

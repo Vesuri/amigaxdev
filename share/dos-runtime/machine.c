@@ -46,8 +46,8 @@ static void psp(uint16_t seg)
     wr16(p + 0x02, RT_TOP_SEG);
     put_bytes(p + 0x05, "\x9a\xf0\xfe\x1d\xf0", 5);  /* reference CP/M far call */
     wr16(p + 0x0a, RT_PSP_INT22_OFF); wr16(p + 0x0c, RT_PSP_INT22_SEG);
-    wr16(p + 0x0e, RT_PSP_INT23_OFF); wr16(p + 0x10, RT_PARENT_PSP);
-    wr16(p + 0x12, RT_PSP_INT24_OFF); wr16(p + 0x14, RT_PARENT_PSP);
+    wr16(p + 0x0e, RT_PSP_INT23_OFF); wr16(p + 0x10, RT_PSP_HANDLER_SEG);
+    wr16(p + 0x12, RT_PSP_INT24_OFF); wr16(p + 0x14, RT_PSP_HANDLER_SEG);
     wr16(p + 0x16, RT_PARENT_PSP);
     put_bytes(p + 0x18, jft, sizeof jft);
     wr16(p + 0x2c, RT_ENV_SEG);

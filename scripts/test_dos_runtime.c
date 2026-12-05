@@ -212,11 +212,12 @@ static uint8_t mem[RT_GUEST_BYTES + RT_STATE_BYTES + RT_EMS_BYTES] __attribute__
 #define PSP (LOAD - 0x10)
 
 /* A minimal MZ: one 512-byte page, a 2-paragraph header, one relocation at 0000:0004
- * (word 0012h), SS:SP 0010:0100, CS:IP 0000:0000. */
-static void write_exe(void)
+ * (word 0012h), SS:SP 0010:0100, CS:IP 0000:0000. With last_page (1-511) the page is
+ * short: the header's last-page count and the file end at last_page bytes. */
+static void write_exe_short(uint16_t last_page)
 {
     uint8_t f[512] = {0};
-    uint16_t h[14] = {0x5a4d, 0x0000, 1, 1, 2, 0, 0xffff, 0x0010, 0x0100, 0, 0x0000, 0x0000, 0x1c, 0};
+    uint16_t h[14] = {0x5a4d, last_page, 1, 1, 2, 0, 0xffff, 0x0010, 0x0100, 0, 0x0000, 0x0000, 0x1c, 0};
     for (int k = 0; k < 14; ++k) {
         f[2 * k] = (uint8_t)h[k];
         f[2 * k + 1] = (uint8_t)(h[k] >> 8);
@@ -224,10 +225,13 @@ static void write_exe(void)
     f[0x1c] = 0x04; /* relocation 0000:0004 */
     f[32 + 4] = 0x12;
     f[32 + 5] = 0x00;
+    size_t n = last_page ? last_page : sizeof f;
     FILE *o = fopen(RT_PORT_EXE, "wb");
-    CHECK(o && fwrite(f, 1, sizeof f, o) == sizeof f);
+    CHECK(o && fwrite(f, 1, n, o) == n);
     fclose(o);
 }
+
+static void write_exe(void) { write_exe_short(0); }
 
 static void start(void)
 {
@@ -264,9 +268,19 @@ static void out8(uint32_t port, uint8_t v) { rt_port_out(port, v, 8); }
 
 /* EXEC of the MZ: load module and relocation, the registers, the PSP and the MCB chain;
  * with RT_EXEC_BUFFERED the executable in two reads, and without a buffer for it the image
- * and the relocations in one read each. */
+ * and the relocations in one read each. The PSP's handler vectors in RT_PSP_HANDLER_SEG,
+ * its parent RT_PARENT_PSP (the script's main build sets them apart, as under a loader).
+ * A file whose last page is short: RT_EXEC_WHOLE_PAGES stops on the short read, the exact
+ * size loads it. */
 static void test_exec(void)
 {
+    write_exe_short(0x40);
+#if RT_EXEC_WHOLE_PAGES
+    STOPS(rt_start(mem));
+#else
+    rt_start(mem);
+    CHECK_EQ(rd16(lin(LOAD, 4)), 0x0012 + LOAD);
+#endif
 #if RT_EXEC_BUFFERED
     write_exe();
     alloc_fails = 1;
@@ -290,12 +304,20 @@ static void test_exec(void)
     CHECK_EQ(rd16(lin(PSP, 0)), 0x20cd);
     CHECK_EQ(rd16(lin(PSP, 2)), RT_TOP_SEG);
     CHECK_EQ(rd16(lin(PSP, 0x2c)), RT_ENV_SEG);
+    CHECK_EQ(rd16(lin(PSP, 0x0e)), RT_PSP_INT23_OFF);
+    CHECK_EQ(rd16(lin(PSP, 0x10)), RT_PSP_HANDLER_SEG);
+    CHECK_EQ(rd16(lin(PSP, 0x12)), RT_PSP_INT24_OFF);
+    CHECK_EQ(rd16(lin(PSP, 0x14)), RT_PSP_HANDLER_SEG);
+    CHECK_EQ(rd16(lin(PSP, 0x16)), RT_PARENT_PSP);
+    CHECK_EQ(rd16(0x23 * 4 + 2), RT_PSP_HANDLER_SEG);     /* the example's vectors[] */
+    CHECK_EQ(rd16(0x24 * 4 + 2), RT_PSP_HANDLER_SEG);
     CHECK_EQ(rd8(lin(RT_ENV_SEG - 1, 0)), 'M');
     CHECK_EQ(rd16(lin(RT_ENV_SEG - 1, 3)), RT_ENV_PARAS);
     CHECK_EQ(rd8(lin(PSP - 1, 0)), 'Z');
     CHECK_EQ(rd16(lin(PSP - 1, 1)), PSP);
     CHECK_EQ(rd16(lin(PSP - 1, 3)), RT_TOP_SEG - PSP);
-    puts("exec: MZ loaded (in two reads) and relocated, PSP and MCBs as the reference builds them");
+    puts("exec: MZ loaded (in two reads) and relocated, PSP and MCBs as the reference builds them, "
+         "a short last page");
 }
 
 /* PIT: channel 0 reprogrammed (mode 3, divisor 2000h), counter latches of channels 0 and 2
