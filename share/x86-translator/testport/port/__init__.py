@@ -32,7 +32,17 @@ SYNC_SYMBOL = "TP_SYNC"
 # away, its reader, and the slot's second byte (the store then leaves the span); each must
 # stop generation. TP_PLANT=narrowjs makes the proof's branch narrowing bound the wrong
 # edge of JS and JNS (annotation_rows patches it once the proof module is loaded); the
-# key clear's loop rows must then fail the footprint check.
+# key clear's loop rows must then fail the footprint check. TP_PLANT=nocallfacts,
+# nofactpaths and nosignedbytes turn the proof's irq_call_facts, irq_fact_paths and
+# irq_signed_bytes off, and TP_PLANT=nowordtable drops the irq-bounds.csv word table:
+# each must fail the footprint check of its row, as must TP_PLANT=noloadbound, which
+# drops the irq-load-bounds.csv row. TP_PLANT=deadbound extends the dead slot's bound
+# past its span and TP_PLANT=loadsite moves the load bound to the store after its load:
+# each must stop generation.
+_OFF = {"nocallfacts": "irq_call_facts", "nofactpaths": "irq_fact_paths",
+        "nosignedbytes": "irq_signed_bytes"}
+if os.environ.get("TP_PLANT") in _OFF:     # one of the proof's precision rules off
+    VARIANTS = {_OFF[os.environ["TP_PLANT"]]: False}
 if os.environ.get("TP_PLANT") == "noversion":
     del VERSION
 if os.environ.get("TP_PLANT") == "badvariant":
@@ -46,7 +56,8 @@ if os.environ.get("TP_PLANT") in ("thunks", "plink"):
 def annotation_rows(name, rows):
     """The annotation plants (above): noreturn.csv or irq-hooks.csv without its rows,
     irq-ports.csv without port 61h, irq-dead-stores.csv without its row, its reader or
-    its span's second byte."""
+    its span's second byte, irq-bounds.csv without its word table or with the dead
+    slot's bound past the span, irq-load-bounds.csv without its row or at a store."""
     plant = os.environ.get("TP_PLANT")
     if plant == "narrowjs" and name == "irq-dead-stores.csv":     # read as a handler starts
         irq = sys.modules.get("translator.irq")
@@ -61,6 +72,14 @@ def annotation_rows(name, rows):
         return []
     if (name, plant) == ("irq-ports.csv", "hookport"):
         return [r for r in rows if int(r["port"], 16) != 0x61]
+    if (name, plant) == ("irq-bounds.csv", "nowordtable"):
+        return [r for r in rows if r["variable"] != "0040-0045"]
+    if (name, plant) == ("irq-load-bounds.csv", "noloadbound"):
+        return []
+    if (name, plant) == ("irq-load-bounds.csv", "loadsite"):     # the store: no load
+        return [dict(r, offset="0x000f8") for r in rows]
+    if (name, plant) == ("irq-bounds.csv", "deadbound"):    # past the dead slot
+        return [dict(r, variable="000E-0010") if r["variable"] == "000E-000F" else r for r in rows]
     if name == "irq-dead-stores.csv" and plant == "nodead":
         return []
     if name == "irq-dead-stores.csv" and plant in ("deadreader", "deadspan"):

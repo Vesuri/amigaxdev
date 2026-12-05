@@ -38,7 +38,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 TESTPORT = ROOT / "share/x86-translator/testport"
 TREE = ROOT / "share/x86-translator/translator"
-SEEDS = (0x0000, 0x0018, 0x001E, 0x0047, 0x004F, 0x0100)   # image offsets of block starts
+SEEDS = (0x0000, 0x0018, 0x001E, 0x0047, 0x004F, 0x0180)   # image offsets of block starts
 STOP_OPS = {"int", "in", "out", "outs", "ins", "call", "callf", "jmp", "jmpf", "jcc", "loop",
             "loope", "loopne", "jcxz", "ret", "retf", "iret", "hlt", "int3", "into"}
 
@@ -80,7 +80,9 @@ def gen(work: Path, plant: str = "") -> subprocess.CompletedProcess:
                           capture_output=True, text=True)
 
 
-def check_outputs(work: Path) -> list[str]:
+def check_outputs(work: Path, exact: bool = True) -> list[str]:
+    """The generated files and the footprint rows; `exact` False (the other variants:
+    the proof's precision options off) leaves out the write rows, which then merge."""
     bad = []
     out = work / "build/gen"
     for f in ("TP.EXE.ir", "TP.EXE.s", "program.s", "support.s", "equates.i", "irq-footprint.csv",
@@ -99,13 +101,26 @@ def check_outputs(work: Path) -> list[str]:
                  "port,system,0x061,0x061,r,TP.EXE+0008D",    # ... and port read (untraced)
                  "mem,0020,0x0020,0x0024,w,TP.EXE+000A5",     # ... its `dec bx; jns` loop's stores
                  "mem,0020,0x0028,0x002c,w,TP.EXE+000B2",     # ... and its `dec bx; js` loop's
+                 "mem,0020,0x0050,0x0053,w,TP.EXE+000C4",     # ... its word-table loop's stores
+                 "mem,0020,0x006a,0x006a,w,TP.EXE+00103",     # ... a fact entering a callee
+                 "mem,0020,0x0073,0x0073,w,TP.EXE+000D7",     # ... and one leaving it
+                 "mem,0020,0x01a0,0x01a0,w,TP.EXE+000E4",     # ... paths apart by a flag byte
+                 "mem,0020,0x0084,0x0184,w,TP.EXE+000F0",     # ... a signed high byte
+                 "mem,0020,0x01d0,0x01d5,w,TP.EXE+000F8",     # ... an index a load bound gives
+                 "runtime,load bound 0000..0005 (irq-load-bounds.csv; I3 checks every execution),,,,"
+                 "TP.EXE+000F4",                              # ... which the monitor checks
                  "dead,0020,0x000e,0x000f,w,TP.EXE+00098",    # ... its dead store (irq-dead-stores.csv)
                  "dead,0020,0x000e,0x000f,r,TP.EXE+00095",    # ... and the slot's reader
+                 # ... whose bound the monitor checks at that read (not after the dead store)
+                 "runtime,bounded 0020:000E in the dead-store span 0020:000E..000F "
+                 "(I3 checks it at the listed reads),,,,TP.EXE+00095",
                  "port,PIC,0x020,0x020,w,TP.EXE+0005C TP.EXE+00073",
                  "port,keyboard,0x060,0x060,r,TP.EXE+00068",
                  "exit,iret,,,,TP.EXE+00060 TP.EXE+00077"):
-        if want not in fp:
+        if want not in fp and (exact or not (want.startswith("mem,") and ",w," in want)):
             bad.append(f"irq-footprint.csv: no row {want}")
+    if exact and "bounded 0020:000E store" in fp:
+        bad.append("irq-footprint.csv: the dead store's interrupted DI checked against the slot's bound")
     polls = (out / "poll-points.csv").read_text().splitlines()[1:] if (out / "poll-points.csv").exists() else []
     kinds = {p.split(",")[2] for p in polls}
     if not {"loop", "access", "int"} <= kinds:
@@ -441,19 +456,25 @@ def main(argv: list[str]) -> int:
             print(r.stdout[-3000:], r.stderr[-3000:])
             bad.append("make gen of the test port with the other variants failed")
         else:
-            bad += [f"other variants: {x}" for x in check_outputs(w) + assemble(w)]
+            bad += [f"other variants: {x}" for x in check_outputs(w, exact=False) + assemble(w)]
             diffs, cases = blocks(w)
             bad += [f"other variants: {x}" for x in diffs]
             print(f"other variants: {len(SEEDS)} blocks, {cases} cases")
         bad += cache_checks(base)
-        # a plant that leaves generation running: the proof's narrowing on the wrong
-        # edge of JS/JNS must fail the footprint check of the key clear's loop rows
-        w = export(base, "plant-narrowjs", "narrowjs")
-        r = gen(w, "narrowjs")
-        loops = [x for x in check_outputs(w) if "0x0020,0x0024" in x or "0x0028,0x002c" in x]
-        if len(loops) != 2:
-            bad.append(f"plant narrowjs: the footprint check did not fail on both loop rows "
-                       f"(rc {r.returncode}, {loops})")
+        # plants of the proof's precision: each must fail the footprint check of its rows
+        # (the narrowing on the wrong edge of JS/JNS; an option off; the word table or the load bound gone)
+        for plant, rows in (("narrowjs", ("0x0020,0x0024", "0x0028,0x002c")),
+                            ("nocallfacts", ("0x006a,0x006a", "0x0073,0x0073")),
+                            ("nofactpaths", ("0x01a0,0x01a0",)),
+                            ("nosignedbytes", ("0x0084,0x0184",)),
+                            ("nowordtable", ("0x0050,0x0053",)),
+                            ("noloadbound", ("0x01d0,0x01d5",))):
+            w = export(base, f"plant-{plant}", plant)
+            r = gen(w, plant)
+            failed = [x for x in check_outputs(w) if any(k in x for k in rows)]
+            if len(failed) != len(rows):
+                bad.append(f"plant {plant}: the footprint check did not fail on its rows "
+                           f"(rc {r.returncode}, {failed})")
         # plants that must stop generation
         for name, plant, want in (("push186", "push186", "80186 form under the 8086 CPU option"),
                                   ("noversion", "noversion", "port.VERSION"),
@@ -467,6 +488,8 @@ def main(argv: list[str]) -> int:
                                   ("nodead", "nodead", "(interrupted state) to 0020"),
                                   ("deadreader", "deadreader", "not a listed reader"),
                                   ("deadspan", "deadspan", "outside its irq-dead-stores.csv span"),
+                                  ("deadbound", "deadbound", "meets the dead-store span"),
+                                  ("loadsite", "loadsite", "TP.EXE+000F8 is no handler load"),
                                   ("noannotation", "", "a required annotation file is missing"),
                                   ("nowriters", "", "no column 'writers' (its columns: module, first, last, kind, form)")):
             w = export(base, f"plant-{name}", plant)

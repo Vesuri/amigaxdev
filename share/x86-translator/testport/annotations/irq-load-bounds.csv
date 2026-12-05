@@ -1,0 +1,2 @@
+module,offset,lo,hi,reason
+TP.EXE,0x000f4,0x0000,0x0005,"the word at DSEG:01C0, an index the proof cannot bound otherwise (measured; the monitor checks every execution)"

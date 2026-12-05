@@ -5,7 +5,7 @@ instructions, no third-party bytes.
 
 Layout (image offsets; link paragraph = offset / 16):
 - 0000h code segment 0000: start-up, the main loop and the two hardware handlers;
-- 0100h code segment 0010: a far routine;
+- 0180h code segment 0018: a far routine;
 - 0200h data segment 0020 (DSEG): the tick count (+0), the last scan code (+2), the far
   routine's counter (+4), the exit routine's offset (+6), the key tick's offset (+8),
   the key tick's copy of the scan code (+0Ah), the key clear's port byte (+0Ch), its dead slot (+0Eh) and its loops' bytes
@@ -30,6 +30,16 @@ after it on the same path (the host monitor's rule).
 Then two loops over BX = 2, 1, 0 store AL at DSEG:0020+2*BX and DSEG:0028+2*BX, one
 continuing on `dec bx; jns`, one leaving on `dec bx; js`: the proof's branch narrowing
 bounds BX on those edges, so the footprint rows are exactly 0020..0024 and 0028..002C.
+Then the proof's other precision rules, each with its footprint row: a loop loading
+SI from the word table DSEG:0040..0045 (irq-bounds.csv: 0..3) and storing at
+DSEG:0050+SI; a near call that reads the word fact its caller set at DSEG:0060 and
+sets one at DSEG:0062 that the caller reloads (irq_call_facts: stores at DSEG:006A
+and DSEG:0073); a call returning BX FFFFh with the flag byte DSEG:0090 set, or 0
+with it clear, then a store at DSEG:01A0+BX only on the clear flag (irq_fact_paths:
+the paths stay apart, so BX is 0 there); and BX FFFFh or 0 under `mov bl,4`, a
+store at DSEG:0180+BX (irq_signed_bytes: BX FF04h..0004h, DSEG:0084..0184); and SI
+loaded from the word DSEG:01C0, which irq-load-bounds.csv bounds to 0..5 at that load,
+then a store at DSEG:01D0+SI (DSEG:01D0..01D5).
 """
 
 from __future__ import annotations
@@ -39,7 +49,7 @@ import struct
 import sys
 from pathlib import Path
 
-DSEG, FSEG, SSEG = 0x20, 0x10, 0x30
+DSEG, FSEG, SSEG = 0x20, 0x18, 0x30
 NAME = "TP.EXE"
 
 
@@ -169,7 +179,46 @@ def main_code() -> Asm:
     a.rel8(0x78, "jsdone")                      # js
     a.rel8(0xEB, "jsloop")                      # jmp
     a.at("jsdone")
+    a.raw(0xBB, 0x02, 0x00)                     # mov bx,2
+    a.at("wloop")                               # a word table (irq-bounds.csv 0040-0045)
+    a.raw(0x8B, 0xF3, 0xD1, 0xE6)               # mov si,bx; shl si,1
+    a.raw(0x8B, 0x74, 0x40)                     # mov si,[si+40h]: 0..3, the table's bound
+    a.raw(0x88, 0x44, 0x50)                     # mov [si+50h],al: DSEG:0050..0053
+    a.raw(0x4B)                                 # dec bx
+    a.rel8(0x79, "wloop")                       # jns
+    a.raw(0xC7, 0x06, 0x60, 0x00, 0x02, 0x00)   # mov word [60h],2: a fact for the callee
+    a.rel16(0xE8, "facts")                      # call facts
+    a.raw(0x8B, 0x1E, 0x62, 0x00)               # mov bx,[62h]: the callee's fact (3)
+    a.raw(0x88, 0x47, 0x70)                     # mov [bx+70h],al: DSEG:0073
+    a.rel16(0xE8, "flagged")                    # call flagged: BX FFFFh with [90h] = 1, or 0
+    a.raw(0xF6, 0x06, 0x90, 0x00, 0x01)         # test byte [90h],1
+    a.rel8(0x75, "skip")                        # jnz skip: the FFFFh path
+    a.raw(0x88, 0x87, 0xA0, 0x01)               # mov [bx+1A0h],al: DSEG:01A0 (BX 0)
+    a.at("skip")
+    a.raw(0x84, 0xC0)                           # test al,al
+    a.rel8(0x74, "signed")                      # jz: BX FFFFh or 0 (-1..0)
+    a.raw(0x31, 0xDB)                           # xor bx,bx
+    a.at("signed")
+    a.raw(0xB3, 0x04)                           # mov bl,4: BX FF04h or 0004h
+    a.raw(0x88, 0x87, 0x80, 0x01)               # mov [bx+180h],al: DSEG:0084..0184
+    a.at("loadbound")
+    a.raw(0x8B, 0x36, 0xC0, 0x01)               # mov si,[1C0h]: 0..5 (irq-load-bounds.csv)
+    a.raw(0x88, 0x84, 0xD0, 0x01)               # mov [si+1D0h],al: DSEG:01D0..01D5
     a.raw(0x5E, 0x5B)                           # pop si; pop bx
+    a.raw(0xC3)                                 # ret
+    a.at("facts")                               # reads its caller's fact, sets one
+    a.raw(0x8B, 0x1E, 0x60, 0x00)               # mov bx,[60h]: 2
+    a.raw(0x88, 0x47, 0x68)                     # mov [bx+68h],al: DSEG:006A
+    a.raw(0xC7, 0x06, 0x62, 0x00, 0x03, 0x00)   # mov word [62h],3
+    a.raw(0xC3)                                 # ret
+    a.at("flagged")                             # a stop flag and an index apart
+    a.raw(0xC6, 0x06, 0x90, 0x00, 0x00)         # mov byte [90h],0
+    a.raw(0xBB, 0x00, 0x00)                     # mov bx,0
+    a.raw(0x84, 0xC0)                           # test al,al
+    a.rel8(0x74, "flagdone")                    # jz
+    a.raw(0xC6, 0x06, 0x90, 0x00, 0x01)         # mov byte [90h],1
+    a.raw(0xBB, 0xFF, 0xFF)                     # mov bx,0FFFFh
+    a.at("flagdone")
     a.raw(0xC3)                                 # ret
     return a
 

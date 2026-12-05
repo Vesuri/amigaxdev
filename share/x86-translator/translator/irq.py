@@ -216,15 +216,16 @@ class Violation(Exception):
 
 def bounds() -> dict[tuple[str, int, int], tuple[int, int, int]]:
     """(class, first, width) -> (lo, hi, last): every element at first..last (a
-    variable, or `first-last` a byte table) holds lo..hi; a load that lies inside
-    takes the bound."""
+    variable, or `first-last` a table of bytes or of words, `last` its last byte)
+    holds lo..hi; a load that lies inside takes the bound (in a word table, one
+    starting at an element: the monitor checks the alignment)."""
     out = {}
     for r in image.rows("irq-bounds.csv"):
         if r["variable"] == "*" or r["width"] in ("*", "far"):
             continue
         first, _, last = r["variable"].partition("-")
         w = int(r["width"])
-        if last and w != 8:
+        if last and (w not in (8, 16) or w == 16 and (int(last, 16) - int(first, 16)) % 2 != 1):
             raise Violation(f"irq-bounds.csv: table {r['class']}:{r['variable']} of {w}-bit elements")
         out[(r["class"], int(first, 16), w)] = (int(r["lo"], 16), int(r["hi"], 16),
                                                int(last or first, 16))
@@ -234,8 +235,12 @@ def bounds() -> dict[tuple[str, int, int], tuple[int, int, int]]:
 def bound_of(rows, cls, a, b, w):
     """The irq-bounds.csv bound (lo, hi) of a w-bit load of cls bytes a..b, else None."""
     for (bc, first, bw), (lo, hi, last) in rows.items():
-        if bc == cls and bw == w and first <= a and b <= last + w // 8 - 1 and \
-                (w == 8 or a == first):
+        if bc != cls or bw != w:
+            continue
+        if w == 16 and last > first:    # a word table: a load starting at an element
+            if first <= a and b <= last and (a - first) % 2 == 0:
+                return lo, hi
+        elif first <= a and b <= last + w // 8 - 1 and (w == 8 or a == first):
             return lo, hi
     return None
 
@@ -281,6 +286,19 @@ def dead_stores() -> dict[tuple[str, int], tuple[tuple[str, int, int], frozenset
             readers.add(site((mod, int(off, 16))))
         out[(r["module"], int(r["offset"], 16))] = (
             (r["class"], int(r["first"], 16), int(r["last"], 16)), frozenset(readers))
+    return out
+
+
+def load_bounds() -> dict[tuple[str, int], tuple[int, int]]:
+    """annotations/irq-load-bounds.csv: (module, offset) -> (lo, hi): the value the
+    handler instruction at that site loads from memory (a word or a byte by its operand
+    size) lies in lo..hi (measured; a runtime row: the monitor checks every execution)."""
+    out = {}
+    for r in image.rows("irq-load-bounds.csv"):
+        lo, hi = int(r["lo"], 16), int(r["hi"], 16)
+        if not 0 <= lo <= hi <= 0xFFFF:
+            raise Violation(f"irq-load-bounds.csv: {r['module']}+{r['offset']}: bound {r['lo']}..{r['hi']}")
+        out[(r["module"], int(r["offset"], 16))] = (lo, hi)
     return out
 
 
@@ -361,7 +379,10 @@ def runtime_class(cls, a, b) -> str:
 # compiled code's reload of a tested field sees the bound. A store through the
 # fact's own form sets it; it dies when a register of its address changes, at a
 # non-stack store that may meet it (any but one through the same address registers
-# to other bytes), at calls, and at INT 67h unless its segment is a module class.
+# to other bytes), at calls (a constant-address one enters the callee, and one the
+# callee holds at its return is the caller's: irq_call_facts), and at INT 67h unless its
+# segment is a module class. States apart by the constant values of the tested flag
+# bytes they know (fact_paths, irq_fact_paths).
 FACT = 1 << 32
 _FACTS: dict = {}
 FACT_REGS: dict = {}
@@ -523,10 +544,14 @@ def rng(v, w):
 
 def srng(v, w):
     """(lo, hi) as a signed interval when the value is one (a range ("r", lo, hi)
-    with lo < 0: -1..N and the like), else as rng."""
+    with lo < 0: -1..N and the like, or a word's bytes apart with the high one signed:
+    their hull), else as rng."""
     v = raw(v)
     if v[0] == "r" and v[1] < 0 and v[2] <= mask(w):
         return v[1], v[2]
+    if v[0] == "b" and w == 16 and raw(v[2])[0] == "r" and raw(v[2])[1] < 0:
+        a, h = rng(v[1], 8), raw(v[2])      # bytes apart, the high one signed (combine)
+        return h[1] * 256 + a[0], h[2] * 256 + a[1]
     return rng(v, w)
 
 
@@ -572,8 +597,8 @@ def split(v, k):
     t = v[0]
     if t == "c":
         return ("c", v[1] >> 8 * k & 0xFF)
-    if t == "r" and v[1] < 0:
-        return ("r", 0, 0xFF)
+    if t == "r" and v[1] < 0:      # a signed word: its high byte signed (-1..0: 00h or FFh)
+        return mk(v[1] >> 8, v[2] >> 8, 8) if k and V("irq_signed_bytes") else ("r", 0, 0xFF)
     if t == "r":
         return mk(v[1] >> 8 * k if k else v[1], v[2] >> 8 * k if k else v[2], 8) if k or v[2] < 256 \
             else ("r", 0, 0xFF)
@@ -594,6 +619,11 @@ def combine(lo, hi):
         return ("e", lo[1])
     if lo[0] in TAINT or hi[0] in TAINT:
         return ("p", lo, hi)
+    if hi[0] == "r" and hi[1] < 0 and V("irq_signed_bytes"):    # a signed high byte (split)
+        a = rng(lo, 8)
+        if a == (0, 0xFF) or hi[1] == hi[2]:    # the signed interval is exact
+            return mk(hi[1] * 256 + a[0], hi[2] * 256 + a[1], 16)
+        return ("b", mk(*a, 8), hi)     # else the bytes apart (srng: the signed hull)
     a, b = rng(lo, 8), rng(hi, 8)
     if b[0] != b[1] and a != (0, 0xFF):     # not one interval: the bytes apart
         return ("b", mk(*a, 8), mk(*b, 8))
@@ -679,7 +709,9 @@ def seg_join(a, b):
 def widen(o, v, th=()):
     """v widened from o: a range bound that grew goes to the next threshold (th:
     the compare constants near a loop head), a byte's end (FFh), the end of the
-    signed positive half, then the end."""
+    signed positive half, then the end; a lower bound that fell, to the next of the
+    thresholds, 0, -1, -80h and -100h (a sign-extended byte; a word whose high byte is
+    FFh: irq_signed_bytes), then -8000h."""
     if v[0] == "in":
         return ("in", v[1], widen(o[2] if o and o[0] == "in" else None, v[2], th))
     if v[0] == "sd":
@@ -696,8 +728,9 @@ def widen(o, v, th=()):
         old = signed(*old, 16)
         if old is None:
             return ("r", 0, 0xFFFF)
+    low = {0, -1} | ({-0x80, -0x100} if V("irq_signed_bytes") else set())
     lo = old[0] if v[1] >= old[0] else \
-        max((t for t in set(th) | {0, -1} if t <= v[1]), default=-0x8000)
+        max((t for t in set(th) | low if t <= v[1]), default=-0x8000)
     hi = old[1] if v[2] <= old[1] else \
         min(t for t in set(th) | {0xFF, 0x7FFF, 0xFFFF} if t >= v[2])
     return mk(lo, hi, 16)
@@ -717,6 +750,7 @@ class Footprint:
     dead: dict = field(default_factory=lambda: defaultdict(set))      # (cls, lo, hi) -> dead stores
     kept: dict = field(default_factory=lambda: defaultdict(set))      # (cls, lo, hi) -> return sites
     stale: dict = field(default_factory=dict)                         # site -> (w, lo, hi)
+    load_sites: set = field(default_factory=set)                      # irq-load-bounds.csv sites met
     body: set = field(default_factory=set)                            # handler-body instructions
     depth: int = 0
     nodes: set = field(default_factory=set)
@@ -809,6 +843,15 @@ def signature(s):
     return regs
 
 
+def fact_paths(s, tested):
+    """The constant values of a state's facts at the constant-address bytes some
+    instruction tests against a constant (`test`/`cmp byte [m],imm`): states that know
+    different values of such a flag byte stay apart (a callee that sets a stop flag
+    and returns another index than the rest: the caller's test of the flag then
+    separates them), until SIGNATURES states join."""
+    return tuple((k, v[1]) for k, (w, v) in s[2] if k in tested and v[0] == "c")
+
+
 def widen_state(old, new, th=()):
     """Widen the values that grew."""
     slots = dict(old[2])
@@ -836,6 +879,8 @@ class Handler:
         self.idiom_starts = set(self.idioms.values())
         self.segs = segs()
         self.stale = stale()
+        self.load_bounds = load_bounds()
+        self.load_bound = None
         self.fp = Footprint()
         self.stops = stops()
         self.hooks = hooks()
@@ -907,6 +952,8 @@ class Handler:
         k2 = (ctx, n)
         have = self.states.setdefault(k2, {})
         sig = signature(ns)
+        if V("irq_fact_paths"):     # known flag bytes keep paths apart (fact_paths)
+            sig += fact_paths(ns, self.tested_flags())
         for k in self.unrolled(n):      # a counted leaf loop: one state per count
             v = raw(ns[0][k])
             sig += (v if v[0] == "c" and (v[1] & 0xFFFF) <= DEC_UNROLL else None,)
@@ -938,6 +985,20 @@ class Handler:
         if k2 not in self.queued:
             self.queued.add(k2)
             self.work.append(k2)
+
+    def tested_flags(self):
+        """The fact keys of the constant-address bytes an instruction of the program
+        tests against a constant (fact_paths)."""
+        if not hasattr(self, "_tested"):
+            self._tested = set()
+            for u in self.prog.units.values():
+                for i in u.insns.values():
+                    if i.op in ("test", "cmp") and len(i.operands) == 2:
+                        a, b = i.operands
+                        if isinstance(a, Mem) and a.width == 8 and not (a.base or a.index) \
+                                and isinstance(b, Imm):
+                            self._tested.add(fact_key(a))
+        return self._tested
 
     def unrolled(self, n):
         """The counter registers of the leaf loops n lies in: a backward jcc right
@@ -1059,6 +1120,14 @@ class Handler:
         borland = not far and j is not None and j.op == "push" and j.operands[0] == Reg("cs") \
             and slots.get(2) == (16, self.cs_value(n))      # push cs; call near
         slots = {k: (w, ("in", ("slot", k), v)) for k, (w, v) in slots.items()}
+        if V("irq_call_facts"):
+            # A constant-address fact (a number or a segment) enters the callee: its
+            # DS is the caller's, and the callee's own stores and register writes kill
+            # it as anywhere (a reload of a word the caller just stored keeps its bound)
+            for k, (w, v) in q.slots.items():
+                if k >= FACT and not (FACT_FORM[k][1] or FACT_FORM[k][2]) and \
+                        raw(v)[0] in ("c", "r", "b", "s", "sd"):
+                    slots[k] = (w, raw(v))
         slots[0] = (16, ("ret", "ip"))
         if far or borland:
             slots[2] = (16, ("ret", "cs"))
@@ -1114,9 +1183,18 @@ class Handler:
 
         regs = {k: up(v) for k, v in e.regs.items()}
         slots = {k: s for k, s in c.slots.items() if d + WINDOW <= k < FACT or k <= SAVE}
-        if cctx[1] == "root" and V("irq_kept_facts"):
+        if V("irq_call_facts"):
+            # The callee's constant-address facts at its return hold (its stores and
+            # register writes killed the others): the caller's now, over the caller's own
+            for k, (w, v) in e.slots.items():
+                if k >= FACT and not (FACT_FORM[k][1] or FACT_FORM[k][2]) and \
+                        raw(v)[0] in ("c", "r", "b", "s", "sd"):
+                    slots[k] = (w, raw(v))
+        if cctx[1] == "root" and V("irq_kept_facts") and not V("irq_call_facts"):
             # A constant-address fact in a module class outlives a call from the handler
-            # body; Proof checks that only handler-body instructions write its bytes
+            # body; Proof checks that only handler-body instructions write its bytes.
+            # (With irq_call_facts the callee's return state is the caller's: a fact it
+            # does not return, it killed.)
             for k, s in c.slots.items():
                 if FACT <= k:
                     seg_r, base, index, disp, w = FACT_FORM[k]
@@ -1749,7 +1827,7 @@ class Handler:
                     p.slots[save_key(cls, a, w)] = (w, val)
                     self.fp.saves[(cls, a, a + size - 1)].add(site(n))
                     continue
-                dead = self.dead.get(n)
+                dead, dead_value = self.dead.get(n), False
                 if dead is not None:    # irq-dead-stores.csv: every store there stays in its span
                     (dc, d0, d1), _ = dead
                     if cls != dc or len(seg[1]) != 1 or not all(d0 <= x and y <= d1 for x, y in cpieces):
@@ -1757,9 +1835,11 @@ class Handler:
                                     f"span {dc}:{d0:04X}..{d1:04X}")
                     elif val is not None and val[0] in TAINT:
                         self.fp.dead[(dc, d0, d1)].add(site(n))
+                        dead_value = True   # no bound holds it (the monitor checks the span's
+                                            # bounds at the listed reads instead)
                 elif val is not None and val[0] in TAINT + ("sp",):
                     self.err(n, f"stores {val} (interrupted state) to {cls}")
-                for (bc, bv, bw), (blo, bhi, last) in self.bounds.items():
+                for (bc, bv, bw), (blo, bhi, last) in () if dead_value else self.bounds.items():
                     if bc == cls and bv <= b and a <= last + bw // 8 - 1:
                         exact_ = bound_of({(bc, bv, bw): (blo, bhi, last)}, cls, a, b, w) is not None
                         got = rng(val, bw) if val is not None and exact_ else None
@@ -1774,6 +1854,8 @@ class Handler:
             got_b = bound_of(self.bounds, cls, a, b, w)
             if got_b is not None:
                 got = mk(*got_b, w)
+                if w == 16 and a < b - 1:   # inside a word table, aligned as assumed
+                    self.fp.runtime[f"word table {cls} load at an element (I3 checks the alignment)"].add(site(n))
             for t0, t1, flo, fhi in self.far_rows.get(cls, ()):
                 at = lo if self.table_disp is None else self.table_disp + self.load_half
                 if w == 16 and t0 <= a and b <= t1 and (at - t0) % 4 == 0:
@@ -1946,7 +2028,7 @@ class Handler:
 
     def ops(self, n, i, p, u):
         """Interpret the lifted ops of i on path p: [(path, exit)]."""
-        self.seg_half, self.load_half = set(), 0
+        self.seg_half, self.load_half, self.load_bound = set(), 0, None
         done = self.rep_string(n, i, p)
         if done is not None:
             return done
@@ -1975,6 +2057,13 @@ class Handler:
         self.table_disp = mems[0].disp if len(mems) == 1 and (mems[0].base or mems[0].index) else None
         self.mem_op = mems[0] if len(mems) == 1 and i.op not in ("les", "lds") and \
             mems[0].seg != "ss" else None
+        self.load_bound = self.load_bounds.get(n)
+        if self.load_bound is not None:     # irq-load-bounds.csv: one memory operand's load
+            if len(mems) != 1 or len(loads) != 1 or i.op in ("les", "lds", "pop"):
+                self.err(n, "irq-load-bounds.csv: no handler load of one memory operand")
+                self.load_bound = None
+            else:
+                self.fp.load_sites.add(site(n))
         self.cur_op = i.op
         out, pending = [], [(0, p)]
         guard = 0
@@ -2081,7 +2170,16 @@ class Handler:
             return v
         if op == "load":
             self.load_half = 2 if a[1] in self.seg_half else 0
-            return self.access(n, q, self.val(q, a[0], 16), self.val(q, a[1], 16), w, "r")
+            got = self.access(n, q, self.val(q, a[0], 16), self.val(q, a[1], 16), w, "r")
+            if self.load_bound is not None:     # irq-load-bounds.csv: the measured values
+                lo, hi = self.load_bound
+                if hi > mask(w):
+                    self.err(n, f"irq-load-bounds.csv: bound {lo:#x}..{hi:#x} of a {w}-bit load")
+                    return got
+                self.fp.runtime[f"load bound {lo:04X}..{hi:04X} (irq-load-bounds.csv; "
+                                f"I3 checks every execution)"].add(site(n))
+                return mk(lo, hi, w)
+            return got
         if op == "in":
             port = raw(self.val(q, a[0], 16))
             self.port(n, port, "r")
@@ -2815,6 +2913,7 @@ def merge(fps) -> Footprint:
             for k, v in getattr(fp, name).items():
                 getattr(out, name)[k] |= v
         out.stale.update(fp.stale)
+        out.load_sites |= fp.load_sites
         out.depth = max(out.depth, fp.depth)
         out.nodes |= fp.nodes
         out.body |= fp.body
@@ -2898,6 +2997,17 @@ class Proof:
             if site(n) not in self.fp.dead.get(span, ()):
                 self.errors.append(f"irq-dead-stores.csv: {site(n)} stores no interrupted state "
                                    f"to {span[0]}:{span[1]:04X}..{span[2]:04X}")
+        for (cls, lo, hi) in self.dead:     # its bounds: read-time checks (the dead rule)
+            for (bc, bv, bw), (blo, bhi, last) in bounds().items():
+                end = last if bw == 16 and last > bv else last + bw // 8 - 1
+                if bc != cls or end < lo or hi < bv:
+                    continue
+                if not (lo <= bv and end <= hi):
+                    self.errors.append(f"irq-bounds.csv: {bc}:{bv:04X} meets the dead-store span "
+                                       f"{cls}:{lo:04X}..{hi:04X} (irq-dead-stores.csv) without lying in it")
+                else:
+                    self.fp.runtime[f"bounded {bc}:{bv:04X} in the dead-store span {cls}:{lo:04X}..{hi:04X} "
+                                    f"(I3 checks it at the listed reads)"].update(self.dead[(cls, lo, hi)][1])
         self.dead_read = defaultdict(set)   # span -> the sites seen reading it
         for (cls, lo, hi), (stores, readers) in self.dead.items():
             for (c, a, b, k), by in self.fp.mem.items():
@@ -2907,6 +3017,9 @@ class Proof:
                         self.errors.append(f"{' '.join(sorted(by - readers))}: reads {cls}:{a:04X}..{b:04X}, "
                                            f"the dead-store span {cls}:{lo:04X}..{hi:04X} "
                                            f"(irq-dead-stores.csv), not a listed reader")
+        for n in sorted(load_bounds()):     # every listed site: a handler load
+            if site(n) not in self.fp.load_sites:
+                self.errors.append(f"irq-load-bounds.csv: {site(n)} is no handler load")
         body = {site(n) for n in self.fp.body}
         for (cls, lo, hi), sites in self.fp.kept.items():    # facts kept across calls (irq_kept_facts)
             for (c, a, b, k), by in self.fp.mem.items():

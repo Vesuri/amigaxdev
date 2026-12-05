@@ -1,5 +1,4 @@
 counter,expected,reason
 stop_unknown site,2,"the return of the exit path's indirect call of the noreturn.csv exit routine (no fall-through: its padding is no code); the INT 09h handler's irq-hooks.csv call on any target but its traced one"
 dispatcher exit,1,"the exit path's indirect call: traced targets only, so any other target goes through the runtime dispatcher"
-AF store,1,"the key clear's last `dec bx` (its `js` loop): its flags reach the return to an indirect caller"
-PF store,1,"the same `dec bx`"
+PF store,2,"the key clear's last `test al,al` and its `flagged` callee's: their flags reach the returns to the callers"
