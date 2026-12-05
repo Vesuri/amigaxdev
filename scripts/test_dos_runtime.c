@@ -397,6 +397,41 @@ static void test_irq0(void)
     puts("irq0: ticks counted and delivered in order, the BIOS tick only by the chain");
 }
 
+#if RT_IRQ0_BIOS_TICK && RT_IRQ_POST_RAISES
+/* The platform's tick with the BIOS's own vector 08h (rt_irq0_bios_tick): counted at once with
+ * the ticks posted before it, declined behind a posted key, with IF clear or a guest vector;
+ * a post raises the interrupt itself (RT_IRQ_POST_RAISES). */
+static void test_biostick(void)
+{
+    start();
+    set_vector(8, RT_BIOS_INT08_SEG, RT_BIOS_INT08_OFF);
+    rt_irq_pending = 0;
+    G_IRQ = 0;
+    rt_irq_post(8);
+    CHECK_EQ(rt_irq_pending, 1);
+    CHECK_EQ(G_IRQ, 1);
+    rt_irq_post(8);
+    CHECK_EQ(rt_irq0_bios_tick(), 1);       /* the two posted, then this one */
+    CHECK_EQ(rt_irq0_bios, 3);
+    CHECK_EQ(rd32(0x46c), 3);
+    CHECK_EQ(rt_irq_pending, 0);
+    rt_irq_post(8);
+    rt_irq_post(9);
+    CHECK_EQ(rt_irq0_bios_tick(), 0);       /* behind the key: posted */
+    CHECK_EQ(rt_irq0_bios, 4);
+    CHECK_EQ(rt_irq_pending, 1);
+    CHECK_EQ(rt_irq_c((uint32_t)LOAD << 16 | 1, 0x0200), 0);   /* the key to the BIOS INT 09h */
+    G_IF = 0;
+    CHECK_EQ(rt_irq0_bios_tick(), 0);
+    G_IF = 1;
+    set_vector(8, LOAD, 0x0010);
+    CHECK_EQ(rt_irq0_bios_tick(), 0);
+    CHECK_EQ(rt_irq0_bios, 4);
+    CHECK_EQ(rd32(0x46c), 4);
+    puts("biostick: the BIOS tick at the platform's tick, after the posted ones; posts raise");
+}
+#endif
+
 /* The keyboard controller and port 61h: IRQ 1's byte latched for the game's INT 09h, the
  * acknowledge pulse, the LED command and its answers. */
 static void test_kbc(void)
@@ -538,11 +573,13 @@ static void test_dac(void)
     CHECK_EQ(rt_dac[15], 0x3f);
     CHECK_EQ(rt_dac[18], 0x02);
     CHECK_EQ(rt_dac[20], 0x04);
+#if RT_DAC_READS
     out8(0x3c7, 5);
     CHECK_EQ(in8(0x3c9), 0x3f);
     CHECK_EQ(in8(0x3c9), 0x10);
     CHECK_EQ(in8(0x3c9), 0x01);
     CHECK_EQ(in8(0x3c9), 0x02);
+#endif
     int seen = palettes;
     rt_video_flush();
     CHECK_EQ(palettes, seen + 1);
@@ -552,7 +589,15 @@ static void test_dac(void)
     }
     rt_video_flush();
     CHECK_EQ(palettes, seen + 1);
-    puts("dac: writes and reads in sequence, an unchanged rewrite no change");
+#if RT_DAC_WORD_OUT
+    rt_port_out(0x3c8, 0x2107, 16);             /* out dx, ax: index 7, red 21h */
+    out8(0x3c9, 0x22);
+    out8(0x3c9, 0x23);
+    CHECK_EQ(rt_dac[21], 0x21);
+    CHECK_EQ(rt_dac[22], 0x22);
+    CHECK_EQ(rt_dac[23], 0x23);
+#endif
+    puts("dac: writes and reads in sequence, an unchanged rewrite no change, a word to 3C8h");
 }
 
 /* Chained mode 13h: the mode set presents the whole frame; a marked row presents only its
@@ -694,6 +739,12 @@ static void test_files(void)
     rt_r.bx = h;
     dos(0x4400);
     CHECK_EQ(rt_r.dx, 0x0002);
+#if RT_DOS_STATUS_FILES
+    rt_r.bx = h;
+    dos(0x4407);                /* a file's output status: ready */
+    CHECK(!cf());
+    CHECK_EQ(rt_r.ax & 0xff, 0xff);
+#endif
     rt_r.bx = h;
     dos(0x3e00);
     CHECK(!cf());
@@ -701,6 +752,12 @@ static void test_files(void)
     dos(0x4400);                /* closed: handle 5 invalid */
     CHECK(cf());
     CHECK_EQ(rt_r.ax, 6);
+#if RT_DOS_STATUS_FILES
+    rt_r.bx = h;
+    dos(0x4407);
+    CHECK(cf());
+    CHECK_EQ(rt_r.ax, 6);
+#endif
     rt_r.bx = h;
     dos(0x3e00);
     CHECK(cf());
@@ -730,6 +787,19 @@ static void test_files(void)
     CHECK(!strcmp(dir, RT_PORT_DIR));
     dos(0x1900);
     CHECK_EQ(rt_r.ax & 0xff, 2);
+#if RT_DOS_SELECT_DRIVE
+    rt_r.dx = 2;
+    dos(0x0e00);                /* C: again: the reference's 26 drives */
+    CHECK_EQ(rt_r.ax & 0xff, 0x1a);
+    rt_r.dx = 0;
+    STOPS(dos(0x0e00));         /* A: */
+#endif
+#if RT_DOS_GET_DATE
+    dos(0x2a00);                /* the platform's 15 June 1993, a Tuesday */
+    CHECK_EQ(rt_r.cx, 1993);
+    CHECK_EQ(rt_r.dx, 0x060f);
+    CHECK_EQ(rt_r.ax & 0xff, 2);
+#endif
 #if RT_DOS_DOT_PATHS
     put_string(lin(ds, name), ".\\SUB\\..\\test.dat");
     rt_r.dx = name;
@@ -777,7 +847,7 @@ static void test_files(void)
         CHECK_EQ(rt_r.ax & 0xff, refs[0]);
     }
 #endif
-    puts("files: open, read, seek, close, attributes, IOCTL 00h, directory and drive");
+    puts("files: open, read, seek, close, attributes, IOCTL 00h and 07h, directory, drive and date");
 }
 
 /* INT 21h memory: the PSP's block shrunk (4Ah), blocks allocated first fit (48h), freed
@@ -905,6 +975,55 @@ static void test_fmfx(void)
 #endif
     puts("fmfx: nine additive channels at full level mixed without overflow");
 }
+
+/* audio/fm_paula.c's loop cache: a channel whose patch changes and changes back finds its
+ * first loop again (FM_LOOP_INDEX's hashed index, or the scan), rendering nothing new. */
+static void test_fmloops(void)
+{
+    static uint8_t opl[256], keyon[9];
+    struct fm_voice voice[FM_VOICES];
+    fm_init(calloc(1, FM_POOL_BYTES), FM_POOL_BYTES);
+    opl[0x20] = opl[0x23] = 0x21;               /* sustained, multiple 1 */
+    opl[0x40] = 0x10;                           /* the modulator 12 dB down */
+    opl[0x60] = opl[0x63] = 0xf0;               /* the fastest attack */
+    opl[0x80] = opl[0x83] = 0x0f;
+    opl[0xa0] = 0x44;
+    opl[0xb0] = 0x31;                           /* key on, block 4 */
+    keyon[0] = 1;
+    fm_field(opl, keyon, 0, voice);
+    uint32_t first = fm_renders;
+    CHECK(first > 0);
+    opl[0x20] = 0x22;                           /* the modulator at multiple 2: a new loop */
+    fm_field(opl, keyon, 0, voice);
+    uint32_t second = fm_renders;
+    CHECK(second > first);
+    opl[0x20] = 0x21;                           /* back: the first loop, from the cache */
+    fm_field(opl, keyon, 0, voice);
+    CHECK_EQ(fm_renders, second);
+    CHECK(voice[0].loop != 0 || voice[1].loop != 0 || voice[2].loop != 0 || voice[3].loop != 0);
+    puts("fmloops: a loop rendered before found in the cache");
+}
+
+#if RT_DEV_DSP && !RT_DSP_CARD
+/* The DSP's write status at 22Ch: with RT_DSP_BUSY_ALTERNATE busy (bit 7) on every second
+ * read, otherwise always ready. */
+static void test_dsp(void)
+{
+    start();
+    uint8_t busy = 0, ready = 0;
+    for (int k = 0; k < 6; ++k) {
+        uint8_t v = in8(0x22c);
+#if RT_DSP_BUSY_ALTERNATE
+        CHECK_EQ(v & 0x80, k & 1 ? 0x80 : 0);
+#endif
+        busy += (v & 0x80) != 0;
+        ready += !(v & 0x80);
+    }
+    CHECK(ready > 0);
+    CHECK_EQ(busy, RT_DSP_BUSY_ALTERNATE ? 3 : 0);
+    puts("dsp: the write status alternating busy and ready");
+}
+#endif
 
 /* audio/file_buffer.c over a file in memory: its raw calls counted. */
 static uint8_t fb_file[FILE_BUFFER_BYTES + 100];
@@ -1152,11 +1271,84 @@ static void test_patch(void)
 }
 #endif
 
+#if RT_DOS_EMM_DEVICE
+/* EMMXXXX0 opened beside a file (the SFT entry it holds: RT_DOS_EMM_HOLDS_SFT), its output
+ * status, both closed; INT 67h AH=4Ch's page count (RT_EMS_HANDLE_PAGES). */
+static void test_emm(void)
+{
+    FILE *o = fopen("TEST.DAT", "wb");
+    CHECK(o);
+    fputc(7, o);
+    fclose(o);
+    start();
+    const uint16_t ds = 0x2000;
+    G_DS = ds;
+    put_string(lin(ds, 0), "EMMXXXX0");
+    rt_r.dx = 0;
+    dos(0x3d00);
+    CHECK(!cf());
+    uint16_t emm = rt_r.ax;
+    put_string(lin(ds, 0x20), "TEST.DAT");
+    rt_r.dx = 0x20;
+    dos(0x3d00);
+    CHECK(!cf());
+    uint16_t h = rt_r.ax;
+#if RT_DOS_EMM_HOLDS_SFT
+    CHECK(rd8(lin(PSP, 0x18) + emm) != rd8(lin(PSP, 0x18) + h));   /* another SFT entry */
+#endif
+    rt_r.bx = emm;
+    dos(0x4407);
+    CHECK(!cf());
+    CHECK_EQ(rt_r.ax & 0xff, 0xff);
+    rt_r.bx = h;
+    rt_r.cx = 1;
+    rt_r.dx = 0x100;
+    dos(0x3f00);
+    CHECK(!cf());
+    CHECK_EQ(rt_r.ax, 1);
+    CHECK_EQ(rd8(lin(ds, 0x100)), 7);
+    rt_r.bx = emm;
+    dos(0x3e00);
+    CHECK(!cf());
+    rt_r.bx = h;
+    dos(0x3e00);
+    CHECK(!cf());
+#if RT_EMS_HANDLE_PAGES
+    rt_r.ax = 0x4300;
+    rt_r.bx = 4;
+    rt_int67();
+    CHECK_EQ(rt_r.ax >> 8, 0);
+    uint16_t eh = rt_r.dx;
+    rt_r.ax = 0x4c00;
+    rt_r.dx = eh;
+    rt_r.bx = 0;
+    rt_int67();
+    CHECK_EQ(rt_r.ax >> 8, 0);
+    CHECK_EQ(rt_r.bx, 4);
+    rt_r.ax = 0x4c00;
+    rt_r.dx = 9;                /* not allocated */
+    rt_int67();
+    CHECK_EQ(rt_r.ax >> 8, 0x83);
+#endif
+    puts("emm: EMMXXXX0 beside a file, its output status, the close; a handle's pages");
+}
+#endif
+
 static const struct { const char *name; void (*run)(void); } tests[] = {
     {"exec", test_exec}, {"pit", test_pit}, {"irq0", test_irq0}, {"kbc", test_kbc},
     {"gameport", test_gameport}, {"opl", test_opl}, {"dac", test_dac},
     {"chained", test_chained}, {"frame", test_frame}, {"files", test_files}, {"memory", test_memory},
     {"int20", test_int20}, {"fmfx", test_fmfx}, {"filebuf", test_filebuf}, {"palrows", test_palrows},
+    {"fmloops", test_fmloops},
+#if RT_IRQ0_BIOS_TICK && RT_IRQ_POST_RAISES
+    {"biostick", test_biostick},
+#endif
+#if RT_DEV_DSP && !RT_DSP_CARD
+    {"dsp", test_dsp},
+#endif
+#if RT_DOS_EMM_DEVICE
+    {"emm", test_emm},
+#endif
 #if RT_DEV_EGA
     {"ega", test_ega}, {"egamouse", test_egamouse}, {"patch", test_patch},
 #endif

@@ -14,10 +14,18 @@ G_DS	equ	1
 G_DF	equ	12
 	endif
 
-; Helper conditions (macros: no symbol). IRQ_ENTRIES: another interrupt entry than IRQ0's
-; shares irq_interrupt (the entry in a3). VIDEO_DEVICE: a video memory device behind
-; A0000h (the planar VGA or the EGA) takes the device sites' entries.
+; Helper conditions (macros: no symbol). IRQ7_ENTRY: the DSP's IRQ 7 runs from the
+; platform's block timer (RT_DEV_DSP without RT_DSP_CARD, whose IRQ 7 is taken at poll
+; points). IRQ_ENTRIES: another interrupt entry than IRQ0's shares irq_interrupt (the
+; entry in a3). VIDEO_DEVICE: a video memory device behind A0000h (the planar VGA or the
+; EGA) takes the device sites' entries.
 	ifmacrod RT_DEV_DSP
+	ifmacrond RT_DSP_CARD
+IRQ7_ENTRY	macro
+	endm
+	endif
+	endif
+	ifmacrod IRQ7_ENTRY
 IRQ_ENTRIES	macro
 	endm
 	endif
@@ -47,7 +55,7 @@ VIDEO_DEVICE	macro
 	xdef	rt_irq_async
 	xdef	rt_irq_async_back
 	xdef	rt_irq_interrupt,rt_irq_interrupt_back
-	ifmacrod RT_DEV_DSP
+	ifmacrod IRQ7_ENTRY
 	xdef	rt_irq7_interrupt
 	endif
 	ifmacrod RT_IRQ1_GUEST
@@ -61,7 +69,7 @@ VIDEO_DEVICE	macro
 	xdef	rt_bios_int15
 	xdef	rt_key_hook,rt_key_hook_back
 	endif
-	ifmacrod RT_KEY_READS
+	ifmacrod RT_KEY_IDLE
 	xdef	rt_idle,rt_idle_poll
 	endif
 	xdef	rt_fault
@@ -84,6 +92,9 @@ VIDEO_DEVICE	macro
 	xdef	rt_dispatch_near
 	xdef	rt_dispatch_far
 	xdef	rt_stop_unknown
+	ifmacrod PORT_HLE_LATE_XDEF
+	PORT_HLE_LATE_XDEF
+	endif
 	xdef	rt_run_guest
 	ifmacrod RT_VIDEO_PLANAR
 	xdef	rt_ega_read8,rt_ega_read16,rt_ega_write8,rt_ega_write16,rt_ega_string
@@ -93,6 +104,11 @@ VIDEO_DEVICE	macro
 	xref	rt_ega_string_c
 	xref	rt_vga_fast,rt_vga_fast_planes,rt_vga_planes,rt_vga_dirty,rt_vga_blocks
 	xdef	rt_vram_mark
+	ifmacrod RT_VRAM_WINDOW
+	xdef	rt_vram_mark_short
+	xdef	rt_vram_ds
+	xdef	rt_vdrv_return
+	endif
 	ifmacrod RT_EMS
 	ifmacrod RT_EMS_GUARDS
 	xdef	rt_ems_es
@@ -102,13 +118,17 @@ VIDEO_DEVICE	macro
 	xdef	rt_ems_seg
 	endif
 	ifmacrod RT_EMS_GUARDS
+	ifmacrond RT_EMS_MERGED_ALIASES
 	xdef	rt_ems_restore
+	endif
 	xdef	rt_ems_ds
 	xdef	rt_ems_ds_miss
 	xdef	rt_ems_ds_leave
 	endif
 	endif
+	ifmacrond RT_VRAM_WINDOW
 	xdef	rt_vdrv_return
+	endif
 	ifmacrod RT_DEV_EGA
 	xdef	rt_ega_read8,rt_ega_read16,rt_ega_write8,rt_ega_write16,rt_ega_string
 	endif
@@ -116,8 +136,11 @@ VIDEO_DEVICE	macro
 	xref	rt_r
 	xref	smc_expose
 	xref	smc_seg_limit
+	ifmacrod RT_SMC_WINDOW
+	xref	smc_seg_lo
+	endif
 	xref	rt_guest
-	ifmacrod RT_KEY_READS
+	ifmacrod RT_KEY_IDLE
 	xref	rt_idle_cs,rt_idle_ip,rt_idle_posted
 	endif
 	xref	rt_entry_cs
@@ -150,7 +173,9 @@ VIDEO_DEVICE	macro
 	endif
 	ifmacrod RT_EMS_GUARDS
 	xref	rt_ems_es_c
+	ifmacrond RT_EMS_MERGED_ALIASES
 	xref	rt_ems_restore_c
+	endif
 	xref	rt_ems_ds_c
 	xref	rt_ems_ds_left
 	xref	rt_ems_fast
@@ -159,6 +184,10 @@ VIDEO_DEVICE	macro
 	endif
 	xref	rt_vram_top
 	xref	rt_vram_bottom
+	ifmacrod RT_VRAM_WINDOW
+	xref	rt_vram_ds_on
+	xref	rt_vram_ds_falls
+	endif
 	xref	rt_vdrv_depth
 	xref	rt_vram_stray
 	xref	rt_video_publish
@@ -173,7 +202,7 @@ VIDEO_DEVICE	macro
 	xref	rt_pointer_ds
 	xref	rt_pointer_tracked
 	xref	rt_irq0_enter
-	ifmacrod RT_DEV_DSP
+	ifmacrod IRQ7_ENTRY
 	xref	rt_irq7_enter
 	endif
 	ifmacrod RT_IRQ1_GUEST
@@ -204,7 +233,8 @@ save_regs:
 
 ; rt_r and the state-block segments -> guest registers (upper words
 ; undefined: sign-extended) and segment bases. A segment whose window
-; reaches a self-modified region drops the cell caches.
+; reaches a self-modified region (below smc_seg_limit; RT_SMC_WINDOW: and from
+; smc_seg_lo) drops the cell caches.
 load_regs:
 	lea	rt_r,a0
 	movem.w	(a0),d0-d5/a4-a5
@@ -232,6 +262,10 @@ load_regs:
 seg_check:
 	cmp.w	smc_seg_limit,d7
 	bcc.s	.ok
+	ifmacrod RT_SMC_WINDOW
+	cmp.w	smc_seg_lo,d7
+	bcs.s	.ok
+	endif
 	jsr	smc_expose
 .ok:	rts
 
@@ -246,8 +280,12 @@ rt_int:
 	bne.s	.full
 	PORT_INT67_VECTOR		; cmpi.l: IVT 67h (-$19f(a6)) the reference's driver
 	bne.s	.full
+	ifmacrod RT_BENCH
 	tst.b	rt_bench
 	beq.s	int67
+	else
+	bra.s	int67
+	endif
 .full:
 	endif
 	addq.b	#1,rt_irq_mask		; services hold the platform's tick (machine.c)
@@ -435,7 +473,7 @@ rt_irq1_interrupt:
 	lea	rt_irq1_enter,a3
 	bra.s	irq_interrupt
 	endif
-	ifmacrod RT_DEV_DSP
+	ifmacrod IRQ7_ENTRY
 rt_irq7_interrupt:
 	movem.l	d2-d7/a2-a6,-(a7)
 	lea	rt_irq7_enter,a3
@@ -558,7 +596,7 @@ rt_key_hook_back:			; (host run: the handler returned)
 	rts
 	endif
 
-	ifmacrod RT_KEY_READS
+	ifmacrod RT_KEY_IDLE
 ; DOS's console wait in sync builds (input.c rt_key_wait), C calling
 ; convention, from a service with rt_r current: the interrupts the reference
 ; took in DOSBox-X's INT 28h idle stub (its HLT with IF set), delivered by
@@ -618,6 +656,11 @@ rt_fault:
 	jsr	rt_fault_c
 	addq.l	#8,a7
 	bra	deliver_or_return
+
+; The port's high-level entries placed before the other entries (port_entry.i).
+	ifmacrod PORT_HLE_EARLY_CODE
+	PORT_HLE_EARLY_CODE
+	endif
 
 rt_halt:
 	bsr	save_regs
@@ -785,13 +828,32 @@ port_out:
 ; are copied in. Every other register kept; the callers keep d6, d7 and the CCR.
 ; An access within one frame page, or two whose displacements are equal,
 ; decides here from rt_ems_fast (ems.c refresh): the store displacement, 0 (live
-; or unmapped: the frame), or 1 (the C path, which copies it in). Whole windows,
-; wraps, accesses that meet the frame from below or span pages that differ take
-; the C path; an access above the frame runs plain.
+; or unmapped: the frame), or 1 (the C path, which copies it in). With
+; RT_EMS_MERGED_ALIASES an access within any frame pages of one displacement
+; decides here, and the cache takes the run of frame pages around it that share
+; that displacement. Whole windows, wraps, accesses that meet the frame from
+; below or span pages that differ take the C path; an access above the frame
+; runs plain.
+; The guard's scratch registers (RT_EMS_MERGED_ALIASES: d2 holds the run's displacement).
+	ifmacrod RT_EMS_MERGED_ALIASES
+EMS_GUARD_SAVE	macro
+	movem.l	d0-d2/a0,-(a7)
+	endm
+EMS_GUARD_LOAD	macro
+	movem.l	(a7)+,d0-d2/a0
+	endm
+	else
+EMS_GUARD_SAVE	macro
+	movem.l	d0-d1/a0,-(a7)
+	endm
+EMS_GUARD_LOAD	macro
+	movem.l	(a7)+,d0-d1/a0
+	endm
+	endif
 EMS_GUARD	macro			; \1 segment slot, \2 base register, \3 C path, \4 cache, \5 miss entry
 	; The cache (ems.c rt_ems_cache_es/ds): the same segment, an
-	; access within the offsets of the frame page the last displaced access lay in:
-	; its base. d6 and d7 are the caller's to restore (the translator's guard). Generated
+	; access within the offsets of the frame page (RT_EMS_MERGED_ALIASES: the run of
+	; frame pages) the last displaced access lay in: its base. d6 and d7 are the caller's to restore (the translator's guard). Generated
 	; code checks the cache inline for an access that is no string's and enters at \5
 	; on a miss.
 	movea.w	\1(a6),\2		; a segment of D001h or above: never the empty 0
@@ -813,7 +875,7 @@ EMS_GUARD	macro			; \1 segment slot, \2 base register, \3 C path, \4 cache, \5 m
 \5:
 	tst.l	d6			; the whole window
 	beq	.slow\@
-	movem.l	d0-d1/a0,-(a7)
+	EMS_GUARD_SAVE
 	moveq	#0,d1
 	move.w	d7,d1
 	move.l	d1,d0
@@ -837,6 +899,61 @@ EMS_GUARD	macro			; \1 segment slot, \2 base register, \3 C path, \4 cache, \5 m
 	lsr.l	#6,d1
 	cmp.l	#4,d1
 	bcc	.slow2\@		; past the frame's end
+	ifmacrod RT_EMS_MERGED_ALIASES
+	lsl.w	#2,d0
+	lsl.w	#2,d1
+	addq.b	#1,rt_irq_mask		; no refresh between the table and the cache
+	lea	rt_ems_fast,a0
+	move.l	(a0,d1.w),d2		; the displacement
+	btst	#0,d2
+	bne	.unmask\@
+.same\@:				; every page of the access: one displacement
+	cmp.w	d0,d1			; (ems.c store), else the C path
+	beq.s	.down\@
+	subq.w	#4,d1
+	cmp.l	(a0,d1.w),d2
+	beq.s	.same\@
+	bra	.unmask\@
+	; fill the cache: the offsets within the segment of the run of frame pages
+	; around the access's that share its displacement (d0 = 4 first, d1 = 4 last)
+.down\@:
+	tst.w	d0
+	beq.s	.up\@
+	cmp.l	-4(a0,d0.w),d2
+	bne.s	.up\@
+	subq.w	#4,d0
+	bra.s	.down\@
+.up\@:
+	cmp.w	#12,d1
+	beq.s	.fill\@
+	cmp.l	4(a0,d1.w),d2
+	bne.s	.fill\@
+	addq.w	#4,d1
+	bra.s	.up\@
+.fill\@:
+	moveq	#0,d6
+	move.w	\1(a6),d6
+	lsl.l	#4,d6
+	sub.l	#$e0000,d6		; the segment, frame-relative
+	lsl.l	#8,d0
+	lsl.l	#4,d0			; 4000h * first
+	sub.l	d6,d0			; its offset in the segment (negative: below it)
+	lsl.l	#8,d1
+	lsl.l	#4,d1
+	add.l	#$4000,d1
+	sub.l	d6,d1			; the run's end
+	cmp.l	#$10000,d1
+	bls.s	.end\@
+	move.l	#$10000,d1
+.end\@:
+	move.l	d1,\4+4
+	tst.l	d0
+	bpl.s	.low\@
+	moveq	#0,d0
+.low\@:
+	move.w	d0,\4+2
+	move.l	d2,d6			; the displacement
+	else
 	sub.l	d0,d1
 	beq	.one\@
 	subq.l	#1,d1
@@ -876,7 +993,8 @@ EMS_GUARD	macro			; \1 segment slot, \2 base register, \3 C path, \4 cache, \5 m
 .low\@:
 	move.w	d0,\4+2
 	move.l	d1,d6			; the displacement
-	movem.l	(a7)+,d0-d1/a0
+	endif
+	EMS_GUARD_LOAD
 	moveq	#0,d7
 	move.w	\1(a6),d7
 	lsl.l	#4,d7
@@ -890,18 +1008,20 @@ EMS_GUARD	macro			; \1 segment slot, \2 base register, \3 C path, \4 cache, \5 m
 .unmask\@:
 	subq.b	#1,rt_irq_mask
 	bra	.slow2\@
+	ifmacrond RT_EMS_MERGED_ALIASES
 .test\@:
 	btst	#0,d0
 	bne	.slow2\@
 	move.l	d0,d6			; the displacement
-	movem.l	(a7)+,d0-d1/a0
+	EMS_GUARD_LOAD
 	bra	.base\@
+	endif
 .plain\@:
-	movem.l	(a7)+,d0-d1/a0
+	EMS_GUARD_LOAD
 	moveq	#0,d6
 	bra	.base\@
 .slow2\@:
-	movem.l	(a7)+,d0-d1/a0
+	EMS_GUARD_LOAD
 .slow\@:
 	movem.l	d0-d1/a0-a1,-(a7)
 	addq.b	#1,rt_irq_mask		; an interrupt's maps wait
@@ -955,6 +1075,7 @@ rt_ems_seg:
 	endif
 	endif
 	ifmacrod RT_EMS_GUARDS
+	ifmacrond RT_EMS_MERGED_ALIASES
 ; A restore row's POP DS loaded D001h or above (the port's listed restores):
 ; ems.c rt_ems_restore_c. Every register kept, as rt_ems_seg.
 rt_ems_restore:
@@ -964,6 +1085,7 @@ rt_ems_restore:
 	subq.b	#1,rt_irq_mask
 	movem.l	(a7)+,d0-d1/a0-a1
 	rts
+	endif
 	endif
 
 ; Indirect transfer outside the compiled compare chain: d6 CS, d7 IP. Jumps to
@@ -1193,12 +1315,28 @@ rt_run_guest:
 	movem.l	(a7)+,d2-d7/a2-a6
 	rts
 
-; Display. Before a graphics driver store to segment A000h: bytes
-; [d7.w, d7.w + d6.l) (the offset wraps at 64 KiB) widen the changed rows,
-; clipped to the 320x200 frame. Per row (rt_vram_rows) the changed columns
-; [lo, hi), hi = 0 for none; a store spanning rows marks them whole.
-; d6/d7/a0 clobbered.
+; rt_vram_mark's part of a store: a segment's (RT_VRAM_WINDOW) or A000h's bytes.
+	ifmacrod RT_VRAM_WINDOW
+VRAM_PART	macro
+	bsr.s	vram_seg
+	endm
+	else
+VRAM_PART	macro
+	bsr.s	vram_span
+	endm
+	endif
+
+; Display. Before a graphics driver store to segment A000h (RT_VRAM_WINDOW: a
+; store through any segment whose 64 KiB window meets the frame, a0 = the
+; segment's signed byte distance from A0000h): bytes [d7.w, d7.w + d6.l) of the
+; segment (the offset wraps at 64 KiB) widen the changed rows, clipped to the
+; 320x200 frame. Per row (rt_vram_rows) the changed columns [lo, hi), hi = 0
+; for none; a store spanning rows marks them whole. d6/d7/a0 clobbered.
 rt_vram_mark:
+	ifmacrod RT_VRAM_WINDOW
+	movem.l	d0-d2,-(a7)
+	move.l	a0,d2			; segment distance
+	else
 	tst.w	rt_vdrv_depth
 	ifmacrod RT_VRAM_STRAY_AT
 	bne.s	.inside
@@ -1210,6 +1348,7 @@ rt_vram_mark:
 	beq.l	rt_vram_stray		; video memory outside a driver call
 	endif
 	movem.l	d0-d2,-(a7)
+	endif
 	and.l	#$ffff,d7
 	move.l	d7,d0
 	add.l	d6,d0			; end, exclusive
@@ -1218,12 +1357,28 @@ rt_vram_mark:
 	sub.l	#$10000,d0		; wrapped: [d7, 64 KiB), then [0, d0)
 	move.l	d0,-(a7)
 	move.l	#$10000,d0
-	bsr.s	vram_span
+	VRAM_PART
 	moveq	#0,d7
 	move.l	(a7)+,d0
-.last:	bsr.s	vram_span
+.last:	VRAM_PART
 	movem.l	(a7)+,d0-d2
 	rts
+
+	ifmacrod RT_VRAM_WINDOW
+; Segment bytes [d7, d0), d2 the segment's distance: frame bytes [d7 + d2,
+; d0 + d2), the part from 0 on (vram_span clips the end); d2 kept.
+vram_seg:
+	move.l	d2,-(a7)
+	add.l	d2,d7
+	add.l	d2,d0
+	ble.s	.none			; wholly below the frame
+	tst.l	d7
+	bpl.s	.from
+	moveq	#0,d7
+.from:	bsr.s	vram_span
+.none:	move.l	(a7)+,d2
+	rts
+	endif
 
 ; [d7, d0) with d0 <= 64 KiB
 vram_span:
@@ -1283,6 +1438,64 @@ vram_span:
 	dbf	d6,.row
 	rts
 
+	ifmacrod RT_VRAM_WINDOW
+; A store of d6 = 1 or 2 bytes (the translator's short marks), the inputs as
+; rt_vram_mark's: the common case without saving a register or calling, a store
+; within one row of the frame whose offset does not wrap; anything else goes on
+; to rt_vram_mark with the same result. d6/d7/a0 clobbered.
+rt_vram_mark_short:
+	and.l	#$ffff,d7
+	cmp.w	#$ffff,d7
+	beq	rt_vram_mark		; a word at FFFFh wraps
+	add.l	a0,d7			; the first byte, frame-relative
+	cmp.l	#64000-2,d7
+	bhi	.seg			; below the frame, or at its last bytes
+	movea.l	d7,a0
+	lsr.w	#6,d7
+	move.b	(vram_row,pc,d7.w),d7
+	and.w	#$ff,d7			; the row
+	lsl.w	#6,d7			; d7's upper word is 0
+	suba.l	d7,a0
+	lsl.w	#2,d7
+	suba.l	d7,a0			; the first column; d7 = row * 256
+	add.w	a0,d6			; the column end
+	cmp.w	#320,d6
+	bhi	.rows			; a word across two rows
+	lsr.w	#8,d7
+	cmp.w	rt_vram_top,d7
+	bhs.s	.top
+	move.w	d7,rt_vram_top
+.top:	addq.w	#1,d7
+	cmp.w	rt_vram_bottom,d7
+	bls.s	.bottom
+	move.w	d7,rt_vram_bottom
+.bottom:
+	subq.w	#1,d7
+	lsl.w	#2,d7			; the row entry: lo.w, hi.w
+	tst.w	(rt_vram_rows+2,d7.w)
+	beq.s	.new
+	cmpa.w	(rt_vram_rows,d7.w),a0
+	bhs.s	.lo
+	move.w	a0,(rt_vram_rows,d7.w)
+.lo:	cmp.w	(rt_vram_rows+2,d7.w),d6
+	bls.s	.done
+	move.w	d6,(rt_vram_rows+2,d7.w)
+.done:	rts
+.new:	move.w	a0,(rt_vram_rows,d7.w)
+	move.w	d6,(rt_vram_rows+2,d7.w)
+	rts
+.seg:	sub.l	a0,d7			; the offset again
+	bra	rt_vram_mark
+.rows:	lsr.w	#8,d7			; frame byte = row * 320 + column
+	mulu.w	#320,d7
+	add.l	a0,d7
+	sub.w	a0,d6			; the bytes
+	and.l	#$ffff,d6
+	suba.l	a0,a0			; frame-relative: distance 0
+	bra	rt_vram_mark
+
+	endif
+
 vram_row:	; row of each 64-byte block of the frame: k / 5
 	dc.b	0,0,0,0,0,1,1,1,1,1,2,2,2,2,2,3,3,3,3,3
 	dc.b	4,4,4,4,4,5,5,5,5,5,6,6,6,6,6,7,7,7,7,7
@@ -1335,6 +1548,27 @@ vram_row:	; row of each 64-byte block of the frame: k / 5
 	dc.b	192,192,192,192,192,193,193,193,193,193,194,194,194,194,194,195,195,195,195,195
 	dc.b	196,196,196,196,196,197,197,197,197,197,198,198,198,198,198,199,199,199,199,199
 	even
+
+	ifmacrod RT_VRAM_WINDOW
+; Video stores through DS or SS the translator leaves unmarked (a DS load of a
+; segment whose window meets the frame outside the port's listed code, listed
+; code left with DS there, or an SS load there in any code): the whole frame is
+; changed at each present until one finds DS and SS off the frame (video.c).
+; The flag first, then every row whole: a present between them still sees the
+; flag. Keeps every register; the CCR is clobbered. Safe at interrupt level.
+rt_vram_ds:
+	st	rt_vram_ds_on
+	movem.l	d0/a0,-(a7)
+	lea	rt_vram_rows,a0
+	move.w	#199,d0
+.all:	move.l	#320,(a0)+		; lo 0, hi 320
+	dbf	d0,.all
+	movem.l	(a7)+,d0/a0
+	clr.w	rt_vram_top
+	move.w	#200,rt_vram_bottom
+	addq.l	#1,rt_vram_ds_falls
+	rts
+	endif
 
 ; A graphics driver call returned here (a `call far [mem]` into a driver the
 ; translator names, or a game's own per-frame graphics call the port

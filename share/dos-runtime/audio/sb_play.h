@@ -9,6 +9,10 @@
 #include <stdint.h>
 #include "fm_paula.h"
 
+#ifndef SB_QUEUE
+#error "port_config.h: SB_QUEUE is missing (port.h lists the audio constants)"
+#endif
+
 #define SB_VOICE 3                  /* left; the effect player takes voices from 0 up */
 #define SB_BLOCK_BYTES 65536u       /* the 8237's 16-bit count */
 #define SB_VOLUME 64

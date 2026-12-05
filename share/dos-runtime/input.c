@@ -380,7 +380,7 @@ void rt_keyboard_irq(void)
 }
 #undef KEY_STOP_ARG
 
-#if RT_KEY_READS
+#if RT_KEY_IDLE
 /* The guest's keyboard polls: INT 16h AH=01h, DOS AH=0Bh, console waits (a
  * diagnostic key script paces on them, amiga_platform.c). */
 volatile uint32_t rt_key_polls;
@@ -412,8 +412,8 @@ uint16_t rt_key_take(void)
  * interrupts the reference took in the idle stub (rt_idle: the host run posts
  * them), on the reference's stack below DOS's INT 21h and INT 28h frames; a
  * wait with none posted and no key is the named stop, as is one inside a
- * handler or a nested service. (RT_KEY_READS) */
-#if RT_KEY_READS
+ * handler or a nested service. (RT_KEY_IDLE) */
+#if RT_KEY_IDLE
 uint16_t rt_idle_cs, rt_idle_ip;
 uint8_t rt_idle_posted;
 
@@ -477,6 +477,56 @@ static int enhanced(uint16_t *key)
     }
     return 0;
 }
+#elif RT_KEY_READS
+/* A read that waits for a key (INT 16h AH=00h, INT 21h AH=08h; RT_KEY_IDLE 0). Production:
+ * DOS and the BIOS wait with IF set until the keyboard interrupt buffers one, the timer
+ * handler running meanwhile, so the service lets the platform's tick run IRQ0 (rt_irq_mask)
+ * while it drains the platform's events (a platform's input handler appends them at any
+ * time). Sync builds (host, replay, bench) never wait: the reference's key is buffered by
+ * then, so an empty buffer is the named stop. With IF clear no key could arrive: the stop
+ * too. */
+void rt_key_wait(const char *what, uint8_t vector, uint16_t cs, uint16_t ip)
+{
+    if (rt_key_available()) {
+        return;
+    }
+#ifndef RT_SYNC
+    if (G_IF) {
+        --rt_irq_mask;
+        while (!rt_key_available()) {
+#if RT_KEY_INT15
+            rt_keyboard_drain(cs, ip);
+#else
+            rt_keyboard_drain();
+#endif
+        }
+        ++rt_irq_mask;
+        return;
+    }
+#endif
+    rt_unsupported(what, vector, cs, ip);
+}
+
+/* DOSBox-X's IsEnhancedKey (src/ints/bios_keyboard.cpp, US code page) for
+ * AH=00h/01h: E0xxh (keypad Enter and /) becomes 1Cxxh or 35xxh; a scan code
+ * above 84h or a low byte F0h is an enhanced key, which they drop; a low byte
+ * E0h with a scan code (the grey cursor block) is cleared. 1: enhanced. */
+static int enhanced_key(uint16_t *key)
+{
+    uint16_t k = *key;
+    uint8_t c = (uint8_t)k, scan = k >> 8;
+    if (scan == 0xe0) {
+        *key = c | (c == 0x0a || c == 0x0d ? 0x1c00 : 0x3500);
+        return 0;
+    }
+    if (scan > 0x84 || (c == 0xf0 && scan)) {
+        return 1;
+    }
+    if (scan && c == 0xe0) {
+        *key = k & 0xff00;
+    }
+    return 0;
+}
 #endif
 
 void rt_int16(void)
@@ -485,7 +535,7 @@ void rt_int16(void)
     uint16_t key;
 #endif
     switch (AH(rt_r.ax)) {
-#if RT_KEY_READS
+#if RT_KEY_IDLE
     case 0x00:  /* read a key (only after AH=01h found one: an empty buffer stops) */
         for (;;) {
             if (!rt_key_available()) {
@@ -518,6 +568,30 @@ void rt_int16(void)
             *(volatile uint8_t *)&G_IRQ = 1;
         }
         break;
+#elif RT_KEY_READS
+    case 0x00:  /* read a key, dropping enhanced ones; waits for one (rt_key_wait) */
+        for (;;) {
+            rt_key_wait("keyboard read with no key buffered", 0x16, 0, 0);
+            key = rt_key_take();
+            if (!enhanced_key(&key)) {
+                break;
+            }
+        }
+        rt_r.ax = key;
+        break;
+    case 0x01:  /* key status: ZF clear and AX the key, without taking it;
+                 * an enhanced key at the head is taken and dropped */
+        set_zf(1);
+        while (rt_key_available()) {
+            key = rd16(0x400 + rd16(BDA_HEAD));
+            if (!enhanced_key(&key)) {
+                rt_r.ax = key;
+                set_zf(0);
+                break;
+            }
+            rt_key_take();
+        }
+        break;
 #endif
     case 0x02:  /* shift flags */
         SET_AL(rt_r.ax, rd8(BDA_SHIFT));
@@ -535,7 +609,13 @@ void rt_int16(void)
  * in text, 2 horizontally in mode 13h). The platform's counts are taken at
  * each call, so clamping sees their sum rather than each event. */
 static int16_t mouse_x = 320, mouse_y = 100;
+#if RT_MOUSE_SCALE || RT_POINTER_SPRITE
 int16_t rt_mickey_x, rt_mickey_y;     /* motion since the last AX=0Bh (the pointer lead reads it) */
+#else
+static int16_t mickey_x, mickey_y;    /* motion since the last AX=0Bh */
+#define rt_mickey_x mickey_x
+#define rt_mickey_y mickey_y
+#endif
 uint8_t rt_mickeys_y = 2;
 static uint8_t mouse_buttons;
 
@@ -547,24 +627,29 @@ static uint8_t mouse_buttons;
  * RT_MOUSE_FRAME_MS for sensitivity (larger: more). Not while the last present
  * showed the guest's pointer (a still menu presents nothing) or one within
  * RT_MOUSE_POINTER_FIELDS (a pointer moved by the motion). */
+#if RT_MOUSE_SCALE
 #define MOUSE_FRAME_MS RT_MOUSE_FRAME_MS
+#endif
 #if !RT_POINTER_SPRITE
 /* No guest pointer (port.h RT_POINTER_SPRITE 0): the lead's brackets and reads are none. */
 #define rt_pointer_open() ((void)0)
 #define rt_pointer_close() ((void)0)
 #define rt_pointer_read(mx, my) ((void)(mx), (void)(my))
 #endif
+#if RT_MOUSE_SCALE
 #define MOUSE_POINTER_FIELDS RT_MOUSE_POINTER_FIELDS
 #define MOUSE_MOTION_MAX 2048            /* keeps the scaled product in 32 bits */
 uint8_t rt_mouse_scale;
 RT_ALIGNED static uint32_t mouse_ticks;             /* IRQ0 deliveries at the last AX=0Bh */
 RT_ALIGNED static int32_t mouse_rest_x, mouse_rest_y;
+#endif
 
 static int16_t clamp(int32_t v, int16_t max)
 {
     return v < 0 ? 0 : v > max ? max : (int16_t)v;
 }
 
+#if RT_MOUSE_SCALE
 static int16_t scale(int16_t m, int32_t *rest, int32_t frame, int32_t elapsed)
 {
     int32_t n = (m < -MOUSE_MOTION_MAX ? -MOUSE_MOTION_MAX : m > MOUSE_MOTION_MAX ? MOUSE_MOTION_MAX : m) *
@@ -593,6 +678,7 @@ static void mouse_scale(void)
     rt_mickey_x = scale(rt_mickey_x, &mouse_rest_x, frame, elapsed);
     rt_mickey_y = scale(rt_mickey_y, &mouse_rest_y, frame, elapsed);
 }
+#endif
 
 static void mouse_poll(void)
 {
@@ -618,7 +704,9 @@ void rt_int33(void)
         rt_pointer_open();
         rt_mickey_x = rt_mickey_y = 0;
         rt_pointer_close();
+#if RT_MOUSE_SCALE
         mouse_rest_x = mouse_rest_y = 0;
+#endif
         break;
     case 0x0003:  /* position and buttons */
         rt_r.bx = mouse_buttons;
@@ -646,7 +734,9 @@ void rt_int33(void)
 #endif
     case 0x000b:  /* motion since last call */
         rt_pointer_open();
+#if RT_MOUSE_SCALE
         mouse_scale();
+#endif
         rt_r.cx = (uint16_t)rt_mickey_x;
         rt_r.dx = (uint16_t)rt_mickey_y;
         rt_pointer_read(rt_mickey_x, rt_mickey_y);
@@ -657,3 +747,31 @@ void rt_int33(void)
         rt_unsupported("mouse function", 0x33, 0, 0);
     }
 }
+
+#ifdef RT_RESUME
+/* The module's state for a resume (runtime.h rt_field_fn, snapshot.c). */
+int rt_input_fields(rt_field_fn *f, void *ctx, int saving)
+{
+    (void)saving;
+    f(ctx, "input.key_ring", rt_key_ring, sizeof rt_key_ring);
+    f(ctx, "input.key_tail", &rt_key_tail, sizeof rt_key_tail);
+    f(ctx, "input.key_head", &key_head, sizeof key_head);
+    f(ctx, "input.mouse_x", &mouse_x, sizeof mouse_x);
+    f(ctx, "input.mouse_y", &mouse_y, sizeof mouse_y);
+    f(ctx, "input.mickey_x", &rt_mickey_x, sizeof rt_mickey_x);
+    f(ctx, "input.mickey_y", &rt_mickey_y, sizeof rt_mickey_y);
+    f(ctx, "input.mickeys_y", &rt_mickeys_y, sizeof rt_mickeys_y);
+    f(ctx, "input.mouse_buttons", &mouse_buttons, sizeof mouse_buttons);
+#if RT_MOUSE_SCALE
+    f(ctx, "input.mouse_ticks", &mouse_ticks, sizeof mouse_ticks);
+    f(ctx, "input.mouse_rest_x", &mouse_rest_x, sizeof mouse_rest_x);
+    f(ctx, "input.mouse_rest_y", &mouse_rest_y, sizeof mouse_rest_y);
+#endif
+#if RT_KEY_IDLE
+    f(ctx, "input.idle_cs", &rt_idle_cs, sizeof rt_idle_cs);
+    f(ctx, "input.idle_ip", &rt_idle_ip, sizeof rt_idle_ip);
+    f(ctx, "input.idle_posted", &rt_idle_posted, sizeof rt_idle_posted);
+#endif
+    return 0;
+}
+#endif

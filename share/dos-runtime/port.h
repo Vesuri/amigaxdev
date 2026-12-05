@@ -13,7 +13,9 @@
  *   PORT_HLE_XDEF, PORT_HLE_XREF and PORT_HLE_CODE, expanded where the tree's own entries
  *   are declared and defined; optionally PORT_HLE_CALL_XDEF and PORT_HLE_CALL_CODE, entries
  *   that run C around the guest state, expanded after the pointer's, and PORT_ENTRY_TAIL,
- *   the port's native routines (included sources) after every entry; with RT_INT67_FAST
+ *   the port's native routines (included sources) after every entry, and PORT_HLE_LATE_XDEF
+ *   and PORT_HLE_EARLY_CODE, high-level entries' xdefs after the dispatch entries' and their
+ *   code right after rt_fault (a port whose symbol order has them there); with RT_INT67_FAST
  *   PORT_INT67_VECTOR, the comparison of IVT 67h (-$19F(a6)) with the reference driver's
  *   vector (cmpi.l). Only macros: a symbol defined there would change the object.
  *
@@ -76,7 +78,7 @@
  * RT_EMS_DRIVER_SEG             with RT_EMS: the EMS driver's segment (its name at
  *                               offset 0Ah)
  * RT_IDLE_SEG, _OFF, _DEPTH, RT_IDLE_INT28_IP
- *                               with RT_KEY_READS: DOS's console idle wait (input.c
+ *                               with RT_KEY_IDLE: DOS's console idle wait (input.c
  *                               rt_key_wait)
  * RT_IRQ_SS, RT_IRQ_SP          the private guest stack of interrupt handlers (also in
  *                               port_entry.i as IRQ_SS, IRQ_SP)
@@ -125,6 +127,11 @@
  * RT_SYNC                defined by the port for sync builds (lockstep, replay, bench):
  *                        interrupts at poll points only, no production keyboard drain
  * RT_REPLAY              defined for the diagnostic replay image (video.c rt_video_flush)
+ * RT_RESUME              defined for a host lockstep build that saves and loads the runtime's
+ *                        state (snapshot.c rt_snapshot_save, rt_snapshot_load; each module's
+ *                        rt_*_fields); needs RT_RESUME_TAG (the record's 4-character tag) and
+ *                        RT_RESUME_PORT_FIELDS (the port's own rt_*_fields functions, each
+ *                        followed by a comma, after the runtime's; may be empty)
  * RT_BIOS_ROM_NOISE_SEED defined: production fills F000h with seeded xorshift32 noise
  *                        before the modelled BIOS bytes (a driver that samples ROM bytes)
  * RT_INT02_IRET          INT 02h is DOS's IRET (a keyboard handler raises it)
@@ -150,10 +157,33 @@
  *                        228h/229h); RT_OPL_BASE is the index port
  * RT_DEV_OPL_TIMERS      the OPL2 timers and the status port (RT_OPL_BASE)
  * RT_DEV_DSP             the Sound Blaster DSP at 22xh, 8237 channel 1, IRQ 7
+ * RT_DSP_CARD            the DSP as a card's detection and a CT-VOICE driver's playback drive
+ *                        it: reset by bit 0 (the reset port reads FFh), 22Ah's output queue and
+ *                        last byte, E0h/E1h/E4h/E8h, E2h's DMA identification bytes (the
+ *                        port's measured answers are the reference card's), F2h's IRQ 7
+ *                        (platform.h plat_sb_irq), D0h/D4h pause and continue (plat_sb_pause),
+ *                        a 14h replacing the block before it (plat_sb_block's answer, the block
+ *                        ends owed in rt_sb_playing), the 8237's address and count advanced,
+ *                        IRQ 7 latched while 21h masks it (machine.c rt_irq7_unmasked) and
+ *                        lowered by a 22Eh read (rt_irq7_ack), and the card's OPL at 228h/229h
+ *                        for the detection's timer test; needs RT_DEV_DSP, excludes
+ *                        RT_DSP_OWED
+ * RT_DSP_BUSY_ALTERNATE  the DSP's write status (22Ch) busy on every second read, as a real
+ *                        card's alternates: a driver that waits for a busy read before a
+ *                        command (CT-VOICE's pause) does not run its wait out
  * RT_DEV_GAMEPORT        the gameport at 201h (otherwise 201h stops)
- * RT_DEV_DAC             the DAC's ports 3C7h-3C9h and the input status at 3DAh (video.c,
+ * RT_GAMEPORT_ABSENT     no joystick fitted: 201h reads FFh (the axes never time out) and its
+ *                        trigger is ignored; excludes RT_DEV_GAMEPORT
+ * RT_DEV_DAC             the DAC's ports 3C8h/3C9h and the input status at 3DAh (video.c,
  *                        platform.h plat_vga_status); otherwise they stop (INT 10h's DAC
  *                        calls only)
+ * RT_DAC_READS           with RT_DEV_DAC: the DAC's reads, 3C7h's read index and 3C9h
+ * RT_DAC_WORD_OUT        a word written to 3C8h (`out dx, ax`): the index, then AH as the first
+ *                        component at 3C9h; otherwise the word stops; needs RT_DEV_DAC
+ * RT_DAC_CHANGES         with RT_DEV_DAC: a 3C9h write marks the DAC changed only when it
+ *                        changes the entry (a rewrite of a palette neither rebuilds the
+ *                        platform's palette nor presents an unflipped screen); otherwise
+ *                        every write marks it
  * RT_GAMEPORT_TICKED     a game counting 201h reads with IF set (needs RT_DEV_GAMEPORT):
  *                        every read is numbered (rt_joystick_reads, from 1), and the read
  *                        numbered rt_joystick_tick_read calls plat_joystick_tick, where a
@@ -212,13 +242,22 @@
  *                        rt_entry.s rt_idle: the port's RT_IDLE_* measurement), rt_key_polls
  *                        counting the polls; otherwise INT 16h AH=02h only, and a console
  *                        read with no key buffered stops
+ * RT_KEY_IDLE            with RT_KEY_READS: the wait as DOS's idle loop (rt_entry.s rt_idle,
+ *                        RT_IDLE_*), AH=00h only after a key is buffered, AH=01h with IF set
+ *                        and the polls counted; otherwise the older wait: production takes
+ *                        the platform's keys with IF set, a sync build stops, and AH=00h waits
+ *                        through it
  * RT_KEY_WAITS           rt_key_waits counts console reads that waited for a key (a
- *                        platform's key script paces on them; needs RT_KEY_READS)
+ *                        platform's key script paces on them; needs RT_KEY_IDLE)
  * RT_KEY_INT15           the BIOS INT 09h as DOSBox-X's: each scan byte (a combined E0 event
  *                        two) through INT 15h AH=4Fh, a guest keyboard intercept run there
  *                        (rt_key_hook; rt_keyboard_irq and _drain take the interrupted
  *                        CS:IP); otherwise one call per event, no intercept
  * RT_MOUSE_SET_POSITION  INT 33h AX=4 (the position set, clamped to the range)
+ * RT_MOUSE_SCALE         AX=0Bh's motion scaled to RT_MOUSE_FRAME_MS of game time when the
+ *                        platform sets rt_mouse_scale (input.c); otherwise as counted
+ * RT_BENCH               the frame bench (rt_bench, rt_bench_watch: machine.c, ports.c's PIT
+ *                        reload, rt_entry.s; RT_BENCH_*)
  * RT_PUSH_FRAME_SPAN     a machine service's interrupt frame stored as one span when SP
  *                        does not wrap
  * RT_INT67_FAST          INT 67h with the reference's driver vector takes rt_entry.s's
@@ -232,6 +271,17 @@
  *                        nothing); the store holds RT_EMS_STORE_PAGES; needs RT_EMS,
  *                        excludes RT_EMS_GUARDS
  * RT_EMS_V4_CALLS        INT 67h AH=50h (map several) and AH=53h (handle names)
+ * RT_EMS_MERGED_ALIASES  with RT_EMS_GUARDS: a page mapped at two frame pages is one memory,
+ *                        its live copies merged against the store at every map call (a byte
+ *                        written differently through two stops); a map writes a live page
+ *                        back at once (no owed write-back), an EMS call at interrupt level
+ *                        stops (no interrupt hold: IRQ0's handler holds the guard caches
+ *                        alone, rt_ems_cache_hold), an allocation that meets a page outside
+ *                        the store stops (RT_EMS_PAGES may exceed 256), no rt_ems_sync;
+ *                        otherwise two copies, the owed write-backs and the interrupt hold
+ * RT_EMS_SAVE_MAP        INT 67h AH=46h (version) and AH=47h/48h (save and restore the frame
+ *                        mappings); excludes RT_EMS_MAP_COPY
+ * RT_EMS_HANDLE_PAGES    INT 67h AH=4Ch (a handle's page count)
  * RT_OPL_CAPTURE         an OPL data write while rt_sfx_capturing goes to the port's
  *                        rt_sfx_write (a port's effect capture runs its game's driver)
  * RT_DOS_DEVICE_REFS     a close of a device handle (AUX, CON, PRN) counts down the
@@ -244,15 +294,45 @@
  * RT_DOS_READ_WORDS      AH=3Fh stores the read bytes reversed four at a time
  * RT_DOS_FIND_DIRS       AH=4Eh/4Fh find directories (platform.h plat_file_info's attr)
  *                        for a search that asks for them; otherwise every match is a file
- * RT_DOS_GAME_DIR        the platform's file root is the game directory C:\RT_PORT_DIR with a
- *                        current directory (AH=3Bh): another drive, an absolute path outside
- *                        it and "." or ".." components stop; otherwise the drive and leading
- *                        separators are dropped and a path is relative to the file root
+ * RT_DOS_GAME_DIR        the platform's file root is the game directory C:\RT_PORT_DIR (AH=3Bh,
+ *                        RT_DOS_CURRENT_DIR): another drive and an absolute path outside it
+ *                        stop; otherwise the drive and leading separators are dropped and a
+ *                        path is relative to the file root
+ * RT_DOS_CURRENT_DIR     with RT_DOS_GAME_DIR: a current directory (AH=3Bh to a directory
+ *                        with files, AH=47h answers it), "." or ".." components stop (or
+ *                        RT_DOS_DOT_PATHS); otherwise the game directory is always current
+ *                        (AH=3Bh only to it, else unsupported), components are not checked
+ *                        and the absolute path's directory letters are compared with bit 5
+ *                        clear (a game directory of letters)
  * RT_DOS_RESIZE_JOIN     AH=4Ah also grows the block into a free last block after it, and
  *                        PSP:2 (the memory top) stays (DOSBox-X DOS_ResizeMemory); otherwise
  *                        only the last block shrinks, and the PSP's memory top follows it
  * RT_DOS_GET_DTA         AH=2Fh (the DTA in ES:BX)
  * RT_DOS_BREAK_FLAG      AH=33h AL=00h/01h (the Ctrl-Break flag, off at boot)
+ * RT_DOS_EMM_INFO        with RT_DOS_EMM_DEVICE: EMMXXXX0 found by its name in any directory,
+ *                        IOCTL 4400h on it answers C080h (4401h-4406h unsupported); otherwise
+ *                        only the whole path EMMXXXX0, and its handle serves 4407h and the
+ *                        close alone (anything else stops)
+ * RT_DOS_STATUS_FILES    IOCTL 4407h (output status) of a file handle answers ready (AL=FFh),
+ *                        of no file error 6; otherwise only EMMXXXX0's
+ * RT_DOS_EMM_HOLDS_SFT   an open EMMXXXX0 holds its SFT entry (a file opened meanwhile takes
+ *                        another); otherwise the entry counts as free
+ * RT_DOS_DIR_ENTRIES     AH=4Eh/4Fh find directories as DOSBox does: the platform marks them
+ *                        (platform.h plat_dir_names' trailing '/', plat_file_info's answer 1),
+ *                        every search has "." and ".." (the game directory is a
+ *                        subdirectory), directories sort first and are found for a search
+ *                        with attribute 10h; excludes RT_DOS_FIND_DIRS
+ * RT_DOS_LOAD_OVERLAY    AX=4B03h loads the driver the build translated (the generated
+ *                        program's driver_name, at driver_segment) as DOSBox-X's overlay
+ *                        load; another file or segment stops
+ * RT_DOS_GET_DATE        AH=2Ah (the cached calendar, AL the day of the week)
+ * RT_DOS_FREE_OWNED      with RT_DOS_FREE_MEM: AH=49h of a block the program does not own
+ *                        stops, and the MCB is read at ES - 1 wherever ES lies; otherwise a
+ *                        segment at or below the first MCB is error 9 and any owner is freed
+ * RT_DOS_SELECT_DRIVE    AH=0Eh: C: selected again (AL = 26 drives), another drive unsupported
+ * RT_DOS_DRIVE_SDA       with RT_DOS_GET_DRIVE: AH=19h reads the SDA's current drive;
+ *                        otherwise it answers C:
+ * RT_DOS_RAW_INPUT       AH=07h, read as AH=08h
  * RT_STATICS_ALIGNED     the runtime's statics of 4 bytes or more long-aligned (runtime.h
  *                        RT_ALIGNED: m68k GCC aligns 32-bit data to 2, and a misaligned
  *                        longword costs the 68020 a second bus cycle)
@@ -280,8 +360,8 @@
  *                        interrupt-footprint proof), holds the tick; otherwise no such hold
  *                        (a translation that emits none)
  * RT_OVERLAYS_PLINK      PLINK overlays (the translator's overlays=plink): a dispatch row's
- *                        overlay is resident when its record at overlay_table (16 bytes each
- *                        in the load module, flags bit 15) says so; otherwise stub-managed
+ *                        overlay is resident when its record at overlay_table (in the load
+ *                        module; RT_OVERLAY_RECORD_BYTES, RT_OVERLAY_RESIDENT) says so; otherwise stub-managed
  *                        overlays (overlay_stubs, overlay_count: a CS no static row has is
  *                        the buffer segment of a stub's word 10h)
  * RT_FAR_RETURN_REDIRECT a far return to another site than its call's continues there through
@@ -293,10 +373,46 @@
  *                        stop has no site
  * RT_SHORT_BRANCHES      rt_entry.s's branch to the effect capture encoded short (bne.s; the
  *                        same behaviour, two bytes less)
+ * RT_GUEST_VECTOR_TOP    a vector is the guest's when it points between its PSP and
+ *                        RT_TOP_SEG (blocks it allocates, a driver it loads, included);
+ *                        otherwise below the PSP's memory top (PSP:2)
+ * RT_ASYNC_HANDLER_TABLE the asynchronous IRQ0 runs only the INT 08h handler the generated
+ *                        program names (irq0_async_handler: the translator's
+ *                        async_handler_table, the handler its footprint proof covers); a tick
+ *                        for another guest handler waits for a poll point, which delivers it
+ *                        as any guest vector; otherwise any guest INT 08h handler runs there
+ * RT_IRQ0_BIOS_TICK      rt_irq0_bios_tick for the platform's tick: with IVT 08h the
+ *                        reference BIOS's, the tick (and the ticks posted before it) counted at
+ *                        once under rt_irq0_ready's conditions, as DOS counts them; a platform
+ *                        that calls it posts only the ticks it declines
+ * RT_IRQ_POST_RAISES     with RT_IRQ_COUNTED: rt_irq_post raises the interrupt itself
+ *                        (RT_RAISE_IRQ: a platform needs no second step); otherwise the
+ *                        platform raises it after the post
+ * RT_SMC_WINDOW          the self-modified code's cell caches dropped only for a segment in
+ *                        the generated program's window smc_seg_lo..smc_seg_limit (the
+ *                        translator's smc_window); otherwise every segment below smc_seg_limit
+ * RT_VRAM_WINDOW         video stores marked through any segment whose 64 KiB window meets the
+ *                        frame (the translator's vram_window: rt_vram_mark takes the segment's
+ *                        distance from A0000h in a0, rt_vram_mark_short a short store's fast
+ *                        path, rt_vram_ds the DS or SS fallback that marks the whole frame;
+ *                        video.c rt_vram_ds_on, rt_vram_ds_falls), no driver call needed;
+ *                        video.c's frames are then the marked rows (rt_video_publish stops):
+ *                        the poll presents them if a blank is due, a blank if the poll's
+ *                        frame is ready or the game does not poll, else the DAC alone; the
+ *                        window present passes the marked rows as they are (no compare), the
+ *                        whole frame while DS or SS is at it; the DAC (ports, INT 10h block
+ *                        sets, the mode set) reaches the platform at the next present or
+ *                        blank; rt_video_flush (RT_VIDEO_IO_FLUSH) the rows or the DAC, in
+ *                        the replay too. Needs RT_FRAME_MOUSE_POLL, RT_DEV_DAC and
+ *                        RT_PRESENT_WINDOW; excludes RT_POINTER_SPRITE, RT_FRAME_DRAWN,
+ *                        RT_FRAME_CRTC_START, RT_FRAME_UNFLIPPED_FIELDS and RT_PALETTE_ROWS
+ *                        (no rt_frame_cap). Otherwise a graphics driver's stores to A000h
+ *                        only (a store outside its call stops)
  * RT_EMS, RT_DEV_OPL_TIMERS, RT_DEV_DSP, RT_IRQ1_GUEST, RT_OPL_ADLIB, RT_VIDEO_PLANAR,
  * RT_POINTER_SPRITE, RT_INT67_FAST, RT_EMS_GUARDS, RT_EMS_MAP_COPY, RT_OPL_CAPTURE,
- * RT_DEV_EGA, RT_KEY_READS, RT_KEY_INT15, RT_FAR_RETURN_REDIRECT, RT_VRAM_STRAY_AT and
- * RT_SHORT_BRANCHES are also port_entry.i's macros when 1 (rt_entry.s cannot read this
+ * RT_DEV_EGA, RT_KEY_IDLE, RT_KEY_INT15, RT_FAR_RETURN_REDIRECT, RT_VRAM_STRAY_AT,
+ * RT_SHORT_BRANCHES, RT_BENCH, RT_DSP_CARD, RT_EMS_MERGED_ALIASES, RT_SMC_WINDOW and
+ * RT_VRAM_WINDOW are also port_entry.i's macros when 1 (rt_entry.s cannot read this
  * header): the two must agree (scripts/lint_dos_runtime.py --port checks them).
  * The VGA register whitelist (vga.c, with RT_DEV_VGA): RT_VGA_SEQ_MEMORY_OK(v), RT_VGA_GC_MODE_OK(v),
  *   RT_VGA_GC_MISC_OK(v), RT_VGA_CRTC_MAX_SCAN_OK(v), RT_VGA_CRTC_UNDERLINE_OK(v),
@@ -324,8 +440,45 @@
     !defined(RT_INT1A_TICKS) || !defined(RT_KEY_DRAIN_FIRST) || !defined(RT_IRQ_HOLD) || \
     !defined(RT_OVERLAYS_PLINK) || !defined(RT_FAR_RETURN_REDIRECT) || !defined(RT_VRAM_STRAY_AT) || \
     !defined(RT_SHORT_BRANCHES) || !defined(RT_PRESENT_PATCH) || !defined(RT_PALETTE_ROWS) || \
-    !defined(RT_VIDEO_CHAR_READ) || !defined(RT_VIDEO_ALT_SELECT)
+    !defined(RT_VIDEO_CHAR_READ) || !defined(RT_VIDEO_ALT_SELECT) || !defined(RT_DSP_CARD) || \
+    !defined(RT_DSP_BUSY_ALTERNATE) || !defined(RT_GAMEPORT_ABSENT) || !defined(RT_DAC_READS) || \
+    !defined(RT_DAC_WORD_OUT) || !defined(RT_KEY_IDLE) || !defined(RT_MOUSE_SCALE) || !defined(RT_BENCH) || \
+    !defined(RT_EMS_MERGED_ALIASES) || !defined(RT_EMS_SAVE_MAP) || !defined(RT_EMS_HANDLE_PAGES) || \
+    !defined(RT_DOS_EMM_INFO) || !defined(RT_DOS_STATUS_FILES) || !defined(RT_DOS_EMM_HOLDS_SFT) || \
+    !defined(RT_DOS_CURRENT_DIR) || !defined(RT_DOS_DIR_ENTRIES) || !defined(RT_DOS_LOAD_OVERLAY) || \
+    !defined(RT_DOS_GET_DATE) || !defined(RT_DOS_FREE_OWNED) || !defined(RT_DOS_SELECT_DRIVE) || \
+    !defined(RT_DOS_DRIVE_SDA) || !defined(RT_DOS_RAW_INPUT) || !defined(RT_GUEST_VECTOR_TOP) || \
+    !defined(RT_ASYNC_HANDLER_TABLE) || !defined(RT_IRQ0_BIOS_TICK) || !defined(RT_IRQ_POST_RAISES) || \
+    !defined(RT_SMC_WINDOW) || !defined(RT_VRAM_WINDOW) || !defined(RT_DAC_CHANGES)
 #error "port_config.h: an option is missing (port.h lists them)"
+#endif
+#if defined(RT_RESUME) && (!defined(RT_RESUME_TAG) || !defined(RT_RESUME_PORT_FIELDS))
+#error "RT_RESUME needs RT_RESUME_TAG and RT_RESUME_PORT_FIELDS"
+#endif
+#if RT_DSP_CARD && (!RT_DEV_DSP || RT_DSP_OWED)
+#error "RT_DSP_CARD needs RT_DEV_DSP and excludes RT_DSP_OWED"
+#endif
+#if RT_IRQ_POST_RAISES && !RT_IRQ_COUNTED
+#error "RT_IRQ_POST_RAISES needs RT_IRQ_COUNTED"
+#endif
+#if RT_VRAM_WINDOW && (RT_VRAM_STRAY_AT || RT_VIDEO_PLANAR)
+#error "RT_VRAM_WINDOW excludes RT_VRAM_STRAY_AT and RT_VIDEO_PLANAR"
+#endif
+#if RT_VRAM_WINDOW && (!RT_FRAME_MOUSE_POLL || !RT_DEV_DAC || !RT_PRESENT_WINDOW)
+#error "RT_VRAM_WINDOW needs RT_FRAME_MOUSE_POLL, RT_DEV_DAC and RT_PRESENT_WINDOW"
+#endif
+#if RT_VRAM_WINDOW && (RT_POINTER_SPRITE || RT_FRAME_DRAWN || RT_FRAME_CRTC_START || \
+                       RT_FRAME_UNFLIPPED_FIELDS || RT_PALETTE_ROWS)
+#error "RT_VRAM_WINDOW excludes RT_POINTER_SPRITE, RT_FRAME_DRAWN, RT_FRAME_CRTC_START, RT_FRAME_UNFLIPPED_FIELDS and RT_PALETTE_ROWS"
+#endif
+#if RT_GAMEPORT_ABSENT && RT_DEV_GAMEPORT
+#error "RT_GAMEPORT_ABSENT excludes RT_DEV_GAMEPORT"
+#endif
+#if RT_DAC_WORD_OUT && !RT_DEV_DAC
+#error "RT_DAC_WORD_OUT needs RT_DEV_DAC"
+#endif
+#if RT_KEY_IDLE && !RT_KEY_READS
+#error "RT_KEY_IDLE needs RT_KEY_READS"
 #endif
 #if RT_BIOS_CONFIG && (!defined(RT_BIOS_MODEL) || !defined(RT_BIOS_CONFIG_SEG))
 #error "RT_BIOS_CONFIG needs RT_BIOS_MODEL and RT_BIOS_CONFIG_SEG"
@@ -333,12 +486,27 @@
 #if RT_KEY_INT15 && (!defined(RT_BIOS_INT15_OFF) || !defined(RT_BIOS_INT09_INT15))
 #error "RT_KEY_INT15 needs RT_BIOS_INT15_OFF and RT_BIOS_INT09_INT15"
 #endif
-#if RT_KEY_READS && (!defined(RT_IDLE_SEG) || !defined(RT_IDLE_OFF) || !defined(RT_IDLE_DEPTH) || \
+#if RT_KEY_IDLE && (!defined(RT_IDLE_SEG) || !defined(RT_IDLE_OFF) || !defined(RT_IDLE_DEPTH) || \
                      !defined(RT_IDLE_INT28_IP))
-#error "RT_KEY_READS needs RT_IDLE_SEG, RT_IDLE_OFF, RT_IDLE_DEPTH and RT_IDLE_INT28_IP"
+#error "RT_KEY_IDLE needs RT_IDLE_SEG, RT_IDLE_OFF, RT_IDLE_DEPTH and RT_IDLE_INT28_IP"
 #endif
-#if (RT_DOS_DOT_PATHS || RT_DOS_GET_DIR) && !RT_DOS_GAME_DIR
-#error "RT_DOS_DOT_PATHS and RT_DOS_GET_DIR need RT_DOS_GAME_DIR"
+#if (RT_DOS_DOT_PATHS || RT_DOS_GET_DIR || RT_DOS_CURRENT_DIR) && !RT_DOS_GAME_DIR
+#error "RT_DOS_DOT_PATHS, RT_DOS_GET_DIR and RT_DOS_CURRENT_DIR need RT_DOS_GAME_DIR"
+#endif
+#if RT_DOS_DOT_PATHS && !RT_DOS_CURRENT_DIR
+#error "RT_DOS_DOT_PATHS needs RT_DOS_CURRENT_DIR"
+#endif
+#if RT_DOS_DIR_ENTRIES && RT_DOS_FIND_DIRS
+#error "RT_DOS_DIR_ENTRIES excludes RT_DOS_FIND_DIRS"
+#endif
+#if RT_DOS_FREE_OWNED && !RT_DOS_FREE_MEM
+#error "RT_DOS_FREE_OWNED needs RT_DOS_FREE_MEM"
+#endif
+#if RT_EMS_MERGED_ALIASES && !RT_EMS_GUARDS
+#error "RT_EMS_MERGED_ALIASES needs RT_EMS_GUARDS"
+#endif
+#if RT_EMS_SAVE_MAP && RT_EMS_MAP_COPY
+#error "RT_EMS_SAVE_MAP excludes RT_EMS_MAP_COPY"
 #endif
 #if RT_DEV_EGA && (RT_DEV_VGA || !RT_PRESENT_PATCH)
 #error "RT_DEV_EGA excludes RT_DEV_VGA and needs RT_PRESENT_PATCH"
@@ -352,8 +520,8 @@
 #if RT_PIT_LATCH_ANY && !RT_PIT_LATCHES
 #error "RT_PIT_LATCH_ANY needs RT_PIT_LATCHES"
 #endif
-#if RT_KEY_WAITS && !RT_KEY_READS
-#error "RT_KEY_WAITS needs RT_KEY_READS"
+#if RT_KEY_WAITS && !RT_KEY_IDLE
+#error "RT_KEY_WAITS needs RT_KEY_IDLE"
 #endif
 #if (RT_KEY_DRAIN_GUARD || RT_INT67_FAST) && !RT_KEY_INT15
 #error "RT_KEY_DRAIN_GUARD and RT_INT67_FAST need RT_KEY_INT15"
@@ -396,7 +564,7 @@
 
 /* -- tuning (the port's measurements) ---------------------------------------------------
  * RT_BENCH_FRAME_TICKS, RT_BENCH_FRAME_SERVICES, RT_BENCH_POLLS, RT_BENCH_SPIN,
- * RT_BENCH_WATCH                the frame bench (runtime.h)
+ * RT_BENCH_WATCH                with RT_BENCH: the frame bench (runtime.h)
  * RT_MOUSE_FRAME_MS, RT_MOUSE_POINTER_FIELDS
  *                               rt_mouse_scale's frame time, and the fields after a shown
  *                               pointer during which motion stays unscaled (input.c)
@@ -404,11 +572,12 @@
  *                               with RT_POINTER_SPRITE: the guest pointer's
  *                               transparent and fill colours and its tracker's motion
  *                               clamps (pointer.c) */
-#if !defined(RT_BENCH_FRAME_TICKS) || !defined(RT_BENCH_FRAME_SERVICES) || \
-    !defined(RT_BENCH_POLLS) || !defined(RT_BENCH_SPIN) || \
-    !defined(RT_BENCH_WATCH) || !defined(RT_MOUSE_FRAME_MS) || \
-    !defined(RT_MOUSE_POINTER_FIELDS)
+#if !defined(RT_MOUSE_FRAME_MS) || !defined(RT_MOUSE_POINTER_FIELDS)
 #error "port_config.h: a tuning constant is missing (port.h lists them)"
+#endif
+#if RT_BENCH && (!defined(RT_BENCH_FRAME_TICKS) || !defined(RT_BENCH_FRAME_SERVICES) || \
+                 !defined(RT_BENCH_POLLS) || !defined(RT_BENCH_SPIN) || !defined(RT_BENCH_WATCH))
+#error "RT_BENCH needs RT_BENCH_FRAME_TICKS, _FRAME_SERVICES, _POLLS, _SPIN and _WATCH"
 #endif
 /* -- optional hooks ---------------------------------------------------------------------
  * RT_FILE_READ_HOOK(p, n)  sees every block the runtime reads from the game's files (the
@@ -419,7 +588,11 @@
  *                          capture may answer its own)
  * RT_COMMAND_TAIL_HOOK(t)  with RT_COMMAND_TAIL: adjusts the port's command_tail t at start,
  *                          before the PSP takes it (arguments from the platform's choices);
- *                          default: nothing */
+ *                          default: nothing
+ * RT_OVERLAY_RECORD_BYTES, RT_OVERLAY_RESIDENT(a)
+ *                          with RT_OVERLAYS_PLINK: the overlay records' size and the resident
+ *                          flag of the record at linear a; default 16 bytes, the flags word's
+ *                          bit 15 (rd16(a) & 8000h) */
 #ifndef RT_FILE_READ_HOOK
 #define RT_FILE_READ_HOOK(p, n) ((void)0)
 #endif
@@ -428,6 +601,12 @@
 #endif
 #ifndef RT_COMMAND_TAIL_HOOK
 #define RT_COMMAND_TAIL_HOOK(t) ((void)0)
+#endif
+#ifndef RT_OVERLAY_RECORD_BYTES
+#define RT_OVERLAY_RECORD_BYTES 16u
+#endif
+#ifndef RT_OVERLAY_RESIDENT
+#define RT_OVERLAY_RESIDENT(a) (rd16(a) & 0x8000)
 #endif
 
 #if RT_POINTER_SPRITE && (!defined(RT_POINTER_TRANSPARENT) || !defined(RT_POINTER_FILL) || \
@@ -459,6 +638,21 @@
  *                               raw read, which would open another I/O window for 0 bytes),
  *                               and a failed direct read clears the end mark
  * FILE_BUFFER_RELEASE           1: file_buffer_release, a handle's buffer freed before a large
- *                               allocation (a platform short of memory) */
+ *                               allocation (a platform short of memory)
+ * FM_LOOP_INDEX                 1: fm_paula.c's loop cache found through a hashed index of its
+ *                               keys (a bucket per key hash, the slots chained); 0: a scan of
+ *                               every slot per lookup
+ * FM_EFFECT_ATTACK_END          1 (with FM_EFFECT_FIXES): an effect's attack that ends within a
+ *                               tick's envelope step starts a slow decay at the chip's timer
+ *                               from 0, not decayed twice over the tick
+ * FM_EFFECT_SHORT_FADE          1 (with FM_EFFECT_FIXES): a render that fell silent less than
+ *                               the fade's length before its end fades over what it has; 0: it
+ *                               is kept as rendered
+ * FM_EFFECT_CHIP_NUM, FM_EFFECT_CHIP_DEN  optional: the chip samples per tick reduced (default
+ *                               3 * FM_EFFECT_TICK_NUM / FM_EFFECT_TICK_DEN); an even
+ *                               numerator takes the tick's middle as tick * NUM + NUM / 2
+ * SB_QUEUE                      1: sb_play.c queues a block that comes at the same rate while
+ *                               one plays and latches it behind the last chunk (no restart);
+ *                               0: a block replaces the playing one at once */
 
 #endif

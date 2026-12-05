@@ -301,6 +301,15 @@ static uint16_t push_frame(uint16_t cs, uint16_t ip)
     return (uint16_t)(sp - 6);
 }
 
+#if RT_GUEST_VECTOR_TOP
+/* Vector target inside the program's memory, from its PSP to the top of DOS memory (blocks
+ * it allocates, a driver it loads there, included): the guest owns it. */
+static int guest_vector(uint8_t vector)
+{
+    uint32_t t = lin(rd16(vector * 4 + 2), rd16(vector * 4));
+    return t >= lin(rt_psp(), 0) && t < lin(RT_TOP_SEG, 0);
+}
+#else
 /* Vector target inside the program's memory: the guest owns it. */
 static int guest_vector(uint8_t vector)
 {
@@ -308,6 +317,7 @@ static int guest_vector(uint8_t vector)
     uint32_t lo = lin(rt_psp(), 0);
     return t >= lo && t < lin(rd16(lo + 2), 0);
 }
+#endif
 
 void *rt_lookup(uint32_t cs, uint32_t ip, uint32_t far);
 
@@ -378,7 +388,12 @@ uint32_t rt_bios_int15_c(void)
 }
 #endif
 
+#if RT_BENCH
 static void bench_service(void);
+#define BENCH_RUNS rt_bench
+#else
+#define BENCH_RUNS 0
+#endif
 
 #if RT_BIOS_CONFIG
 static void int15(uint16_t cs, uint16_t ip);
@@ -407,9 +422,11 @@ uint32_t rt_int_c(uint32_t d6, uint32_t ip)
     }
 #endif
     push_frame(cs, (uint16_t)ip);
+#if RT_BENCH
     if (rt_bench) {
         bench_service();
     }
+#endif
 #if !defined(RT_SYNC) && !RT_KEY_DRAIN_FIRST
     /* Production: no keyboard interrupt; the BIOS takes the keys typed since
      * the last service with IF set, as its INT 09h would have. */
@@ -492,9 +509,25 @@ RT_ALIGNED volatile uint32_t rt_irq_counted;               /* ticks counted onto
 volatile uint8_t rt_irq_tail;
 volatile uint8_t rt_irq_pending;
 static uint8_t irq_head;
+#if RT_DSP_CARD
+volatile uint8_t rt_irq7_tail;      /* runtime.h: IRQ 7 posts */
+static uint8_t irq7_head;           /* IRQ 7 takes */
+
+/* Something posted the guest can take: in the ring, or IRQ 7 unmasked (a
+ * masked one stays latched, runtime.h rt_irq7_ack). */
+static int irq_posted(void)
+{
+    return irq_head != rt_irq_tail || (irq7_head != rt_irq7_tail && !rt_pic_masked(7));
+}
+#define IRQ_POSTED() irq_posted()
+#else
+#define IRQ_POSTED() (irq_head != rt_irq_tail)
+#endif
 #if RT_IRQ_COUNTED
+#if !RT_IRQ_POST_RAISES
 RT_ALIGNED static const char *irq_stop_what;   /* a stop raised inside rt_irq_interrupt or a post */
 RT_ALIGNED static uint32_t irq_stop_a, irq_stop_b;
+#endif
 
 
 /* The oldest posted vector, taken: a tick entry with ticks counted onto it
@@ -512,29 +545,64 @@ static uint8_t irq_take(void)
     return vector;
 }
 
+/* rt_irq_post's body: counted onto the newest tick, a stop for a full ring, or appended
+ * (the raising variant, RT_IRQ_POST_RAISES, is defined after rt_irq0_take). */
+#define IRQ_POST_BODY(vector) do { \
+    uint8_t last = (uint8_t)(rt_irq_tail - 1) % RT_IRQ_RING; \
+    if (vector == 8 && (uint8_t)(rt_irq_tail - irq_head) >= 2 && rt_irq_ring[last] == 8 && \
+            rt_irq_more[last] != 0xffff) { \
+        ++rt_irq_more[last];        /* counted onto the newest tick, not yet the head */ \
+        ++rt_irq_counted; \
+    } else if ((uint8_t)(rt_irq_tail - irq_head) >= RT_IRQ_RING) { \
+        if (!irq_stop_what) {       /* raised by rt_irq_c at the next poll */ \
+            irq_stop_what = "hardware interrupt posted to a full ring (vector, head)"; \
+            irq_stop_a = vector; \
+            irq_stop_b = irq_head; \
+        } \
+    } else { \
+        rt_irq_more[rt_irq_tail % RT_IRQ_RING] = 0; \
+        rt_irq_ring[rt_irq_tail % RT_IRQ_RING] = vector; \
+        ++rt_irq_tail; \
+    } \
+} while (0)
+
+#if !RT_IRQ_POST_RAISES
 void rt_irq_post(uint8_t vector)
 {
-    uint8_t last = (uint8_t)(rt_irq_tail - 1) % RT_IRQ_RING;
-    if (vector == 8 && (uint8_t)(rt_irq_tail - irq_head) >= 2 && rt_irq_ring[last] == 8 &&
-            rt_irq_more[last] != 0xffff) {
-        ++rt_irq_more[last];        /* counted onto the newest tick, not yet the head */
-        ++rt_irq_counted;
-    } else if ((uint8_t)(rt_irq_tail - irq_head) >= RT_IRQ_RING) {
-        if (!irq_stop_what) {       /* raised by rt_irq_c at the next poll */
-            irq_stop_what = "hardware interrupt posted to a full ring (vector, head)";
-            irq_stop_a = vector;
-            irq_stop_b = irq_head;
-        }
-    } else {
-        rt_irq_more[rt_irq_tail % RT_IRQ_RING] = 0;
-        rt_irq_ring[rt_irq_tail % RT_IRQ_RING] = vector;
-        ++rt_irq_tail;
-    }
+    IRQ_POST_BODY(vector);
 }
+#endif
 #else
 #define irq_take() rt_irq_ring[irq_head++ % RT_IRQ_RING]
 #endif
 
+#if RT_DSP_CARD
+/* 22Eh read: a raised IRQ 7 not yet taken is lowered, and the DSP state it
+ * would have cleared at its delivery is cleared (rt_irq_c). */
+void rt_irq7_ack(void)
+{
+    uint8_t tail = rt_irq7_tail;
+    while (irq7_head != tail) {
+        ++irq7_head;
+        if (rt_sb_f2) {
+            rt_sb_f2 = 0;
+        } else if (rt_sb_playing) {
+            --rt_sb_playing;
+        }
+    }
+    rt_irq_pending = irq_posted();
+}
+
+/* 21h unmasks IRQ 7: a latched raise is taken at the next poll point. */
+void rt_irq7_unmasked(void)
+{
+    if (irq7_head != rt_irq7_tail) {
+        RT_RAISE_IRQ();
+    }
+}
+#endif
+
+#if RT_BENCH
 /* -- frame bench (runtime.h) ------------------------------------------------ */
 
 uint8_t rt_bench;
@@ -607,6 +675,10 @@ static void bench_poll(uint32_t at)
         bench_watching = 0;
     }
 }
+#define IRQ_WAITING() (IRQ_POSTED() || bench_watching)
+#else
+#define IRQ_WAITING() IRQ_POSTED()
+#endif
 
 #define BIOS_TICKS 0x46c
 #define BIOS_MIDNIGHT 0x470
@@ -680,7 +752,7 @@ volatile uint8_t rt_irq_interrupting;    /* inside rt_irq_interrupt (rt_stop) */
 /* IRQ0 deliveries: guest handler runs (both entries) and BIOS ticks, for
  * fixtures comparing them with the ticks the platform posted or ran. */
 RT_ALIGNED volatile uint32_t rt_irq0_runs, rt_irq0_bios;
-#if !RT_IRQ_COUNTED
+#if !RT_IRQ_COUNTED || RT_IRQ_POST_RAISES
 RT_ALIGNED static const char *irq_stop_what;   /* a stop raised inside rt_irq_interrupt */
 RT_ALIGNED static uint32_t irq_stop_a, irq_stop_b;
 #endif
@@ -693,7 +765,7 @@ static void irq_settle(void)
     volatile uint8_t *irq = &G_IRQ;
     *irq = 0;
     rt_irq_pending = 0;
-    if (irq_head != rt_irq_tail || bench_watching) {
+    if (IRQ_WAITING()) {
         rt_irq_pending = 1;
         *irq = G_IF && !rt_irq0_running;
     }
@@ -701,6 +773,15 @@ static void irq_settle(void)
         RT_RAISE_IRQ();
     }
 }
+
+#if RT_ASYNC_HANDLER_TABLE
+static int async_handler(void);
+#define ASYNC_HANDLER() async_handler()
+#define IRQ0_HANDLER() async_handler()
+#else
+#define ASYNC_HANDLER() 1
+#define IRQ0_HANDLER() guest_vector(8)
+#endif
 
 /* Posted interrupts in order until one runs a guest handler or none is
  * left. IRQ0 with a guest handler returns 1 (rt_entry.s rt_irq_async runs it
@@ -716,16 +797,42 @@ uint32_t rt_irq_c(uint32_t d6, uint32_t ip)
     if (rt_present_due == 1) {
         rt_video_refresh();
     }
+#if RT_BENCH
     if (bench_watching && G_IF && (d6 & 1)) {   /* a loop head (the poll stub's bit 0) */
         bench_poll((d6 & 0xffff0000) | (uint16_t)ip);
     }
-    while (G_IF && !rt_irq0_running && irq_head != rt_irq_tail) {
+#endif
+    while (G_IF && !rt_irq0_running && IRQ_POSTED()) {
+#if RT_DSP_CARD
+        uint8_t irq = 0x0f;         /* IRQ 7 after the ring (runtime.h) */
+        if (irq_head != rt_irq_tail) {
+            irq = irq_take();
+        } else {
+            ++irq7_head;
+        }
+#else
         uint8_t irq = irq_take();
+#endif
+#if RT_BENCH
         if (bench_due) {
             bench_post();
         }
+#endif
         uint8_t vector = irq & 0x7f;
-#if RT_DEV_DSP
+#if RT_DSP_CARD
+        if (vector == 0x0f) {       /* IRQ 7: DSP F2h, or a block ended (platform.h plat_sb_block) */
+            if (rt_pic_masked(7)) { /* irq_posted holds a masked IRQ 7 back */
+                rt_stop("IRQ 7 taken while the PIC masks it (CS, IP)", cs, ip);
+            }
+            if (rt_sb_f2) {
+                rt_sb_f2 = 0;
+            } else if (rt_sb_playing) {
+                --rt_sb_playing;
+            } else {
+                rt_stop("IRQ 7 without a DSP block playing (CS, IP)", cs, ip);
+            }
+        }
+#elif RT_DEV_DSP
         if (vector == 0x0f) {       /* IRQ 7: the DSP block ended (platform.h plat_sb_block) */
             if (!rt_sb_playing) {
                 rt_stop("IRQ 7 without a DSP block playing (CS, IP)", cs, ip);
@@ -740,7 +847,9 @@ uint32_t rt_irq_c(uint32_t d6, uint32_t ip)
 #endif
         }
 #endif
-        if (vector == 8 && guest_vector(vector)) {
+        /* with RT_ASYNC_HANDLER_TABLE only the proved handler runs on the private stack
+         * with the interrupted state restored; another is delivered like any guest vector */
+        if (vector == 8 && guest_vector(vector) && ASYNC_HANDLER()) {
             irq_settle();
             return 1;               /* rt_irq_async */
         }
@@ -789,7 +898,9 @@ RT_ALIGNED uint8_t rt_irq_saved[RT_STATE_BYTES + sizeof(struct rt_regs)];
 
 void rt_irq0_enter(void)
 {
-#if RT_EMS_GUARDS
+#if RT_EMS_MERGED_ALIASES
+    rt_ems_cache_hold();
+#elif RT_EMS_GUARDS
     rt_ems_irq_enter();
 #endif
     deliver(8, RT_IRQ_SS, RT_IRQ_SP);
@@ -802,19 +913,57 @@ void rt_irq0_enter(void)
  * once? IF set, no handler running, no runtime service or OPL index/data pair
  * of the main thread in progress, nothing posted before it, and a guest
  * vector; else the tick is posted for the next poll. */
+#if RT_ASYNC_HANDLER_TABLE
+/* The platform's interrupt runs only the INT 08h handler the translator's footprint proof
+ * covers (the generated program's irq0_async_handler): it gives the handler rt_r, not the
+ * interrupted registers, which that handler never reads. Ticks for another guest handler
+ * wait for a poll point, which runs it on the live registers. */
+static int async_handler(void)
+{
+    return rd16(8 * 4) == irq0_async_handler[1] && rd16(8 * 4 + 2) == irq0_async_handler[0];
+}
+#endif
+
 int rt_irq0_ready(void)
 {
     return G_IF && !rt_irq0_running && !rt_irq_mask && !rt_opl_pair && !IRQ_HOLD &&
-           irq_head == rt_irq_tail && !rt_bench && guest_vector(8);
+           irq_head == rt_irq_tail && !BENCH_RUNS && IRQ0_HANDLER();
 }
+
+#if RT_IRQ0_BIOS_TICK
+/* Production: with IVT 08h the reference BIOS's vector (the tick count only) the platform's
+ * tick runs it at once under rt_irq0_ready's conditions, after the ticks posted before it:
+ * ticks the BIOS would have counted are not left for a guest handler installed later (a
+ * driver's calibration handler that counts them). 1: this tick ran as a BIOS tick; 0: it is
+ * to be posted (or the vector is a guest's). */
+int rt_irq0_bios_tick(void)
+{
+    if (!G_IF || rt_irq0_running || rt_irq_mask || rt_opl_pair || IRQ_HOLD || BENCH_RUNS ||
+            rd16(8 * 4) != RT_BIOS_INT08_OFF || rd16(8 * 4 + 2) != RT_BIOS_INT08_SEG) {
+        return 0;
+    }
+    while (irq_head != rt_irq_tail && rt_irq_ring[irq_head % RT_IRQ_RING] == 8) {
+        irq_take();
+        bios_tick();
+        ++rt_irq0_bios;
+    }
+    rt_irq_pending = IRQ_POSTED();
+    if (irq_head != rt_irq_tail) {
+        return 0;
+    }
+    bios_tick();
+    ++rt_irq0_bios;
+    return 1;
+}
+#endif
 
 /* Production (no poll checks): the platform's tick takes the oldest posted tick
  * when IRQ0 could run but for the posted ones. Only ticks are posted there
  * (keys drain at service entry), so the order is kept. */
 int rt_irq0_take(void)
 {
-    if (!G_IF || rt_irq0_running || rt_irq_mask || rt_opl_pair || IRQ_HOLD || rt_bench ||
-            !guest_vector(8) || irq_head == rt_irq_tail ||
+    if (!G_IF || rt_irq0_running || rt_irq_mask || rt_opl_pair || IRQ_HOLD || BENCH_RUNS ||
+            !IRQ0_HANDLER() || irq_head == rt_irq_tail ||
             rt_irq_ring[irq_head % RT_IRQ_RING] != 8) {
         return 0;
     }
@@ -823,11 +972,19 @@ int rt_irq0_take(void)
 #else
     ++irq_head;
 #endif
-    rt_irq_pending = irq_head != rt_irq_tail;
+    rt_irq_pending = IRQ_POSTED();
     return 1;
 }
 
-#if RT_DEV_DSP
+#if RT_IRQ_COUNTED && RT_IRQ_POST_RAISES
+void rt_irq_post(uint8_t vector)
+{
+    IRQ_POST_BODY(vector);
+    RT_RAISE_IRQ();
+}
+#endif
+
+#if RT_DEV_DSP && !RT_DSP_CARD
 /* Production IRQ 7 (the DSP block ended, platform.h plat_sb_block): the
  * platform's block timer runs INT 0Fh's guest handler as IRQ0's, through
  * rt_irq7_interrupt on the private stack, when IRQ0 could run with nothing
@@ -841,13 +998,13 @@ volatile uint8_t rt_irq7_line;
 int rt_irq7_ready(void)
 {
     return rt_irq7_line && rt_sb_playing && !rt_pic_masked(7) && G_IF && !rt_irq0_running && !rt_irq_mask && !rt_opl_pair &&
-           !IRQ_HOLD && irq_head == rt_irq_tail && !rt_bench && guest_vector(0x0f);
+           !IRQ_HOLD && irq_head == rt_irq_tail && !BENCH_RUNS && guest_vector(0x0f);
 }
 #else
 int rt_irq7_ready(void)
 {
     return rt_sb_playing && G_IF && !rt_irq0_running && !rt_irq_mask && !rt_opl_pair &&
-           !IRQ_HOLD && irq_head == rt_irq_tail && !rt_bench && guest_vector(0x0f);
+           !IRQ_HOLD && irq_head == rt_irq_tail && !BENCH_RUNS && guest_vector(0x0f);
 }
 #endif
 
@@ -882,7 +1039,7 @@ RT_ALIGNED volatile uint32_t rt_irq1_runs;
 int rt_irq1_ready(void)
 {
     return rt_key_pending() && guest_vector(0x09) && !rt_pic_masked(1) && G_IF && !rt_irq0_running &&
-           !rt_irq_mask && !rt_opl_pair && !IRQ_HOLD && irq_head == rt_irq_tail && !rt_bench;
+           !rt_irq_mask && !rt_opl_pair && !IRQ_HOLD && irq_head == rt_irq_tail && !BENCH_RUNS;
 }
 
 void rt_irq1_enter(void)
@@ -898,7 +1055,12 @@ void rt_irq1_enter(void)
 /* After the restore: re-arm from what is posted (runtime.h). */
 void rt_irq0_leave(void)
 {
-#if RT_EMS_GUARDS
+#if RT_EMS_MERGED_ALIASES
+    /* the interrupted DS and SS are back with their pages live or guarded: the handler maps
+     * no EMS page (rt_int67 stops), so nothing is copied in, and the guard's caches are the
+     * interrupted code's again */
+    rt_ems_cache_restore();
+#elif RT_EMS_GUARDS
     rt_ems_irq_leave();     /* the interrupted DS and SS are back: their frame pages as they were */
 #elif RT_EMS && !RT_EMS_MAP_COPY
     rt_ems_segments();      /* the interrupted ES, DS and SS are back; maps may have run */
@@ -941,14 +1103,16 @@ void rt_trap_c(uint32_t ip)
 }
 
 #if RT_OVERLAYS_PLINK
-/* A row's overlay is resident: its PLINK overlay record's flags bit 15 (the records
- * 16 bytes each at overlay_table in the load module; id 0: the root, drivers). */
+/* A row's overlay is resident: its overlay record's resident flag (the records
+ * RT_OVERLAY_RECORD_BYTES each at overlay_table in the load module, the flag
+ * RT_OVERLAY_RESIDENT(a) of the record at a: port.h; id 0: the root, drivers). */
 static int resident(uint16_t overlay)
 {
     if (!overlay) {
         return 1;
     }
-    return rd16(lin((uint16_t)load_segment, 0) + overlay_table + 16u * (overlay - 1u)) & 0x8000;
+    return RT_OVERLAY_RESIDENT(lin((uint16_t)load_segment, 0) + overlay_table +
+                               RT_OVERLAY_RECORD_BYTES * (overlay - 1u));
 }
 
 /* First table row at or above each recent CS:IP (the table is constant, so
@@ -1171,3 +1335,51 @@ void rt_unsupported(const char *what, uint16_t vector, uint16_t cs, uint16_t ip)
     plat_log(line);
     plat_exit(2);
 }
+
+#ifdef RT_RESUME
+/* The module's state for a resume (runtime.h rt_field_fn, snapshot.c): none while a handler
+ * or a service runs, a stop is pending or an IRQ 7 is posted. */
+int rt_machine_fields(rt_field_fn *f, void *ctx, int saving)
+{
+    if (saving && irq_stop_what) {
+        return RT_UNSAVED_STOP;
+    }
+    if (saving && (rt_irq0_running || rt_irq_mask || rt_irq_interrupting)) {
+        return RT_UNSAVED_HANDLER;
+    }
+#if RT_DSP_CARD
+    if (saving && irq7_head != rt_irq7_tail) {
+        return RT_UNSAVED_IRQ7;
+    }
+    if (!saving) {
+        irq7_head = rt_irq7_tail;   /* none pending in a save */
+    }
+#endif
+    f(ctx, "machine.r", &rt_r, sizeof rt_r);
+    f(ctx, "machine.entry_cs", &rt_entry_cs, sizeof rt_entry_cs);
+    f(ctx, "machine.entry_ip", &rt_entry_ip, sizeof rt_entry_ip);
+    f(ctx, "machine.deliver_cs", &rt_deliver_cs, sizeof rt_deliver_cs);
+    f(ctx, "machine.deliver_ip", &rt_deliver_ip, sizeof rt_deliver_ip);
+    f(ctx, "machine.irq_ring", rt_irq_ring, sizeof rt_irq_ring);
+#if RT_IRQ_COUNTED
+    f(ctx, "machine.irq_more", (void *)rt_irq_more, sizeof rt_irq_more);
+#endif
+    f(ctx, "machine.irq_tail", &rt_irq_tail, sizeof rt_irq_tail);
+    f(ctx, "machine.irq_head", &irq_head, sizeof irq_head);
+    f(ctx, "machine.irq_pending", &rt_irq_pending, sizeof rt_irq_pending);
+    f(ctx, "machine.opl_pair", &rt_opl_pair, sizeof rt_opl_pair);
+    f(ctx, "machine.irq0_runs", &rt_irq0_runs, sizeof rt_irq0_runs);
+    f(ctx, "machine.irq0_bios", &rt_irq0_bios, sizeof rt_irq0_bios);
+    f(ctx, "machine.irq_saved", rt_irq_saved, sizeof rt_irq_saved);
+#if RT_DEV_DSP && !RT_DSP_CARD
+    f(ctx, "machine.irq7_runs", &rt_irq7_runs, sizeof rt_irq7_runs);
+#if RT_DSP_OWED
+    f(ctx, "machine.irq7_line", &rt_irq7_line, sizeof rt_irq7_line);
+#endif
+#endif
+#if RT_IRQ1_GUEST
+    f(ctx, "machine.irq1_runs", &rt_irq1_runs, sizeof rt_irq1_runs);
+#endif
+    return 0;
+}
+#endif

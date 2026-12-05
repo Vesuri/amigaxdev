@@ -79,6 +79,9 @@ void rt_ems_irq_leave(void);
 extern uint32_t rt_ems_irq_remaps;
 void rt_ems_cache_clear(void);
 void rt_ems_cache_restore(void);
+#if RT_EMS_MERGED_ALIASES
+void rt_ems_cache_hold(void);       /* around IRQ0's handler (ems.c) */
+#endif
 extern uint32_t rt_ems_ds_exits;   /* listed code left with DS at the frame (ems.c) */
 #endif
 void rt_ems_sync(void);
@@ -207,6 +210,13 @@ extern const uint32_t overlay_table;     /* the PLINK overlay records' offset in
 extern const uint32_t overlay_count;     /* overlays of an overlay manager */
 extern const uint16_t overlay_stubs[];   /* each one's stub segment, id 1 first */
 #endif
+#if RT_ASYNC_HANDLER_TABLE
+extern const uint16_t irq0_async_handler[2];  /* CS, IP: the proved INT 08h handler (machine.c) */
+#endif
+#if RT_DOS_LOAD_OVERLAY
+extern const uint32_t driver_segment;  /* the driver the build translated (dos.c AX=4B03h) */
+extern const char driver_name[];       /* its file's name */
+#endif
 
 /* machine.c */
 uint16_t rt_flags_word(void);
@@ -243,6 +253,12 @@ struct vram_row { uint16_t lo, hi; };
 extern struct vram_row rt_vram_rows[200];
 extern uint16_t rt_vram_top, rt_vram_bottom;
 extern uint16_t rt_vdrv_depth;
+#if RT_VRAM_WINDOW
+/* DS or SS at the frame outside the listed code: the whole frame marked at each present
+ * (video.c); rt_vram_ds's counted fallbacks (rt_entry.s). */
+extern volatile uint8_t rt_vram_ds_on;
+extern uint32_t rt_vram_ds_falls;
+#endif
 #if RT_VRAM_STRAY_AT
 void rt_vram_stray(uint32_t at) __attribute__((noreturn));
 #else
@@ -291,9 +307,12 @@ void rt_ega_read_c(uint32_t a, uint32_t n);
 void rt_ega_write_c(uint32_t a, uint32_t n);
 int rt_ega_string_c(uint32_t descriptor);
 /* rt_frame_cap: the frame boundary returns at most once per field, so each frame takes at
- * least one field of mouse motion; the port's platform sets it or leaves it 0. */
+ * least one field of mouse motion; the port's platform sets it or leaves it 0 (not with
+ * RT_VRAM_WINDOW). */
 extern volatile uint32_t rt_fields;
+#if !RT_VRAM_WINDOW
 extern uint8_t rt_frame_cap;
+#endif
 /* A production platform may set rt_mouse_scale: AX=0Bh motion is then scaled to a fixed
  * frame time (input.c, RT_MOUSE_FRAME_MS). Sync builds and the host leave it 0. */
 extern uint8_t rt_mouse_scale;
@@ -341,6 +360,9 @@ extern volatile uint8_t rt_irq0_running, rt_irq_mask, rt_opl_pair, rt_irq_hold, 
 extern volatile uint8_t rt_key_hook_running;    /* machine.c rt_key_hook_enter/leave */
 int rt_irq0_ready(void);
 int rt_irq0_take(void);
+#if RT_IRQ0_BIOS_TICK
+int rt_irq0_bios_tick(void);   /* production: the BIOS INT 08h at the platform's tick (port.h) */
+#endif
 void rt_irq_interrupt(void);
 /* Production IRQ 7 at the end of a DSP block (machine.c, RT_DEV_DSP): run from the
  * platform's block timer as IRQ0's handler is (rt_irq7_interrupt). */
@@ -361,7 +383,22 @@ extern volatile uint32_t rt_irq1_runs;
 int rt_irq1_ready(void);
 void rt_irq1_interrupt(void);
 int rt_key_pending(void);
+#if RT_DSP_CARD
+uint8_t rt_pic_masked(uint8_t irq);
+/* The DSP's IRQ 7 with RT_DSP_CARD (machine.c; platform.h plat_sb_block, plat_sb_irq): posted
+ * outside the tick ring by counting rt_irq7_tail, then RT_RAISE_IRQ, and taken at a poll
+ * point after the ring (IRQ0 and IRQ1 are the PIC's higher priorities). As the reference's
+ * DOSBox-X raises it (DERIVED: sblaster.cpp SB_RaiseIRQ, the 22Eh read; pic.cpp): a raise
+ * latches at the PIC while 21h masks IRQ 7 and is taken once unmasked (ports.c, the 21h
+ * write: rt_irq7_unmasked); reading 22Eh lowers it, dropping a raise not yet taken
+ * (rt_irq7_ack): a block that ends during a driver's stop (IRQ 7 masked, then 22Eh read) is
+ * never delivered. */
+extern volatile uint8_t rt_irq7_tail;
+void rt_irq7_ack(void);
+void rt_irq7_unmasked(void);
+#else
 int rt_pic_masked(uint8_t irq);
+#endif
 void rt_irq_abort(void) __attribute__((noreturn));
 /* IRQ0 entry (rt_entry.s rt_irq_async): the guest handler of IVT 08h runs on a private
  * guest stack, below a frame whose CS:IP is this sentinel (the port's RT_IRQ_SS:RT_IRQ_SP:
@@ -414,15 +451,17 @@ void rt_key_hook(void);
 int rt_guest_vector(uint8_t vector);
 int rt_key_available(void);
 #if RT_KEY_READS
+/* A read that waits for a key (input.c): returns with one buffered, or stops with `what`. */
+void rt_key_wait(const char *what, uint8_t vector, uint16_t cs, uint16_t ip);
+#endif
+#if RT_KEY_IDLE
 extern volatile uint32_t rt_key_polls;   /* input.c: the guest's keyboard polls */
 #if RT_KEY_WAITS
 extern volatile uint32_t rt_key_waits;   /* input.c: console reads that waited for a key */
 #endif
-/* A read that waits for a key (input.c): returns with one buffered, or stops with `what`.
- * rt_idle (rt_entry.s): one replayed interrupt of the reference's DOS idle wait at
+/* rt_idle (rt_entry.s): one replayed interrupt of the reference's DOS idle wait at
  * RT_IDLE_SEG:RT_IDLE_OFF, RT_IDLE_DEPTH bytes below the INT 21h caller's SP (DOSBox-X's
  * INT 21h and INT 28h frames, the port's measurement); 1 if one was posted. */
-void rt_key_wait(const char *what, uint8_t vector, uint16_t cs, uint16_t ip);
 int rt_idle(void);
 extern uint16_t rt_idle_cs, rt_idle_ip;
 extern uint8_t rt_idle_posted;
@@ -447,6 +486,10 @@ extern uint16_t rt_deliver_cs, rt_deliver_ip;
 extern void *rt_deliver_code;
 extern uint8_t rt_sb_playing;       /* ports.c: block ends owed, raised or not; each IRQ 7 takes one */
 extern uint8_t rt_sb_speaker;       /* ports.c: DSP D1h on, D3h off (Paula speech volume) */
+#if RT_DSP_CARD
+extern uint8_t rt_sb_f2;            /* ports.c: DSP F2h raised IRQ 7; its delivery clears it */
+extern uint8_t rt_sb_paused;        /* ports.c: DSP D0h paused, D4h continued */
+#endif
 /* Gameport (port 201h, RT_DEV_GAMEPORT), set by the platform before rt_start: 0 answers as
  * an absent joystick; 1 is stick A, whose axis one-shots time out after rt_joystick_axis[]
  * (X, Y) reads following the trigger and whose buttons are rt_joystick_buttons (bit 0
@@ -501,6 +544,36 @@ void rt_pointer_lead(int32_t dx, int32_t dy, int16_t *x, int16_t *y);
 /* At each vertical blank, `shown` of the frame on display: the sprites' visibility, which
  * follows it once it has held at two blanks in a row (a field). */
 uint8_t rt_pointer_visible(uint8_t shown);
+
+#ifdef RT_RESUME
+/* Host lockstep resume (snapshot.c, RT_RESUME): the runtime's state by field. Each module
+ * names its fields to `f`, saving or loading; with `saving` it returns non-zero where its
+ * state cannot be saved (RT_UNSAVED_*). Not saved: caches the load leaves empty (rt_lookup's,
+ * the cell walk's) and pointers the new image keeps (rt_guest, rt_deliver_code). The port's
+ * own modules' functions follow the runtime's (port.h RT_RESUME_PORT_FIELDS). */
+typedef void rt_field_fn(void *ctx, const char *name, volatile void *field, uint32_t bytes);
+#define RT_UNSAVED_SEARCH 1     /* a directory search is open */
+#define RT_UNSAVED_STOP 2       /* a stop raised at interrupt level is pending */
+#define RT_UNSAVED_HANDLER 3    /* an IRQ0 handler or a runtime service runs */
+#define RT_UNSAVED_CAPTURE 4    /* an effect capture runs */
+#define RT_UNSAVED_IRQ7 5       /* an IRQ 7 is posted, not yet taken */
+int rt_machine_fields(rt_field_fn *f, void *ctx, int saving);
+int rt_dos_fields(rt_field_fn *f, void *ctx, int saving);
+int rt_ems_fields(rt_field_fn *f, void *ctx, int saving);
+int rt_input_fields(rt_field_fn *f, void *ctx, int saving);
+int rt_ports_fields(rt_field_fn *f, void *ctx, int saving);
+int rt_video_fields(rt_field_fn *f, void *ctx, int saving);
+#if RT_OPL_CAPTURE
+int rt_sfx_fields(rt_field_fn *f, void *ctx, int saving);   /* the port's effect capture */
+#endif
+/* The fields into out[room]: the bytes used; 0 when they do not fit, else -RT_UNSAVED_* (as
+ * uint32_t) when the state cannot be saved. */
+uint32_t rt_snapshot_save(uint8_t *out, uint32_t room);
+/* Back from in[bytes] (rt_snapshot_save's): 0, else the 1-based index of the first field
+ * whose name or size differs from this runtime's (or that is missing), or -1 for another
+ * version. */
+int32_t rt_snapshot_load(const uint8_t *in, uint32_t bytes);
+#endif
 
 /* stop: report and halt, never resumes */
 void rt_stop(const char *what, uint32_t a, uint32_t b) __attribute__((noreturn));

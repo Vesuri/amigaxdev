@@ -8,6 +8,13 @@
  *   never reach the screen apart. Before the first poll and once a second of IRQ0 ticks
  *   passes without one, a frame is published when the outermost driver call returns and
  *   presented at the first vertical blank after that while no driver call runs.
+ *   With RT_VRAM_WINDOW there is no graphics driver: every store to the frame is marked
+ *   (rt_vram_mark), and the marked rows are the frame: the poll presents them if a blank
+ *   is due, else at the next blank; while the game does not poll (none within a second of
+ *   IRQ0 ticks, or none yet), a blank presents the rows as they are. DS or SS left at the
+ *   frame (rt_vram_ds) marks the whole frame at each present until one finds both off it.
+ *   DAC changes, by INT 10h block sets, the mode set or ports 3C8h/3C9h, reach the
+ *   platform at the next present or at a blank with no rows to show.
  * - RT_FRAME_CRTC_START: a CRTC start address write (a page flip) presents at once.
  * - A screen drawn or faded without a flip is shown at the boundary after a vertical blank,
  *   or as it stands at a vertical blank after a field with no boundary, unless a driver
@@ -190,39 +197,67 @@ static void set_mode(void)
  * written by rt_vram_mark (rt_entry.s) and ega.c (runtime.h) */
 RT_ALIGNED struct vram_row rt_vram_rows[200];
 uint16_t rt_vram_top = 200, rt_vram_bottom = 0;
+#if RT_VRAM_WINDOW
+/* Video stores through DS (or SS) go unmarked where DS was loaded at the frame outside the
+ * code the translator lists, or listed code was left with DS there (rt_vram_ds,
+ * rt_entry.s): the whole frame is changed at each present until one finds DS and SS off
+ * the frame. Counted. */
+volatile uint8_t rt_vram_ds_on;
+uint32_t rt_vram_ds_falls;
+/* A harness's plant: ES unmarked as DS, so a present keeps the flag while either is at the
+ * frame. */
+uint8_t rt_vram_plant_es;
+
+/* A segment whose 64 KiB window meets the frame A000:0000-F9FFh. */
+static int at_frame(uint16_t seg)
+{
+    return seg >= 0x9001 && seg <= 0xaf9f;
+}
+#endif
 uint16_t rt_vdrv_depth;          /* calls into the graphics driver in progress */
+#if !RT_VRAM_WINDOW
 static uint8_t published;        /* a driver call that changed rows has returned */
+#endif
 #if RT_FRAME_DRAWN
 static uint8_t drawn;            /* ... since the last poll: the poll ends a drawn frame */
 #endif
 static uint8_t polled;           /* the game polls the mouse: frames end there */
+#if RT_VRAM_WINDOW
+static uint8_t dac_changed;      /* the DAC changed since the platform last saw it */
+#endif
 static uint8_t ready;            /* rows unchanged since the poll's frame */
 RT_ALIGNED static uint32_t poll_irq0;       /* IRQ0 deliveries at the last poll */
 volatile uint8_t rt_present_due;
 RT_ALIGNED volatile uint32_t rt_fields;
+#if !RT_VRAM_WINDOW
 uint8_t rt_frame_cap;
 RT_ALIGNED static uint32_t frame_field;     /* rt_fields when the last poll (RT_FRAME_DRAWN: drawn frame's) returned */
+#endif
 #if RT_FRAME_UNFLIPPED_FIELDS
 #define PUBLISHED_FIELDS RT_FRAME_UNFLIPPED_FIELDS
 static uint32_t publish_field;   /* rt_fields at the last publication (rt_video_publish) */
 #endif
-#if RT_DEV_DAC
+#if RT_DEV_DAC && !RT_VRAM_WINDOW
 static uint8_t dac_index, dac_component;  /* rt_dac_out, rt_dac_in */
 static uint8_t dac_changed;      /* port writes not yet shown (present) */
+#endif
+#if RT_DEV_DAC
 #define DAC_CHANGED dac_changed
 #else
 #define DAC_CHANGED 0
 #endif
 static volatile uint8_t busy;    /* the main thread presents or sets the video mode or DAC */
-#if RT_VIDEO_PLANAR || RT_PRESENT_PATCH
+#if RT_VIDEO_PLANAR || RT_PRESENT_PATCH || RT_VRAM_WINDOW
 RT_ALIGNED static struct plat_rect rects[200];
 #else
 static struct plat_rect rects[1001];   /* up to 5 runs of groups a row, the pointer's box */
 #endif
 #if RT_PRESENT_WINDOW
+#if !RT_VRAM_WINDOW
 /* The pixels the last presents passed on, the longs as guest memory holds them, for the
  * compare; the platform converts from video memory itself (plat_present). */
 static uint32_t raw[16000];
+#endif
 #elif RT_PRESENT_PATCH
 #if RT_DEV_EGA
 /* Mode 0Eh: the shown page's four planes, plane p at p * 16000. */
@@ -261,6 +296,62 @@ void rt_vram_stray(void)
 {
     rt_stop("video memory store outside a graphics driver call", 0, 0);
 }
+#endif
+
+#if RT_DEV_DAC
+/* VGA DAC ports: 3C8h the write index, 3C7h (RT_DAC_READS) the read index (component 0),
+ * 3C9h the next component written or read, the index advancing after blue. Writes reach
+ * the platform at the next present (the driver writes whole palettes component by
+ * component); with RT_DAC_CHANGES only those that change an entry: a rewrite of an
+ * entry's value is not a change, so it neither rebuilds the copper palettes nor presents
+ * an unflipped screen. rt_dac_out is defined where each frame model's objects have it
+ * (DAC_OUT_DEFINE): with RT_VRAM_WINDOW before the present, otherwise after
+ * rt_video_frame. */
+#if RT_DAC_READS
+#define DAC_INDEX_PORT(port) ((port) == 0x3c8 || (port) == 0x3c7)
+#else
+#define DAC_INDEX_PORT(port) ((port) == 0x3c8)
+#endif
+#if RT_DAC_CHANGES
+#define DAC_STORE(e, v) if (*(e) != ((v) & 0x3f)) { *(e) = (v) & 0x3f; dac_changed = 1; }
+#else
+#define DAC_STORE(e, v) *(e) = (v) & 0x3f; dac_changed = 1;
+#endif
+#define DAC_OUT_DEFINE                                          \
+void rt_dac_out(uint16_t port, uint8_t v)                       \
+{                                                               \
+    if (DAC_INDEX_PORT(port)) {                                 \
+        dac_index = v;                                          \
+        dac_component = 0;                                      \
+        return;                                                 \
+    }                                                           \
+    uint8_t *e = &rt_dac[dac_index * 3 + dac_component];        \
+    DAC_STORE(e, v)                                             \
+    if (++dac_component == 3) {                                 \
+        dac_component = 0;                                      \
+        ++dac_index;                                            \
+    }                                                           \
+}
+#endif
+
+#if RT_VRAM_WINDOW
+/* rt_vdrv_return (rt_entry.s): no graphics driver brackets the stores. */
+void rt_video_publish(void)
+{
+    rt_stop("graphics driver return", 0, 0);
+}
+
+/* The DAC's changes since the platform last saw them. */
+static void palette(void)
+{
+    if (dac_changed) {
+        dac_changed = 0;
+        plat_palette(rt_dac);
+    }
+}
+
+static uint8_t dac_index, dac_component;  /* rt_dac_out */
+DAC_OUT_DEFINE
 #endif
 
 static void vram_all(void)
@@ -341,6 +432,49 @@ static void present(void)
     }
 }
 
+#elif RT_VRAM_WINDOW
+/* The changed rows as rectangles of whole 32-pixel groups (the c2p's unit), rows with
+ * equal columns merged; the marks are cleared. The whole frame while DS or SS is at it
+ * (rt_vram_ds_on). */
+static void present(void)
+{
+    int32_t n = 0;
+    palette();
+    if (rt_vram_ds_on) {
+        vram_all();
+    }
+    for (int r = rt_vram_top; r < rt_vram_bottom; ++r) {
+        RT_FIELD_POINT();
+        struct vram_row *row = &rt_vram_rows[r];
+        if (!row->hi) {
+            continue;
+        }
+        uint16_t x0 = row->lo & ~31, x1 = (row->hi + 31) & ~31;
+        row->hi = 0;
+        if (n && rects[n - 1].y1 == r && rects[n - 1].x0 == x0 && rects[n - 1].x1 == x1) {
+            rects[n - 1].y1 = (uint16_t)(r + 1);
+        } else {
+            rects[n++] = (struct plat_rect){x0, (uint16_t)r, x1, (uint16_t)(r + 1)};
+        }
+    }
+    rt_vram_top = 200;
+    rt_vram_bottom = 0;
+    if (rt_vram_ds_on) {
+        if (at_frame(G_DS) || at_frame(G_SS) || (rt_vram_plant_es && at_frame(G_ES))) {
+            vram_all();
+        } else {
+            rt_vram_ds_on = 0;
+        }
+    }
+    ready = 0;
+    rt_present_due = 0;
+    if (n && rd8(BDA_MODE) == 0x13) {
+        /* The window as it is: guest memory is reversed (runtime.h), pixel o at the
+         * window's first pixel's host address minus o. */
+        plat_present(rt_span(0xa0000, 320u * 200u) + 320u * 200u - 1u, rects, n);
+    }
+}
+
 #elif RT_PRESENT_WINDOW
 /* Row r's 32-pixel blocks in [x0, x1) whose guest pixels differ from `raw`,
  * copied into it, as a mask of the row's blocks (bit k: x 32k). Guest memory
@@ -385,7 +519,10 @@ static void present(void)
         rt_pointer.masked_y1 = 0;
     }
 #endif
-    int shown = rd8(BDA_MODE) == 0x13, last = -2, marked = 0;
+    int shown = rd8(BDA_MODE) == 0x13, last = -2;
+#if RT_POINTER_SPRITE
+    int marked = 0;
+#endif
     uint16_t last_mask = 0;
     for (int r = rt_vram_top; r < rt_vram_bottom; ++r) {
         RT_FIELD_POINT();
@@ -395,7 +532,9 @@ static void present(void)
         }
         uint16_t x0 = row->lo & ~31, x1 = (row->hi + 31) & ~31;
         row->hi = 0;
+#if RT_POINTER_SPRITE
         marked = shown;
+#endif
         uint16_t mask = shown ? changed_blocks(r, x0, x1) : 0;
         if (!mask) {
             continue;
@@ -705,7 +844,9 @@ void rt_video_start(void)
 }
 #endif
 
-#ifdef RT_REPLAY
+#if RT_VRAM_WINDOW && RT_VIDEO_IO_FLUSH
+/* rt_video_flush below rt_video_frame (in the replay too). */
+#elif defined(RT_REPLAY)
 /* Diagnostic replay: the rows stored since the last present are shown before a
  * capture, so a label inside a frame compares the reference's live VGA memory
  * with the same conversion. */
@@ -769,6 +910,62 @@ static int unflipped(void)
  * task: the platform's own work once, then the frame if published, the main
  * thread is outside the driver and the display path, and (while frames end
  * at the poll) the rows are the poll's; otherwise it stays due (2). */
+#if RT_VRAM_WINDOW
+/* With no driver (RT_VRAM_WINDOW): the marked rows if the last poll's frame is ready or
+ * the game does not poll, else the DAC alone; otherwise it stays due (2). */
+void rt_video_refresh(void)
+{
+    plat_service();
+    rt_present_due = 2;
+    if (busy) {
+        return;
+    }
+    if (rt_vram_bottom && (ready || !framed())) {
+        present();
+    } else if (!rt_vram_bottom || !framed()) {
+        palette();
+    }
+}
+
+/* INT 33h AX=3: the frame the game drew since its last poll is finished. */
+void rt_video_frame(void)
+{
+    polled = 1;
+    poll_irq0 = rt_irq0_runs + rt_irq0_bios;
+    set_busy(1);
+    if (rt_vram_bottom) {
+        if (rt_present_due) {
+            present();
+        } else {
+            ready = 1;
+        }
+    } else if (rt_present_due) {
+        palette();
+    }
+    set_busy(0);
+}
+
+#if RT_VIDEO_IO_FLUSH
+/* Before a platform's field task stops for a while (the Amiga's I/O windows, where Exec
+ * owns the vertical blank): what the VGA would show at once, the DAC and the changed rows,
+ * frame or not; a fade's last DAC writes before a load would otherwise stay unseen through
+ * it. Not inside the display path. */
+void rt_video_flush(void)
+{
+    if (busy) {
+        return;
+    }
+    set_busy(1);
+    if (rt_vram_bottom) {
+        present();
+    } else {
+        palette();
+    }
+    set_busy(0);
+}
+#endif
+
+#else
 void rt_video_refresh(void)
 {
     plat_service();
@@ -854,32 +1051,14 @@ void rt_video_frame(void)
     frame_field = rt_fields;
 #endif
 }
+#endif
 
 #if RT_DEV_DAC
-/* VGA DAC ports: 3C8h the write index, 3C7h the read index (component 0),
- * 3C9h the next component written or read, the index advancing after blue.
- * Writes that change an entry reach the platform at the next present (the
- * driver writes whole palettes component by component); a rewrite of an
- * entry's value is not a change, so it neither rebuilds the copper palettes nor
- * presents an unflipped screen. */
-void rt_dac_out(uint16_t port, uint8_t v)
-{
-    if (port == 0x3c8 || port == 0x3c7) {
-        dac_index = v;
-        dac_component = 0;
-        return;
-    }
-    uint8_t *e = &rt_dac[dac_index * 3 + dac_component];
-    if (*e != (v & 0x3f)) {
-        *e = v & 0x3f;
-        dac_changed = 1;
-    }
-    if (++dac_component == 3) {
-        dac_component = 0;
-        ++dac_index;
-    }
-}
+#if !RT_VRAM_WINDOW
+DAC_OUT_DEFINE
+#endif
 
+#if RT_DAC_READS
 uint8_t rt_dac_in(void)
 {
     uint8_t v = rt_dac[dac_index * 3 + dac_component];
@@ -889,6 +1068,7 @@ uint8_t rt_dac_in(void)
     }
     return v;
 }
+#endif
 #endif
 
 static void dac_block(int set)
@@ -900,6 +1080,9 @@ static void dac_block(int set)
     for (uint32_t k = first * 3; k < (first + n) * 3; ++k, ++a) {
         if (set) {
             rt_dac[k] = rd8(a) & 0x3f;
+#if RT_VRAM_WINDOW
+            dac_changed = 1;
+#endif
         } else {
             wr8(a, rt_dac[k]);
         }
@@ -920,6 +1103,9 @@ void rt_int10(void)
         }
         set_mode();
         vram_all();
+#if RT_VRAM_WINDOW
+        dac_changed = 1;   /* shown at the next present or blank */
+#else
 #if RT_PALETTE_ROWS
         rt_palette_rows();
 #endif
@@ -931,6 +1117,7 @@ void rt_int10(void)
         {
             plat_palette(rt_dac);
         }
+#endif
         break;
 #if RT_VIDEO_CHAR_READ
     case 0x08:  /* character and attribute at the cursor: text memory is not
@@ -984,10 +1171,12 @@ void rt_int10(void)
 #endif
         if (AL(rt_r.ax) == 0x12) {
             dac_block(1);
+#if !RT_VRAM_WINDOW
 #if RT_PALETTE_ROWS
             rt_palette_rows();
 #endif
             plat_palette(rt_dac);
+#endif
         } else if (AL(rt_r.ax) == 0x17) {
             dac_block(0);
 #if RT_VIDEO_QUERIES
@@ -1009,3 +1198,52 @@ void rt_int10(void)
     }
     set_busy(0);
 }
+
+#ifdef RT_RESUME
+/* The display's state for a resumed run (snapshot.c); a save inside the display path is
+ * declined. */
+int rt_video_fields(rt_field_fn *f, void *ctx, int saving)
+{
+    if (saving && busy) {
+        return RT_UNSAVED_HANDLER;
+    }
+    f(ctx, "video.dac", rt_dac, sizeof rt_dac);
+#if RT_DEV_DAC
+    f(ctx, "video.dac_index", &dac_index, sizeof dac_index);
+    f(ctx, "video.dac_component", &dac_component, sizeof dac_component);
+    f(ctx, "video.dac_changed", &dac_changed, sizeof dac_changed);
+#endif
+    f(ctx, "video.vram_rows", rt_vram_rows, sizeof rt_vram_rows);
+    f(ctx, "video.vram_top", &rt_vram_top, sizeof rt_vram_top);
+    f(ctx, "video.vram_bottom", &rt_vram_bottom, sizeof rt_vram_bottom);
+#if RT_VRAM_WINDOW
+    f(ctx, "video.vram_ds_on", (void *)&rt_vram_ds_on, sizeof rt_vram_ds_on);
+    f(ctx, "video.vram_ds_falls", &rt_vram_ds_falls, sizeof rt_vram_ds_falls);
+#endif
+    f(ctx, "video.vdrv_depth", &rt_vdrv_depth, sizeof rt_vdrv_depth);
+    f(ctx, "video.polled", &polled, sizeof polled);
+    f(ctx, "video.ready", &ready, sizeof ready);
+    f(ctx, "video.poll_irq0", &poll_irq0, sizeof poll_irq0);
+    f(ctx, "video.present_due", &rt_present_due, sizeof rt_present_due);
+    f(ctx, "video.fields", &rt_fields, sizeof rt_fields);
+#if !RT_VRAM_WINDOW
+    f(ctx, "video.published", &published, sizeof published);
+    f(ctx, "video.frame_field", &frame_field, sizeof frame_field);
+#endif
+#if RT_FRAME_DRAWN
+    f(ctx, "video.drawn", &drawn, sizeof drawn);
+#endif
+#if RT_FRAME_UNFLIPPED_FIELDS
+    f(ctx, "video.publish_field", &publish_field, sizeof publish_field);
+#endif
+#if !RT_VIDEO_PLANAR && !RT_PRESENT_WINDOW && !RT_PRESENT_PATCH
+    f(ctx, "video.whole", &whole, sizeof whole);
+    f(ctx, "video.frame", frame, sizeof frame);
+#elif RT_PRESENT_WINDOW && !RT_VRAM_WINDOW
+    f(ctx, "video.raw", raw, sizeof raw);
+#elif RT_PRESENT_PATCH && RT_DEV_EGA
+    f(ctx, "video.frame", frame, sizeof frame);
+#endif
+    return 0;
+}
+#endif

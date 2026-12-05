@@ -32,14 +32,14 @@ uint32_t plat_calendar_date(void);
 /* Retain this explicit DOS timestamp when the open file is closed. */
 void plat_file_stamp(int32_t handle, uint32_t dos_time, uint32_t dos_date);
 /* The names of the files and subdirectories in directory `dir` (game-relative as
- * above, "" the game directory), up to 12 chars each, case as stored,
- * NUL-terminated and packed, in one directory pass: the bytes they need (0 for
- * none or a missing directory); only names that fit completely are written to
- * buffer[size]. */
+ * above, "" the game directory), up to 12 chars each, case as stored (with
+ * RT_DOS_DIR_ENTRIES a directory's followed by '/'), NUL-terminated and packed, in
+ * one directory pass: the bytes they need (0 for none or a missing directory); only
+ * names that fit completely are written to buffer[size]. */
 int32_t plat_dir_names(const char *dir, char *buffer, uint32_t size);
 /* Metadata of file or directory `path` (local calendar, DOS packed time/date;
  * with RT_DOS_FIND_DIRS attr 20h a file, 10h a directory with size 0); < 0 if it
- * is missing. */
+ * is missing (with RT_DOS_DIR_ENTRIES: 0 a file, 1 a directory). */
 #if RT_DOS_FIND_DIRS
 struct plat_file_info { uint32_t size; uint16_t dos_time, dos_date; uint8_t attr; };
 #else
@@ -60,6 +60,18 @@ uint8_t plat_vga_status(void);
  * device still busy (22Ch bit 7 set) or its data not yet there (22Eh bit 7
  * clear), as the reference DSP's timing does. Returns the byte read. */
 uint8_t plat_dsp_status(uint32_t port, uint32_t value);   /* also the OPL status 228h (RT_DEV_OPL_TIMERS) */
+#if RT_DSP_CARD
+/* Sound Blaster block (RT_DSP_CARD): `length` 8-bit unsigned mono samples at guest linear
+ * `linear` (guest RAM order, runtime.h rd8) played at `rate` Hz; when the last has played
+ * the platform posts IRQ 7 (runtime.h rt_irq7_tail). It replaces the block before it:
+ * returns 1 if that block's end was dropped unposted (still playing or paused), 0 if it was
+ * posted or there was none. */
+uint32_t plat_sb_block(uint32_t linear, uint32_t length, uint32_t rate);
+/* DSP D0h (1) and D4h (0): the playing block paused and continued. */
+void plat_sb_pause(uint32_t paused);
+/* DSP F2h: the platform posts IRQ 7 (runtime.h rt_irq7_tail). */
+void plat_sb_irq(void);
+#else
 /* Sound Blaster block: `length` 8-bit unsigned mono samples at guest linear
  * `linear` (guest RAM order, runtime.h rd8) played at `rate` Hz; when the last
  * has played the platform posts vector 0Fh (IRQ 7, rt_irq_ring). */
@@ -67,6 +79,7 @@ void plat_sb_block(uint32_t linear, uint32_t length, uint32_t rate);
 /* The playing block halted (DSP D0h, DOSBox-X sblaster.cpp: MODE_DMA_PAUSE,
  * its end event removed): no IRQ 7 for it. */
 void plat_sb_halt(void);
+#endif
 /* RT_GAMEPORT_TICKED: 201h read number `read` (ports.c, rt_joystick_tick_read) is about to
  * be answered. A validation run posts IRQ0 here (rt_irq_post(8), RT_RAISE_IRQ) at the read
  * the reference took it in, so the game's next poll point delivers it, and sets the next

@@ -31,7 +31,12 @@ IF set). Each test runs in its own process in an empty game directory:
 - filebuf: audio/file_buffer.c's read-ahead over a file in memory: a read finished at the
   file's end makes no raw read past it, a failed read leaves no end mark, a release puts
   the real position back and frees the buffer;
-- palrows: a DAC block set presents the rows stored before it first (RT_PALETTE_ROWS).
+- palrows: a DAC block set presents the rows stored before it first (RT_PALETTE_ROWS);
+- fmloops: audio/fm_paula.c's loop cache finds a loop rendered before (FM_LOOP_INDEX's
+  hashed index): a patch changed and changed back renders nothing new.
+
+The dac test also writes a word to 3C8h (RT_DAC_WORD_OUT: the index, then the first
+component).
 
 A second build, the example with the EGA version's options (RT_DEV_EGA, RT_PRESENT_PATCH;
 no VGA registers), runs:
@@ -41,6 +46,19 @@ no VGA registers), runs:
   the marked words from the planes, the attribute palette after the stored rows, the stops;
 - egamouse: INT 33h AX=3 in mode 0Eh answers the position without a cell;
 - patch: mode 13h presents the marked rows from the view itself (guest memory, no compare).
+
+A third build, the example with the DSP's base model (RT_DEV_DSP), runs:
+
+- dsp: the write status at 22Ch busy on every second read (RT_DSP_BUSY_ALTERNATE).
+
+A fourth build, the example with EMS and the EMS driver's device (RT_EMS, RT_DOS_EMM_DEVICE),
+runs:
+
+- emm: EMMXXXX0 opened beside a file takes its own SFT entry (RT_DOS_EMM_HOLDS_SFT), its
+  output status, both closed; INT 67h AH=4Ch's page count (RT_EMS_HANDLE_PAGES).
+
+The files test also checks IOCTL 07h of a file (RT_DOS_STATUS_FILES), AH=0Eh
+(RT_DOS_SELECT_DRIVE) and AH=2Ah (RT_DOS_GET_DATE).
 
 And with the m68k cross compiler (M68K_CC, default ~/.local/opt/bin/m68k-amiga-elf-gcc;
 skipped without it) align: every static the tree declares RT_ALIGNED is long-aligned in
@@ -71,9 +89,13 @@ CC = os.environ.get("CC", "cc")
 CFLAGS = ["-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror"]
 JOBS = max(1, int(os.environ.get("AMIGA_JOBS") or (os.cpu_count() or 2) // 2))
 TESTS = ("exec", "pit", "irq0", "kbc", "gameport", "opl", "dac", "chained", "frame", "files",
-         "memory", "int20", "fmfx", "filebuf", "palrows")
+         "memory", "int20", "fmfx", "filebuf", "palrows", "fmloops", "biostick")
 # Run in a second build, the example with the EGA version's options (EGA below).
 TESTS_EGA = ("ega", "egamouse", "patch")
+# Run in a third build, the example with the DSP's base model (DSP below).
+TESTS_DSP = ("dsp",)
+# Run in a fourth build, the example with EMS and EMMXXXX0 (EMS below).
+TESTS_EMS = ("emm",)
 M68K_CC = os.environ.get("M68K_CC", str(Path.home() / ".local/opt/bin/m68k-amiga-elf-gcc"))
 M68K_OBJDUMP = M68K_CC[:-3] + "objdump" if M68K_CC.endswith("gcc") else "m68k-amiga-elf-objdump"
 
@@ -86,8 +108,8 @@ PLANTS = [
     ("ports.c", "#if !RT_PIT_LATCH_ANY\n", "#if 1\n", "pit"),
     ("ports.c", "(access == 3 && pit_latch_left[ch] == 1)", "(access == 3 && pit_latch_left[ch] == 2)",
      "pit"),
-    ("machine.c", "        if (vector == 8 && guest_vector(vector)) {\n            irq_settle();",
-     "        if (vector == 8 && guest_vector(vector)) {\n            bios_tick();\n            irq_settle();",
+    ("machine.c", "        if (vector == 8 && guest_vector(vector) && ASYNC_HANDLER()) {\n            irq_settle();",
+     "        if (vector == 8 && guest_vector(vector) && ASYNC_HANDLER()) {\n            bios_tick();\n            irq_settle();",
      "irq0"),
     ("machine.c", "        --rt_irq_more[slot];\n", "        rt_irq_more[slot] = 0;\n", "irq0"),
     ("ports.c", "        kbc_led = 0;\n    } else if (v == 0xed)", "        kbc_led = 1;\n    } else if (v == 0xed)",
@@ -99,7 +121,7 @@ PLANTS = [
     ("ports.c", "v |= (uint8_t)(0x80 | 0x40 >> k);", "v |= (uint8_t)(0x40 >> k);", "opl"),
     ("port.h", "#define RT_OPL_BASE (RT_OPL_ADLIB ? 0x388 : 0x228)",
      "#define RT_OPL_BASE (RT_OPL_ADLIB ? 0x228 : 0x388)", "opl"),
-    ("video.c", "    if (*e != (v & 0x3f)) {", "    if (1) {", "dac"),
+    ("video.c", "if (*(e) != ((v) & 0x3f)) {", "if (1) {", "dac"),
     ("video.c", "dac_component];\n    if (++dac_component == 3) {", "dac_component];\n    if (++dac_component == 2) {",
      "dac"),
     ("video.c", "            differ |= *h ^ v;\n", "            differ |= 0;\n", "chained"),
@@ -149,6 +171,24 @@ PLANTS = [
      "        plat_present(rt_span(0xa0000, 1), rects, n, masked);", "patch"),
     ("video.c", "        uint16_t x0 = row->lo & (uint16_t)-group, x1 = (row->hi + group - 1) & (uint16_t)-group;",
      "        uint16_t x0 = row->lo, x1 = (row->hi + group - 1) & (uint16_t)-group;", "patch"),
+    ("ports.c", "        rt_dac_out(0x3c9, (uint8_t)(value >> 8));", "        rt_dac_out(0x3c9, (uint8_t)value);",
+     "dac"),
+    ("ports.c", "        v = (uint8_t)(0x2a | dsp_busy);\n        dsp_busy ^= 0x80;\n        break;\n#else\n    case 0x22c: v = 0x2a;",
+     "        v = (uint8_t)(0x2a | dsp_busy);\n        break;\n#else\n    case 0x22c: v = 0x2a;", "dsp"),
+    ("audio/fm_paula.c", "    bucket[bucket_of(key)] = (int8_t)slot;\n", "", "fmloops"),
+    ("dos.c", "        SET_AL(rt_r.ax, 0xff);\n        set_cf(0);\n        return;\n    }\n#endif\n#if RT_DOS_EMM_DEVICE && RT_DOS_EMM_INFO",
+     "        SET_AL(rt_r.ax, 0);\n        set_cf(0);\n        return;\n    }\n#endif\n#if RT_DOS_EMM_DEVICE && RT_DOS_EMM_INFO",
+     "files"),
+    ("dos.c", "        SET_AL(rt_r.ax, 0x1a);", "        SET_AL(rt_r.ax, 0x19);", "files"),
+    ("dos.c", "offsets[m - 1] + d) % 7);", "offsets[m - 1] + d + 1) % 7);", "files"),
+    ("dos.c", "file_of_sft[sft] != -1) {", "file_of_sft[sft] >= 0) {", "emm"),
+    ("ems.c", "        rt_r.bx = pages[rt_r.dx];\n        break;\n#endif", "        rt_r.bx = 0;\n        break;\n#endif",
+     "emm"),
+    ("machine.c", "    IRQ_POST_BODY(vector);\n    RT_RAISE_IRQ();\n", "    IRQ_POST_BODY(vector);\n", "biostick"),
+    ("machine.c", "    while (irq_head != rt_irq_tail && rt_irq_ring[irq_head % RT_IRQ_RING] == 8) {\n        irq_take();",
+     "    while (0) {\n        irq_take();", "biostick"),
+    ("machine.c", "    if (irq_head != rt_irq_tail) {\n        return 0;\n    }\n    bios_tick();",
+     "    if (0) {\n        return 0;\n    }\n    bios_tick();", "biostick"),
 ]
 
 # Profile variants: (name, extra cc flags, {option: value} over the example's port_config.h,
@@ -157,8 +197,18 @@ POINTER = ["#define RT_POINTER_TRANSPARENT 0xfd", "#define RT_POINTER_FILL 0xfe"
            "#define RT_POINTER_X_LIMIT 0x7f", "#define RT_POINTER_Y_LIMIT 0x7f"]
 # The EGA version's options over the example (the second build's profile).
 EGA = {"RT_DEV_VGA": "0", "RT_DEV_EGA": "1", "RT_PRESENT_PATCH": "1"}
+# The DSP's base model over the example (the third build's profile).
+DSP = {"RT_DEV_DSP": "1"}
 EMS_CONSTANTS = ["#define RT_EMS_PAGES 0x0040u", "#define RT_EMS_DRIVER_SEG 0xc400",
                  "#define RT_EMS_STORE_PAGES 16"]
+# EMS and EMMXXXX0 over the example (the fourth build's profile).
+EMS = {"RT_EMS": "1", "RT_DOS_EMM_DEVICE": "1"}
+# The segment window's frames (RT_VRAM_WINDOW: no graphics driver) over the example.
+VRAM_WINDOW = {"RT_VRAM_WINDOW": "1", "RT_VRAM_STRAY_AT": "0", "RT_PRESENT_WINDOW": "1", "RT_FRAME_MOUSE_POLL": "1",
+          "RT_FRAME_DRAWN": "0", "RT_FRAME_UNFLIPPED_FIELDS": "0", "RT_PALETTE_ROWS": "0"}
+# The profile (overrides, appended lines) of each test's build.
+PROFILE_OF = dict([(t, (EGA, [])) for t in TESTS_EGA] + [(t, (DSP, [])) for t in TESTS_DSP] +
+                  [(t, (EMS, EMS_CONSTANTS)) for t in TESTS_EMS])
 VARIANTS = [
     ("example", [], {}, [], True),
     ("example sync", ["-DPORT_SYNC"], {}, [], True),
@@ -179,13 +229,19 @@ VARIANTS = [
       "RT_PRESENT_WINDOW": "1", "RT_POINTER_SPRITE": "1", "RT_FRAME_MOUSE_POLL": "1"},
      ["#define RT_EMS_PAGES 0x0040u", "#define RT_EMS_DRIVER_SEG 0xc400",
       "#define RT_EMS_STORE_PAGES 16"] + POINTER, True),
+    ("the window present without the pointer", [], {"RT_PRESENT_WINDOW": "1", "RT_FRAME_MOUSE_POLL": "1"}, [],
+     True),
     ("the improvements off", [],
      {"RT_DEV_VGA": "0", "RT_FRAME_DRAWN": "0", "RT_VIDEO_IO_FLUSH": "0", "RT_VIDEO_QUERIES": "0",
       "RT_IRQ_COUNTED": "0", "RT_DSP_OWED": "0", "RT_KEY_DRAIN_GUARD": "0", "RT_PUSH_FRAME_SPAN": "0",
       "RT_DOS_DEVICE_REFS": "0", "RT_DOS_STAMP_SP": "0", "RT_DOS_DOT_PATHS": "0",
       "RT_DOS_READ_WORDS": "0", "RT_DOS_FIND_DIRS": "0", "FM_EFFECT_FIXES": "0",
       "FM_STATICS_ALIGNED": "0", "RT_STATICS_ALIGNED": "0", "FILE_BUFFER_EOF_STOP": "0",
-      "FILE_BUFFER_RELEASE": "0", "RT_PALETTE_ROWS": "0"}, [], True),
+      "FILE_BUFFER_RELEASE": "0", "RT_PALETTE_ROWS": "0", "RT_DSP_BUSY_ALTERNATE": "0",
+      "RT_DAC_WORD_OUT": "0", "FM_LOOP_INDEX": "0", "FM_EFFECT_ATTACK_END": "0",
+      "FM_EFFECT_SHORT_FADE": "0", "SB_QUEUE": "0", "RT_DOS_STATUS_FILES": "0",
+      "RT_DOS_EMM_HOLDS_SFT": "0", "RT_DOS_GET_DATE": "0", "RT_DOS_SELECT_DRIVE": "0",
+      "RT_EMS_HANDLE_PAGES": "0", "RT_IRQ0_BIOS_TICK": "0", "RT_IRQ_POST_RAISES": "0"}, [], True),
     ("the base's additions off: no PIT latch, DAC ports, key reads or intercept", [],
      {"RT_PIT_LATCHES": "0", "RT_PIT_LATCH_ANY": "0", "RT_DEV_DAC": "0", "RT_KEY_READS": "0",
       "RT_KEY_INT15": "0", "RT_KEY_DRAIN_GUARD": "0", "RT_MOUSE_SET_POSITION": "0",
@@ -193,10 +249,40 @@ VARIANTS = [
       "RT_DOS_GET_DIR": "0", "RT_DOS_RESIZE_JOIN": "0", "RT_DOS_GET_DTA": "0", "RT_DOS_BREAK_FLAG": "0",
       "RT_EXEC_WHOLE_PAGES": "0", "RT_BIOS_DATA": "0", "RT_BIOS_CONFIG": "0", "RT_INT1A_TICKS": "0",
       "RT_KEY_DRAIN_FIRST": "0", "RT_IRQ_HOLD": "0", "RT_FAR_RETURN_REDIRECT": "0", "RT_VRAM_STRAY_AT": "0",
-      "RT_VIDEO_CHAR_READ": "0", "RT_VIDEO_ALT_SELECT": "0"},
+      "RT_VIDEO_CHAR_READ": "0", "RT_VIDEO_ALT_SELECT": "0", "RT_DAC_READS": "0", "RT_DAC_WORD_OUT": "0",
+      "RT_KEY_IDLE": "0", "RT_KEY_WAITS": "0", "RT_MOUSE_SCALE": "0", "RT_BENCH": "0",
+      "RT_DOS_CURRENT_DIR": "0", "RT_DOS_DRIVE_SDA": "0", "RT_DOS_RAW_INPUT": "0", "RT_EMS_SAVE_MAP": "0",
+      "RT_DOS_EMM_INFO": "0", "RT_DAC_CHANGES": "0"},
      [], True),
+    ("the older key wait: key reads without the idle loop", [], {"RT_KEY_IDLE": "0", "RT_KEY_WAITS": "0"},
+     [], True),
+    ("the card's DSP model, no joystick", [],
+     {"RT_DEV_DSP": "1", "RT_DSP_CARD": "1", "RT_DSP_OWED": "0", "RT_DEV_GAMEPORT": "0",
+      "RT_GAMEPORT_TICKED": "0", "RT_GAMEPORT_ABSENT": "1", "RT_OPL_CAPTURE": "1"}, [], True),
+    ("the card's DSP model with the owed ends", [], {"RT_DEV_DSP": "1", "RT_DSP_CARD": "1"}, [], False),
+    ("the proved IRQ0 handler, vectors to the DOS top, the frame bench off, a resume", ["-DRT_RESUME"],
+     {"RT_ASYNC_HANDLER_TABLE": "1", "RT_GUEST_VECTOR_TOP": "1", "RT_BENCH": "0", "RT_EMS": "1",
+      "RT_EMS_GUARDS": "1", "RT_EMS_MERGED_ALIASES": "1", "RT_EMS_SAVE_MAP": "0", "RT_OVERLAYS_PLINK": "1"},
+     ["#define RT_EMS_PAGES 0x0040u", "#define RT_EMS_DRIVER_SEG 0xc400", "#define RT_EMS_STORE_PAGES 16",
+      "#define RT_RESUME_TAG \"TEST\"", "#define RT_RESUME_PORT_FIELDS",
+      "#define RT_OVERLAY_RECORD_BYTES 18u", "#define RT_OVERLAY_RESIDENT(a) (rd8((a) + 7u) & 0x02u)"], True),
+    ("the raising post without the counted ring", [], {"RT_IRQ_COUNTED": "0"}, [], False),
+    ("the segment window marks with the stray site", [], {"RT_VRAM_WINDOW": "1"}, [], False),
+    ("the segment window's frames: no driver, the DAC at the present, every DAC write a change, a resume",
+     ["-DRT_RESUME"],
+     dict(VRAM_WINDOW, RT_DAC_CHANGES="0", RT_DAC_READS="0", RT_VIDEO_QUERIES="0"),
+     ["#define RT_RESUME_TAG \"TEST\"", "#define RT_RESUME_PORT_FIELDS"], True),
+    ("the segment window's frames without the I/O flush, in the replay", ["-DRT_REPLAY"],
+     dict(VRAM_WINDOW, RT_VIDEO_IO_FLUSH="0"), [], True),
+    ("the segment window's frames with the pointer", [], dict(VRAM_WINDOW, RT_POINTER_SPRITE="1"), POINTER,
+     False),
+    ("the segment window's frames with the compared frame", [], dict(VRAM_WINDOW, RT_PRESENT_WINDOW="0"), [],
+     False),
+    ("no joystick with the gameport", [], {"RT_GAMEPORT_ABSENT": "1"}, [], False),
+    ("the word to 3C8h without the DAC ports", [], {"RT_DEV_DAC": "0"}, [], False),
     ("the EGA version with the pointer, no DAC ports", [],
-     dict(EGA, RT_POINTER_SPRITE="1", RT_FRAME_MOUSE_POLL="1", RT_DEV_DAC="0", RT_VRAM_STRAY_AT="0"), POINTER, True),
+     dict(EGA, RT_POINTER_SPRITE="1", RT_FRAME_MOUSE_POLL="1", RT_DEV_DAC="0", RT_DAC_WORD_OUT="0",
+          RT_VRAM_STRAY_AT="0"), POINTER, True),
     ("the patch present without the EGA", [], {"RT_PRESENT_PATCH": "1", "RT_POINTER_SPRITE": "1"}, POINTER, True),
     ("the EGA without the patch present", [], {"RT_DEV_VGA": "0", "RT_DEV_EGA": "1"}, [], False),
     ("the patch present with the window", [], {"RT_PRESENT_PATCH": "1", "RT_PRESENT_WINDOW": "1"}, [], False),
@@ -206,7 +292,23 @@ VARIANTS = [
     ("the intercept without its BIOS constants", [], {"RT_KEY_INT15": "1"},
      ["#undef RT_BIOS_INT15_OFF"], False),
     ("the EMS model that copies at the map", [],
-     {"RT_EMS": "1", "RT_EMS_MAP_COPY": "1", "RT_DOS_EMM_DEVICE": "1"}, EMS_CONSTANTS, True),
+     {"RT_EMS": "1", "RT_EMS_MAP_COPY": "1", "RT_EMS_SAVE_MAP": "0", "RT_DOS_EMM_DEVICE": "1"},
+     EMS_CONSTANTS, True),
+    ("the frame mappings saved with the map copy", [], {"RT_EMS": "1", "RT_EMS_MAP_COPY": "1"}, EMS_CONSTANTS,
+     False),
+    ("the EMS model with merged aliases, word page numbers, the older DOS models", [],
+     {"RT_EMS": "1", "RT_EMS_GUARDS": "1", "RT_EMS_MERGED_ALIASES": "1", "RT_EMS_SAVE_MAP": "0",
+      "RT_DOS_EMM_DEVICE": "1", "RT_DOS_EMM_INFO": "0", "RT_DOS_CURRENT_DIR": "0", "RT_DOS_DOT_PATHS": "0",
+      "RT_DOS_DIR_ENTRIES": "1", "RT_DOS_FIND_DIRS": "0", "RT_DOS_LOAD_OVERLAY": "1",
+      "RT_DOS_FREE_OWNED": "1", "RT_DOS_DRIVE_SDA": "0", "RT_DOS_RAW_INPUT": "0"},
+     ["#define RT_EMS_PAGES 0x03a4u", "#define RT_EMS_DRIVER_SEG 0xc400", "#define RT_EMS_STORE_PAGES 16"],
+     True),
+    ("merged aliases without the guards", [], {"RT_EMS": "1", "RT_EMS_MERGED_ALIASES": "1"}, EMS_CONSTANTS,
+     False),
+    ("more than 256 EMS pages in byte page numbers", [], {"RT_EMS": "1"},
+     ["#define RT_EMS_PAGES 0x0101u", "#define RT_EMS_DRIVER_SEG 0xc400"], False),
+    ("the directory entries with the found directories", [], {"RT_DOS_DIR_ENTRIES": "1"}, [], False),
+    ("dot paths without the current directory", [], {"RT_DOS_CURRENT_DIR": "0"}, [], False),
     ("an option against its dependency", [], {"RT_PIT_LATCHES": "0"}, [], False),
     ("a path option without the game directory", [], {"RT_DOS_GAME_DIR": "0"}, [], False),
     ("no devices", [],
@@ -277,7 +379,8 @@ def aligned_names(src: str) -> list[str]:
 ALIGN_PROFILES = [
     ({}, []),
     ({"RT_EMS": "1", "RT_EMS_GUARDS": "1", "RT_EMS_V4_CALLS": "1", "RT_DEV_DSP": "1"}, EMS_CONSTANTS),
-    ({"RT_EMS": "1", "RT_EMS_MAP_COPY": "1"}, EMS_CONSTANTS),
+    ({"RT_EMS": "1", "RT_EMS_MAP_COPY": "1", "RT_EMS_SAVE_MAP": "0"}, EMS_CONSTANTS),
+    ({"RT_EMS": "1", "RT_EMS_GUARDS": "1", "RT_EMS_MERGED_ALIASES": "1"}, EMS_CONSTANTS),
     (dict(EGA, RT_POINTER_SPRITE="1"), POINTER),
 ]
 
@@ -335,10 +438,10 @@ def plant(work: Path, k: int, p) -> str | None:
         return None if check_align(tree, work) else f"plant {k} ({file}, {test}): not caught"
     binary = tree / "t"
     port = None
-    if test in TESTS_EGA:
-        port = work / f"plant{k}-ega-port"
+    if test in PROFILE_OF:
+        port = work / f"plant{k}-profile-port"
         shutil.copytree(tree / "example-port", port)
-        (port / "port_config.h").write_text(port_config(EGA, [], tree))
+        (port / "port_config.h").write_text(port_config(*PROFILE_OF[test], tree))
     err = build(tree, binary, port)
     if err:
         return f"plant {k} ({file}, {test}): does not build: {err.strip().splitlines()[0]}"
@@ -372,9 +475,35 @@ def main(argv: list[str]) -> int:
         listed = run([str(ega_binary)]).stdout.split()
         if tuple(listed) != TESTS + TESTS_EGA:
             failed.append(f"the EGA build lists {listed}, the script {list(TESTS + TESTS_EGA)}")
+        dsp_port = work / "dsp-port"
+        shutil.copytree(TREE / "example-port", dsp_port)
+        (dsp_port / "port_config.h").write_text(port_config(DSP, []))
+        dsp_binary = work / "t-dsp"
+        err = build(TREE, dsp_binary, dsp_port)
+        if err:
+            print(err)
+            return 1
+        listed = run([str(dsp_binary)]).stdout.split()
+        if tuple(listed) != TESTS + TESTS_DSP:
+            failed.append(f"the DSP build lists {listed}, the script {list(TESTS + TESTS_DSP)}")
+        ems_port = work / "ems-port"
+        shutil.copytree(TREE / "example-port", ems_port)
+        (ems_port / "port_config.h").write_text(port_config(EMS, EMS_CONSTANTS))
+        ems_binary = work / "t-ems"
+        err = build(TREE, ems_binary, ems_port)
+        if err:
+            print(err)
+            return 1
+        listed = run([str(ems_binary)]).stdout.split()
+        if tuple(listed) != TESTS + TESTS_EMS:
+            failed.append(f"the EMS build lists {listed}, the script {list(TESTS + TESTS_EMS)}")
+
+        def binary_of(n: str) -> Path:
+            return (ega_binary if n in TESTS_EGA else dsp_binary if n in TESTS_DSP
+                    else ems_binary if n in TESTS_EMS else binary)
         with ThreadPoolExecutor(JOBS) as pool:
-            results = list(pool.map(lambda n: (n, run_test(ega_binary if n in TESTS_EGA else binary, n, work)),
-                                    TESTS + TESTS_EGA))
+            results = list(pool.map(lambda n: (n, run_test(binary_of(n), n, work)),
+                                    TESTS + TESTS_EGA + TESTS_DSP + TESTS_EMS))
             for name, r in results:
                 if r.returncode:
                     failed.append(f"{name}: {(r.stdout + r.stderr).strip()}")

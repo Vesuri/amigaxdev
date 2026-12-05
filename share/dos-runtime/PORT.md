@@ -61,7 +61,7 @@ The interface grows only through this file and `port.h` together.
 | `RT_BIOS_INT09_INT15` | *with RT_KEY_INT15*: the BIOS INT 09h's return address from its INT 15h |
 | `RT_BIOS_INT74_SEG`, `RT_BIOS_INT74_OFF` | the BIOS mouse IRQ 12 handler |
 | `RT_EMS_DRIVER_SEG` | *with RT_EMS*: the EMS driver's segment (its name EMMXXXX0 at 000Ah) |
-| `RT_IDLE_SEG`, `RT_IDLE_OFF`, `RT_IDLE_DEPTH`, `RT_IDLE_INT28_IP` | *with RT_KEY_READS*: DOS's console idle wait as the reference interrupts it (`input.c` rt_key_wait) |
+| `RT_IDLE_SEG`, `RT_IDLE_OFF`, `RT_IDLE_DEPTH`, `RT_IDLE_INT28_IP` | *with RT_KEY_IDLE*: DOS's console idle wait as the reference interrupts it (`input.c` rt_key_wait) |
 | `RT_IRQ_SS`, `RT_IRQ_SP` | the private guest stack of interrupt handlers: backed, outside the compared RAM, unused by the reference (also `port_entry.i` `PORT_IRQ_STACK`) |
 | `RT_PIC_MASK` | the master PIC's mask |
 | `RT_PIC_MASK2` | *with RT_DEV_SLAVE_PIC*: the slave PIC's mask |
@@ -74,6 +74,7 @@ The interface grows only through this file and `port.h` together.
 |---|---|
 | `RT_SYNC` | defined for sync builds (host lockstep, replay, bench): interrupts only at poll points, no production keyboard drain, no ROM noise. The port maps its own build symbol to it |
 | `RT_REPLAY` | defined for the diagnostic replay image (`video.c` rt_video_flush presents at once) |
+| `RT_RESUME` | defined for a host lockstep build that saves and loads the runtime's state (`snapshot.c` `rt_snapshot_save`, `rt_snapshot_load`: each module's `rt_*_fields` as named fields in a versioned record); needs `RT_RESUME_TAG` (the record's 4-character tag) and `RT_RESUME_PORT_FIELDS` (the port's own `rt_*_fields`, each followed by a comma, after the runtime's; may be empty). A port without it filters `snapshot.c` out of its build |
 | `RT_BIOS_ROM_NOISE_SEED` | optional: defined, production fills F000h from a seeded xorshift32 before the modelled BIOS bytes (a driver that samples ROM bytes) |
 
 ### Options
@@ -100,8 +101,14 @@ Each is 0 or 1; an option at 0 compiles to nothing.
 | `RT_OPL_ADLIB` | the OPL2 at the AdLib's 388h/389h | at the Sound Blaster's 228h/229h |
 | `RT_DEV_OPL_TIMERS` | the OPL2 timers (register 4) and the status port at `RT_OPL_BASE` | the status port stops |
 | `RT_DEV_DSP` | the Sound Blaster DSP at 22xh, 8237 channel 1, IRQ 7 | 22xh and the DMA ports stop |
+| `RT_DSP_CARD` | *needs RT_DEV_DSP*, excludes `RT_DSP_OWED`: the DSP as a card's detection and a CT-VOICE driver's playback drive it: reset by bit 0 (the reset port reads FFh), 22Ah's output queue and last byte, E0h/E1h/E4h/E8h, E2h's DMA identification (`RT_PORT_DATA_DSP`), F2h's IRQ 7 (`plat_sb_irq`), D0h/D4h pause and continue (`plat_sb_pause`), a 14h replacing the block before it (`plat_sb_block`'s answer: the ends owed in `rt_sb_playing`), the 8237's address and count advanced, IRQ 7 latched while 21h masks it (`rt_irq7_unmasked`) and lowered by a 22Eh read (`rt_irq7_ack`), the card's OPL at 228h/229h for the detection's timer test | the base model: one block at a time (`plat_sb_block`, `plat_sb_halt`) |
+| `RT_DSP_BUSY_ALTERNATE` | the DSP's write status (22Ch) busy on every second read, as a real card's alternates: a driver that waits for a busy read before a command does not run its wait out | as `plat_dsp_status` answers |
 | `RT_DEV_GAMEPORT` | the gameport at 201h: a read count per axis after the trigger, FFh with no joystick | 201h stops |
+| `RT_GAMEPORT_ABSENT` | excludes `RT_DEV_GAMEPORT`: no joystick fitted, 201h reads FFh (the axes never time out) and its trigger is ignored | 201h stops (or `RT_DEV_GAMEPORT`) |
 | `RT_DEV_DAC` | the DAC's ports 3C7h-3C9h (`video.c`) and the input status at 3DAh (`plat_vga_status`) | they stop: INT 10h's DAC calls only |
+| `RT_DAC_READS` | *with RT_DEV_DAC*: the DAC's reads, 3C7h's read index and 3C9h | the reads stop |
+| `RT_DAC_WORD_OUT` | *needs RT_DEV_DAC*: a word written to 3C8h (`out dx, ax`): the index, then AH as the first component at 3C9h | the word stops |
+| `RT_DAC_CHANGES` | *with RT_DEV_DAC*: a 3C9h write marks the DAC changed only when it changes the entry, so a rewritten palette neither rebuilds the platform's palette nor presents an unflipped screen | every write marks it |
 | `RT_GAMEPORT_TICKED` | *needs RT_DEV_GAMEPORT*: a game counting with IF set and checking its tick: reads numbered (`rt_joystick_reads`), the read numbered `rt_joystick_tick_read` calls `plat_joystick_tick` | no numbering |
 | `RT_FRAME_MOUSE_POLL` | INT 33h AX=3 ends a frame | no frame end at the poll |
 | `RT_FRAME_CRTC_START` | a CRTC start write (a page flip) presents at once | the start only stored |
@@ -120,25 +127,42 @@ Each is 0 or 1; an option at 0 compiles to nothing.
 | `RT_IRQ_COUNTED` | the counted IRQ0 tick ring (`rt_irq_post`, `rt_irq_more`): a run of ticks during a long service takes two entries | the platform appends to `rt_irq_ring`, a full ring overwrites |
 | `RT_DSP_OWED` | IRQ 7 counts the DSP block ends it owes (`rt_irq7_line`, the PIC's mask, 22Eh acknowledging, D0h halting a block, 226h, the block's rate from 40h) | one block at a time, its end stopping it |
 | `RT_KEY_DRAIN_GUARD` | *needs RT_KEY_INT15*: the production keyboard drain leaves keys to a program's own INT 09h (IRQ 1 delivers them) | the drain takes them |
-| `RT_KEY_READS` | the guest's key reads: INT 16h AH=00h/01h (DOSBox-X's enhanced-key filter) and a console read that waits for a key (`rt_key_wait`, `rt_entry.s` `rt_idle`, the `RT_IDLE_*` measurement); `rt_key_polls` counts the polls | INT 16h AH=02h only; a console read with no key buffered stops |
-| `RT_KEY_WAITS` | *needs RT_KEY_READS*: `rt_key_waits` counts console reads that waited for a key (a platform's key script paces on them) | no count |
+| `RT_KEY_READS` | the guest's key reads: INT 16h AH=00h/01h (DOSBox-X's enhanced-key filter) and a console read that waits for a key (`rt_key_wait`) | INT 16h AH=02h only; a console read with no key buffered stops |
+| `RT_KEY_IDLE` | *needs RT_KEY_READS*: the wait as DOS's idle loop (`rt_entry.s` `rt_idle`, the `RT_IDLE_*` measurement), AH=00h only after a key is buffered, AH=01h with IF set, `rt_key_polls` counting the polls | the older wait: production takes the platform's keys with IF set, a sync build stops, AH=00h waits through it |
+| `RT_KEY_WAITS` | *needs RT_KEY_IDLE*: `rt_key_waits` counts console reads that waited for a key (a platform's key script paces on them) | no count |
 | `RT_KEY_INT15` | the BIOS INT 09h as DOSBox-X's: each scan byte (an E0 event two) through INT 15h AH=4Fh, a guest keyboard intercept run there (`rt_key_hook`); `rt_keyboard_irq` and `rt_keyboard_drain` take the interrupted CS:IP | one call per event, no intercept, no CS:IP |
 | `RT_MOUSE_SET_POSITION` | INT 33h AX=4: the position set, clamped to the range | AX=4 unsupported |
+| `RT_MOUSE_SCALE` | AX=0Bh's motion scaled to `RT_MOUSE_FRAME_MS` of game time when the platform sets `rt_mouse_scale` | as counted |
+| `RT_BENCH` | the frame bench (`rt_bench`, `rt_bench_watch`: `machine.c`, `ports.c`'s PIT reload, `rt_entry.s`; `RT_BENCH_*`) | no bench |
 | `RT_PUSH_FRAME_SPAN` | a machine service's interrupt frame stored as one span when SP does not wrap (faster) | three word stores |
 | `RT_INT67_FAST` | *needs RT_EMS and RT_KEY_INT15*: INT 67h with the reference driver's vector takes `rt_entry.s`'s short path (`rt_int67_c`: AX, BX and DX reloaded; `port_entry.i` `PORT_INT67_VECTOR`) | through `rt_int_c` |
 | `RT_EMS_GUARDS` | *needs RT_EMS*: the lazy EMS frame and the translator's guards (ES, and DS in listed code; `ems.c`, `RT_EMS_STORE_PAGES`) | the frame checked at segment loads |
 | `RT_EMS_MAP_COPY` | *needs RT_EMS and RT_EMS_STORE_PAGES, excludes RT_EMS_GUARDS*: a mapped page copied into the frame at its map and back out at its remap; the runtime's accessors check nothing | the frame checked at segment loads (or the guards) |
 | `RT_EMS_V4_CALLS` | *needs RT_EMS*: INT 67h AH=50h (map several) and AH=53h (handle names) | they stop |
+| `RT_EMS_MERGED_ALIASES` | *needs RT_EMS_GUARDS*: a page mapped at two frame pages is one memory, its live copies merged against the store at every map call (a byte written differently through two stops); a map writes a live page back at once, an EMS call at interrupt level stops (IRQ0's handler holds only the guard caches: `rt_ems_cache_hold`), an allocation that meets a page outside the store stops (`RT_EMS_PAGES` may exceed 256); no `rt_ems_sync` | two copies of an aliased page, owed write-backs, the interrupt hold (`rt_ems_irq_enter`/`leave`) |
+| `RT_EMS_SAVE_MAP` | *excludes RT_EMS_MAP_COPY*: INT 67h AH=46h (version) and AH=47h/48h (the frame mappings saved and restored) | they stop |
+| `RT_EMS_HANDLE_PAGES` | INT 67h AH=4Ch: a handle's page count | it stops |
 | `RT_OPL_CAPTURE` | an OPL data write while `rt_sfx_capturing` goes to the port's `rt_sfx_write` (an effect capture that runs the game's driver) | no capture |
 | `RT_DOS_DEVICE_REFS` | a close of a device handle counts down `RT_DOS_DEVICE_REFS_AT_START` and answers AL = the count before it (below 0 stops) | the close fails (error 6) |
 | `RT_DOS_STAMP_SP` | a file's time stamp leaves PSP:2Eh at its nested frame's SP, as DOSBox-X's own AH=2Ah/2Ch calls | PSP:2Eh as the call saved it |
-| `RT_DOS_DOT_PATHS` | *needs RT_DOS_GAME_DIR*: "." and ".." path components resolved (".." above the game directory stops) | either stops |
+| `RT_DOS_DOT_PATHS` | *needs RT_DOS_CURRENT_DIR*: "." and ".." path components resolved (".." above the game directory stops) | either stops |
 | `RT_DOS_READ_WORDS` | AH=3Fh stores the read bytes reversed four at a time (faster) | byte by byte |
 | `RT_DOS_FIND_DIRS` | AH=4Eh/4Fh find directories (`plat_file_info`'s `attr`) for a search that asks for them | every match is a file |
-| `RT_DOS_GAME_DIR` | the platform's file root is the game directory `C:\RT_PORT_DIR` with a current directory (AH=3Bh); another drive, an absolute path outside it and "." or ".." components stop; needed by `RT_DOS_DOT_PATHS` and `RT_DOS_GET_DIR` | the drive and leading separators dropped, a path relative to the file root; AH=3Bh unsupported |
+| `RT_DOS_GAME_DIR` | the platform's file root is the game directory `C:\RT_PORT_DIR` (AH=3Bh; `RT_DOS_CURRENT_DIR`); another drive and an absolute path outside it stop; needed by `RT_DOS_CURRENT_DIR` and `RT_DOS_GET_DIR` | the drive and leading separators dropped, a path relative to the file root; AH=3Bh unsupported |
+| `RT_DOS_CURRENT_DIR` | *needs RT_DOS_GAME_DIR*: a current directory (AH=3Bh to a directory with files, AH=47h answers it); "." or ".." components stop (or `RT_DOS_DOT_PATHS`) | the game directory always current: AH=3Bh only to it (else unsupported), AH=47h its name; components not checked; an absolute path's directory letters compared with bit 5 clear (a game directory of letters) |
 | `RT_DOS_RESIZE_JOIN` | AH=4Ah also grows the block into a free last block after it; PSP:2 (the memory top) stays, as DOSBox-X's `DOS_ResizeMemory` | only the last block shrinks; the PSP's memory top follows it |
 | `RT_DOS_GET_DTA` | AH=2Fh: the DTA in ES:BX | unsupported |
 | `RT_DOS_BREAK_FLAG` | AH=33h AL=00h/01h: the Ctrl-Break flag (off at boot) | unsupported |
+| `RT_DOS_EMM_INFO` | *with RT_DOS_EMM_DEVICE*: EMMXXXX0 found by its name in any directory; IOCTL 4400h on it answers C080h, 4401h-4406h unsupported | only the whole path EMMXXXX0; its handle serves 4407h and the close alone (anything else stops) |
+| `RT_DOS_STATUS_FILES` | IOCTL 4407h (output status) of a file handle answers ready (AL=FFh), of no file error 6 | only EMMXXXX0's |
+| `RT_DOS_EMM_HOLDS_SFT` | an open EMMXXXX0 holds its SFT entry (a file opened meanwhile takes another) | its entry counts as free |
+| `RT_DOS_DIR_ENTRIES` | *excludes RT_DOS_FIND_DIRS*: AH=4Eh/4Fh find directories as DOSBox: the platform marks them (`plat_dir_names`' trailing `/`, `plat_file_info` answers 1), every search has "." and ".." (the game directory is a subdirectory), directories sort first and are found for a search with attribute 10h | every match is a file (or `RT_DOS_FIND_DIRS`) |
+| `RT_DOS_LOAD_OVERLAY` | AX=4B03h loads the driver the build translated (the generated program's `driver_name`, at `driver_segment`) as DOSBox-X's overlay load; another file or segment stops | AH=4Bh unsupported |
+| `RT_DOS_GET_DATE` | AH=2Ah: the cached calendar, AL the day of the week | unsupported |
+| `RT_DOS_FREE_OWNED` | *needs RT_DOS_FREE_MEM*: AH=49h of a block the program does not own stops; the MCB is read at ES - 1 wherever ES lies | a segment at or below the first MCB is error 9; any owner's block freed |
+| `RT_DOS_SELECT_DRIVE` | AH=0Eh: C: selected again (AL = 26 drives); another drive unsupported | unsupported |
+| `RT_DOS_DRIVE_SDA` | *with RT_DOS_GET_DRIVE*: AH=19h reads the SDA's current drive | AH=19h answers C: |
+| `RT_DOS_RAW_INPUT` | AH=07h, read as AH=08h | unsupported |
 | `RT_STATICS_ALIGNED` | the runtime's statics of 4 bytes or more long-aligned (`runtime.h` `RT_ALIGNED`: m68k GCC aligns 32-bit data to 2, and a misaligned longword costs the 68020 a second bus cycle) | GCC's alignment |
 | `RT_COMMAND_TAIL` | the launch passes arguments: the PSP's command tail is the port's `command_tail` (`RT_PORT_DATA_MACHINE`), adjusted at start by `RT_COMMAND_TAIL_HOOK`; FCBs 1 and 2 hold its first two arguments | an empty tail, blank FCBs |
 | `RT_EXEC_WHOLE_PAGES` | the EXEC loads the MZ's whole pages, as DOSBox-X (the last-page count not applied: the bytes after the load module to the page's end are in RAM) | the load module's exact size |
@@ -148,10 +172,16 @@ Each is 0 or 1; an option at 0 compiles to nothing.
 | `RT_INT1A_TICKS` | INT 1Ah AH=00h: the BIOS tick count, the midnight flag read and cleared | unsupported |
 | `RT_KEY_DRAIN_FIRST` | the production keyboard drain at a service's INT runs before its frame is pushed, and not inside a hardware interrupt's handler | after the frame (and the bench), whenever IF is set |
 | `RT_IRQ_HOLD` | `rt_irq_hold`, which generated code sets around an instruction that meets handler-written memory in more than one access (the translator's interrupt-footprint proof), holds the tick | no such hold (a translation that emits none) |
-| `RT_OVERLAYS_PLINK` | PLINK overlays (the translator's `overlays=plink`): a dispatch row's overlay is resident when its record at `overlay_table` (16 bytes each in the load module, flags bit 15) says so | stub-managed overlays: `overlay_stubs`, `overlay_count`; a CS no static row has is the buffer segment in a stub's word 10h |
+| `RT_OVERLAYS_PLINK` | PLINK overlays (the translator's `overlays=plink`): a dispatch row's overlay is resident when its record at `overlay_table` (in the load module: `RT_OVERLAY_RECORD_BYTES` each, `RT_OVERLAY_RESIDENT`) says so | stub-managed overlays: `overlay_stubs`, `overlay_count`; a CS no static row has is the buffer segment in a stub's word 10h |
 | `RT_FAR_RETURN_REDIRECT` | a far return to another site than its call's continues there through the far rows (an overlay manager redirects returns into an overlay), and a software interrupt's handler may return elsewhere | either stops (`rt_ret_mismatch_c`) |
 | `RT_VRAM_STRAY_AT` | a video memory store outside a driver call names its generated code (`rt_vram_stray`'s offset from `rt_vram_mark`) | the stop has no site |
 | `RT_SHORT_BRANCHES` | `rt_entry.s`'s branch to the effect capture encoded short (`bne.s`: the same behaviour, two bytes less) | a word branch |
+| `RT_GUEST_VECTOR_TOP` | a vector is the guest's when it points between its PSP and `RT_TOP_SEG` (blocks it allocates and a driver it loads there included) | below the PSP's memory top (PSP:2) |
+| `RT_ASYNC_HANDLER_TABLE` | the asynchronous IRQ0 runs only the INT 08h handler the generated program names (`irq0_async_handler`: the translator's `async_handler_table`, the handler its footprint proof covers); a tick for another guest handler waits for a poll point and is delivered there as any guest vector | any guest INT 08h handler runs asynchronously |
+| `RT_IRQ0_BIOS_TICK` | `rt_irq0_bios_tick` for the platform's tick: with IVT 08h the reference BIOS's, the tick and the ticks posted before it counted at once under `rt_irq0_ready`'s conditions, as DOS counts them (a platform that calls it posts only the ticks it declines) | no such entry: every tick is posted |
+| `RT_IRQ_POST_RAISES` | *needs RT_IRQ_COUNTED*: `rt_irq_post` raises the interrupt itself (`RT_RAISE_IRQ`) | the platform raises it after the post |
+| `RT_SMC_WINDOW` | the self-modified code's cell caches dropped only for a segment in the generated program's window `smc_seg_lo`..`smc_seg_limit` (the translator's `smc_window`) | every segment below `smc_seg_limit` |
+| `RT_VRAM_WINDOW` | excludes `RT_VRAM_STRAY_AT` and `RT_VIDEO_PLANAR`: video stores marked through any segment whose 64 KiB window meets the frame (the translator's `vram_window`): `rt_vram_mark` takes the segment's distance from A0000h in a0, `rt_vram_mark_short` a 1- or 2-byte store's fast path, `rt_vram_ds` the DS or SS fallback that marks the whole frame (`video.c` `rt_vram_ds_on`, `rt_vram_ds_falls`); no driver call needed. *Needs RT_FRAME_MOUSE_POLL, RT_DEV_DAC, RT_PRESENT_WINDOW; excludes RT_POINTER_SPRITE, RT_FRAME_DRAWN, RT_FRAME_CRTC_START, RT_FRAME_UNFLIPPED_FIELDS, RT_PALETTE_ROWS*: `video.c`'s frames are the marked rows (`rt_video_publish` stops; no `rt_frame_cap`): the poll presents them if a blank is due, a blank if the poll's frame is ready or the game does not poll, else the DAC alone; the window present passes the marked rows as they are (no compare), the whole frame while DS or SS is at it; the DAC (ports, INT 10h block sets, the mode set) reaches the platform at the next present or blank; `rt_video_flush` (`RT_VIDEO_IO_FLUSH`) presents the rows or the DAC, in the replay too | a graphics driver's stores to A000h only; one outside its call stops; frames are its publications |
 
 `RT_OPL_BASE` (`port.h`) is the OPL2's index port, 388h or 228h. `RT_FRAME_UNFLIPPED_FIELDS`
 (a number) is the fields after a publication before a screen drawn without a flip (a fade)
@@ -173,7 +203,7 @@ writes; any other value stops. Chained video also stops on a memory mode without
 
 | Name | Meaning |
 |---|---|
-| `RT_BENCH_FRAME_TICKS`, `RT_BENCH_FRAME_SERVICES`, `RT_BENCH_POLLS`, `RT_BENCH_SPIN`, `RT_BENCH_WATCH` | the frame bench (`runtime.h`) |
+| `RT_BENCH_FRAME_TICKS`, `RT_BENCH_FRAME_SERVICES`, `RT_BENCH_POLLS`, `RT_BENCH_SPIN`, `RT_BENCH_WATCH` | *with RT_BENCH*: the frame bench (`runtime.h`) |
 | `RT_MOUSE_FRAME_MS`, `RT_MOUSE_POINTER_FIELDS` | `rt_mouse_scale`'s frame time; the fields after a shown pointer with motion unscaled |
 | `RT_POINTER_TRANSPARENT`, `RT_POINTER_FILL`, `RT_POINTER_X_LIMIT`, `RT_POINTER_Y_LIMIT` | *with RT_POINTER_SPRITE*: the guest pointer's transparent and fill colours, its tracker's motion clamps |
 
@@ -190,6 +220,11 @@ writes; any other value stops. Chained video also stops on a memory mode without
 | `FM_RESERVE_SLOTS` | option: 1 `fm_field`'s mute mask reserves Paula voice v (v < 3) for a sample whenever it mutes one of OPL channels 3v..3v+2 (a driver whose effect slot v owns them); 0 the channels in bits 0-8 and the voices by `FM_RESERVE(v)` |
 | `FILE_BUFFER_BYTES` | the read-ahead buffer per file handle (`file_buffer.h`); may be overridden with `-D` |
 | `FILE_BUFFER_EOF_STOP` | option: 1 a fill stops at the end a short raw read found (no further raw read: another I/O window for 0 bytes), and a failed direct read leaves no end mark; 0 the older fill |
+| `FM_LOOP_INDEX` | option: 1 `fm_paula.c`'s loop cache found through a hashed index of its keys (a bucket per key hash, the slots chained); 0 a scan of every slot per lookup |
+| `FM_EFFECT_ATTACK_END` | option (with `FM_EFFECT_FIXES`): 1 an effect's attack that ends within a tick's envelope step starts a slow decay at the chip's timer from 0, not decayed twice over the tick |
+| `FM_EFFECT_SHORT_FADE` | option (with `FM_EFFECT_FIXES`): 1 a render that fell silent less than the fade's length before its end fades over what it has; 0 it is kept as rendered |
+| `FM_EFFECT_CHIP_NUM`, `FM_EFFECT_CHIP_DEN` | optional: the chip samples per tick reduced (default 3 × `FM_EFFECT_TICK_NUM` / `FM_EFFECT_TICK_DEN`); an even numerator takes the tick's middle as tick × NUM + NUM / 2 |
+| `SB_QUEUE` | option: 1 `sb_play.c` queues a block that comes at the same rate while one plays and latches it behind the last chunk (no restart); 0 a block replaces the playing one at once |
 | `FILE_BUFFER_RELEASE` | option: 1 `file_buffer_release`: a handle's buffer synced and freed before a large allocation (the next fill allocates it again) |
 
 ### The port's own declarations
@@ -208,6 +243,7 @@ Compiled on its own it is empty. Every section is required (it may be empty).
 | `RT_PORT_DATA_MACHINE` (`machine.c`) | `static const char environment[]`: the strings, an empty one, the count word, the program path (and any residue); `static const struct { uint8_t vector; uint16_t seg, off; } vectors[]`: every non-null vector at the entry; `static const struct { uint16_t at; uint8_t n; uint8_t bytes[N]; } bda[]` (*with RT_BIOS_DATA*): the BDA's non-zero runs (N the longest); `static const uint8_t config_table[]` (*with RT_BIOS_CONFIG*): INT 15h AH=C0h's table; `static char command_tail[]` (*with RT_COMMAND_TAIL*, first): the launch's command tail, a space then single-character arguments one space apart, no CR |
 | `RT_PORT_DATA_PORTS` (`ports.c`) | the high-level entries' switches, if any (may be empty) |
 | `RT_PORT_DATA_PIT` (`ports.c`, after the PIT's state) | what `RT_PIT_LATCH_COUNT` uses, if anything (may be empty) |
+| `RT_PORT_DATA_DSP` (`ports.c`, *with RT_DSP_CARD*) | `static const uint8_t e2_answer[N][2]`: per DSP E2h call in turn, the argument the driver sends and the byte the reference card writes by DMA (another argument, or a further call, stops) |
 | `RT_PORT_DATA_VIDEO` (`video.c`) | `static uint8_t attr_palette[17]`: the attribute controller's palette registers and overscan at the launch (AX=1009h) |
 
 ## `port_entry.i`
@@ -217,10 +253,11 @@ its symbol order.
 
 | Name | Meaning |
 |---|---|
-| `RT_EMS`, `RT_DEV_OPL_TIMERS`, `RT_DEV_DSP`, `RT_IRQ1_GUEST`, `RT_OPL_ADLIB`, `RT_VIDEO_PLANAR`, `RT_POINTER_SPRITE`, `RT_INT67_FAST`, `RT_EMS_GUARDS`, `RT_EMS_MAP_COPY`, `RT_OPL_CAPTURE`, `RT_DEV_EGA`, `RT_KEY_READS`, `RT_KEY_INT15`, `RT_FAR_RETURN_REDIRECT`, `RT_VRAM_STRAY_AT`, `RT_SHORT_BRANCHES`, `FM_EFFECT_FIXES` | an empty macro for each option that is 1 in `port_config.h`, tested with `ifmacrod` (`FM_EFFECT_FIXES` by `audio/fm_effect_run.s`); `scripts/lint_dos_runtime.py --port DIR` checks that the two agree |
+| `RT_EMS`, `RT_DEV_OPL_TIMERS`, `RT_DEV_DSP`, `RT_IRQ1_GUEST`, `RT_OPL_ADLIB`, `RT_VIDEO_PLANAR`, `RT_POINTER_SPRITE`, `RT_INT67_FAST`, `RT_EMS_GUARDS`, `RT_EMS_MAP_COPY`, `RT_OPL_CAPTURE`, `RT_DEV_EGA`, `RT_KEY_IDLE`, `RT_KEY_INT15`, `RT_FAR_RETURN_REDIRECT`, `RT_VRAM_STRAY_AT`, `RT_SHORT_BRANCHES`, `RT_BENCH`, `RT_DSP_CARD`, `RT_EMS_MERGED_ALIASES`, `RT_SMC_WINDOW`, `RT_VRAM_WINDOW`, `FM_EFFECT_FIXES` | an empty macro for each option that is 1 in `port_config.h`, tested with `ifmacrod` (`FM_EFFECT_FIXES` by `audio/fm_effect_run.s`); `scripts/lint_dos_runtime.py --port DIR` checks that the two agree |
 | `RT_REPLAY` | an empty macro in the replay build |
 | `PORT_IRQ_STACK` | defines the equates `IRQ_SS` and `IRQ_SP` (= `RT_IRQ_SS`, `RT_IRQ_SP`) |
 | `PORT_HLE_XDEF`, `PORT_HLE_XREF`, `PORT_HLE_CODE` | the high-level entries (`rt_hle_<service>`): their `xdef`s, the port data they `xref`, their code; may be empty |
+| `PORT_HLE_LATE_XDEF`, `PORT_HLE_EARLY_CODE` | optional: high-level entries' `xdef`s after the runtime's dispatch entries' (`rt_stop_unknown`), and their code right after `rt_fault` (a port whose symbol order has them there) |
 | `PORT_HLE_CALL_XDEF`, `PORT_HLE_CALL_CODE` | optional: entries that run C around the guest state (the guest registers saved and restored), expanded after the pointer's |
 | `PORT_ENTRY_TAIL` | optional: the port's native routines (sources it includes, with their own `xdef`s) after every runtime entry, in the generated code's ABI |
 | `PORT_INT67_VECTOR` | *with RT_INT67_FAST*: the comparison of IVT 67h (`-$19F(a6)`) with the reference driver's vector (`cmpi.l`), for the short path |
@@ -236,7 +273,8 @@ needed only with its option:
 | `plat_make_dir` | `RT_DOS_MAKE_DIR` |
 | `plat_pit_count` | any PIT latch read |
 | `plat_dsp_status` | `RT_DEV_DSP` or `RT_DEV_OPL_TIMERS` (the status port's timing) |
-| `plat_sb_block`, `plat_sb_halt` | `RT_DEV_DSP` |
+| `plat_sb_block`, `plat_sb_halt` | `RT_DEV_DSP` without `RT_DSP_CARD` |
+| `plat_sb_block` (answering whether the block before it was dropped unposted), `plat_sb_pause`, `plat_sb_irq` | `RT_DSP_CARD` |
 | `plat_joystick_tick` | `RT_GAMEPORT_TICKED`: a validation run posts IRQ0 (`rt_irq_post(8)`, `RT_RAISE_IRQ`) at the read the reference took it in and sets the next `rt_joystick_tick_read`; a free run leaves it 0 |
 | `plat_mouse` | INT 33h |
 
@@ -247,13 +285,17 @@ Optional C hooks, defined in `port_config.h` (`port.h` gives the defaults):
 | `RT_FILE_READ_HOOK(p, n)` | sees every block the runtime reads from the game's files (the executable's header, image and relocations, INT 21h AH=3Fh), in file order, before it reaches guest memory | nothing |
 | `RT_PIT_LATCH_COUNT(ch)` | a latched PIT count | `plat_pit_count(ch)` |
 | `RT_COMMAND_TAIL_HOOK(t)` | *with RT_COMMAND_TAIL*: adjusts the port's `command_tail` `t` at start, before the PSP takes it (arguments from the platform's choices) | nothing |
+| `RT_OVERLAY_RECORD_BYTES`, `RT_OVERLAY_RESIDENT(a)` | *with RT_OVERLAYS_PLINK*: the overlay records' size, and the resident flag of the record at linear `a` | 16 bytes; `rd16(a) & 8000h` (the flags word's bit 15) |
 
 `platform.h` includes `port.h`: with `RT_DOS_FIND_DIRS`, `plat_file_info` has an `attr`
-field.
+field; with `RT_DOS_DIR_ENTRIES`, `plat_dir_names` ends a directory's name with `/` and
+`plat_file_info` answers 1 for a directory.
 
 The generated program gives `dispatch_table`, `dispatch_count`, `load_segment`,
 `overlay_count` and `overlay_stubs` (with `RT_OVERLAYS_PLINK` `overlay_table` instead),
-`smc_lo`, `smc_hi`, `smc_expose`, and with `RT_POINTER_SPRITE` `pointer_guest`.
+`smc_lo`, `smc_hi`, `smc_expose`, `smc_seg_limit` (with `RT_SMC_WINDOW` also `smc_seg_lo`),
+with `RT_POINTER_SPRITE` `pointer_guest`, with `RT_DOS_LOAD_OVERLAY` `driver_name` and
+`driver_segment`, and with `RT_ASYNC_HANDLER_TABLE` `irq0_async_handler` (CS, IP).
 
 A behaviour the tree does not model stops (`rt_stop`, `rt_unsupported`): the port's
 reference had an answer the runtime cannot give, which is a finding for this tree.

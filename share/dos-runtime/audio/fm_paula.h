@@ -10,7 +10,8 @@
 
 #if !defined(FM_EFFECT_TICK_NUM) || !defined(FM_EFFECT_TICK_DEN) || !defined(FM_EFFECT_TAIL_TICKS) || \
     !defined(FM_EFFECT_TICK_HZ) || !defined(FM_EFFECT_FIXES) || !defined(FM_STATICS_ALIGNED) || \
-    !defined(FM_LEVEL_SHIFT) || !defined(FM_RESERVE_SLOTS)
+    !defined(FM_LEVEL_SHIFT) || !defined(FM_RESERVE_SLOTS) || !defined(FM_LOOP_INDEX) || \
+    !defined(FM_EFFECT_ATTACK_END) || !defined(FM_EFFECT_SHORT_FADE)
 #error "port_config.h: an audio constant is missing (port.h lists them)"
 #endif
 

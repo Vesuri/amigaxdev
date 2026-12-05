@@ -50,6 +50,12 @@ static const uint8_t config_table[] = {0x08, 0x00, RT_BIOS_MODEL, 0x00, 0x01, 0x
 /* No high-level entries. */
 #endif
 
+#ifdef RT_PORT_DATA_DSP
+/* PLACEHOLDER (with RT_DSP_CARD): DSP E2h's answers per call in turn, {the argument the
+ * driver sends, the byte the reference card writes by DMA}. */
+static const uint8_t e2_answer[1][2] = {{0x00, 0x00}};
+#endif
+
 #ifdef RT_PORT_DATA_VIDEO
 /* PLACEHOLDER: the attribute controller's palette registers and overscan at the launch
  * (text mode 3). */

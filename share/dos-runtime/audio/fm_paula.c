@@ -153,6 +153,12 @@ static uint16_t first_free;         /* lowest free page, pool_pages if none */
 FM_ALIGNED static uint64_t cache_key[CACHE];
 FM_ALIGNED static uint32_t cache_used[CACHE];
 FM_ALIGNED static struct entry cache[CACHE];
+#if FM_LOOP_INDEX
+/* the slots by key: a bucket's first slot, each slot's next in its bucket
+ * (-1 none). A key is in one slot at most: a slot takes a key only on its miss. */
+#define BUCKETS 64
+static int8_t bucket[BUCKETS], chain[CACHE];
+#endif
 FM_ALIGNED static uint32_t stamp;
 FM_ALIGNED static const int8_t *noise[2];
 /* per voice: the last command and what it was made from */
@@ -499,6 +505,11 @@ void fm_init(int8_t *p, uint32_t bytes)
     for (i = 0; i < CACHE; ++i) {
         cache_key[i] = 0;
     }
+#if FM_LOOP_INDEX
+    for (i = 0; i < BUCKETS; ++i) {
+        bucket[i] = -1;
+    }
+#endif
     stamp = 2;
 }
 
@@ -519,6 +530,16 @@ static uint16_t fit_from(uint16_t from, uint16_t to, uint16_t pages)
     return NO_FIT;
 }
 
+#if FM_LOOP_INDEX
+static uint8_t bucket_of(uint64_t key)
+{
+    uint32_t h = (uint32_t)key ^ (uint32_t)(key >> 32);
+    h ^= h >> 16;
+    h ^= h >> 6;
+    return (uint8_t)(h & (BUCKETS - 1));
+}
+#endif
+
 /* Cache slot of `key` (`bytes` long), rendered on a miss when `render_ok`;
  * -1 when not, or when every page is held by the loops of this or the last
  * field. Slots stay put (a voice keeps its slot's index). The loop takes the
@@ -530,12 +551,22 @@ static int16_t loop_for(uint64_t key, uint16_t bytes, int render_ok)
     uint16_t pages = (uint16_t)((bytes + FM_POOL_PAGE - 1) / FM_POOL_PAGE), i, p, q, k, a, n;
     uint32_t oldest;
     int16_t slot = -1;
+#if FM_LOOP_INDEX
+    int8_t s, *link;
+    for (s = bucket[bucket_of(key)]; s >= 0; s = chain[(uint8_t)s]) {
+        if (cache_key[(uint8_t)s] == key) {
+            cache_used[(uint8_t)s] = stamp;
+            return s;
+        }
+    }
+#else
     for (i = 0; i < CACHE; ++i) {
         if (cache_key[i] == key) {
             cache_used[i] = stamp;
             return (int16_t)i;
         }
     }
+#endif
     if (!render_ok) {
         return -1;
     }
@@ -568,6 +599,11 @@ static int16_t loop_for(uint64_t key, uint16_t bytes, int render_ok)
         if (a < first_free) {
             first_free = a;
         }
+#if FM_LOOP_INDEX
+        for (link = &bucket[bucket_of(cache_key[k])]; *link != (int8_t)k; link = &chain[(uint8_t)*link]) {
+        }
+        *link = chain[k];
+#endif
         cache_key[k] = 0;
         if (slot < 0) {
             slot = (int16_t)k;
@@ -586,6 +622,10 @@ static int16_t loop_for(uint64_t key, uint16_t bytes, int render_ok)
         }
     }
     cache_key[slot] = key;
+#if FM_LOOP_INDEX
+    chain[slot] = bucket[bucket_of(key)];
+    bucket[bucket_of(key)] = (int8_t)slot;
+#endif
     cache_used[slot] = stamp;
     cache[slot].page = p;
     cache[slot].pages = pages;
@@ -925,7 +965,16 @@ publish_voices:
  * scale to 0 are cut. */
 #define FX_TICK_NUM FM_EFFECT_TICK_NUM     /* output samples per tick, / FX_TICK_DEN */
 #define FX_TICK_DEN FM_EFFECT_TICK_DEN
-#define FX_CHIP_NUM (3u * FX_TICK_NUM)     /* chip samples per tick, / FX_TICK_DEN */
+/* Chip samples per tick, FX_CHIP_NUM / FX_CHIP_DEN: three output samples' (the port may give
+ * the fraction reduced, port.h FM_EFFECT_CHIP_NUM; an even numerator then takes the tick's
+ * middle as tick * NUM + NUM / 2, the order of its port's objects). */
+#ifdef FM_EFFECT_CHIP_NUM
+#define FX_CHIP_NUM FM_EFFECT_CHIP_NUM
+#define FX_CHIP_DEN FM_EFFECT_CHIP_DEN
+#else
+#define FX_CHIP_NUM (3u * FX_TICK_NUM)
+#define FX_CHIP_DEN FX_TICK_DEN
+#endif
 #define FX_TICK_HZ FM_EFFECT_TICK_HZ       /* the driver's tick rate */
 #define FX_TAIL_TICKS FM_EFFECT_TAIL_TICKS  /* release tail after the last write */
 #define FX_SHIFT(channels) ((channels) <= 4 ? 0 : (channels) <= 8 ? 1 : 2)
@@ -1126,6 +1175,7 @@ static void fx_eg(struct op *fop, const uint8_t *opl, uint16_t used, uint32_t dt
         if (!(used >> c & 1)) continue;
         for (k2 = 0; k2 < 2; ++k2) {
             uint8_t off = (uint8_t)(op_off[c] + 3 * k2), ks = fx_ks(opl, c, off);
+#if FM_EFFECT_ATTACK_END
             struct op *o = &fop[2 * c + k2];
             if (!fx_slow(o, opl, off, ks)) {
                 uint8_t was = o->gen;
@@ -1144,6 +1194,11 @@ static void fx_eg(struct op *fop, const uint8_t *opl, uint16_t used, uint32_t dt
                     }
                 }
             }
+#else
+            if (!fx_slow(&fop[2 * c + k2], opl, off, ks)) {
+                eg_advance(&fop[2 * c + k2], opl, off, ks, dt);
+            }
+#endif
         }
     }
 }
@@ -1199,8 +1254,13 @@ uint32_t fm_effect(const uint8_t *opl0, const struct fm_write *w, uint32_t n, in
         uint32_t m_n, s;
         int audible = 0;
 #if FM_EFFECT_FIXES
-        uint32_t s0 = tick * FX_CHIP_NUM / FX_TICK_DEN, s1 = (2 * tick + 1) * FX_CHIP_NUM / (2 * FX_TICK_DEN),
-                 sn = (tick + 1) * FX_CHIP_NUM / FX_TICK_DEN;   /* chip samples */
+#if FX_CHIP_NUM % 2 == 0 && defined(FM_EFFECT_CHIP_NUM)
+        uint32_t s0 = tick * FX_CHIP_NUM / FX_CHIP_DEN, s1 = (tick * FX_CHIP_NUM + FX_CHIP_NUM / 2) / FX_CHIP_DEN,
+                 sn = (tick + 1) * FX_CHIP_NUM / FX_CHIP_DEN;   /* chip samples */
+#else
+        uint32_t s0 = tick * FX_CHIP_NUM / FX_CHIP_DEN, s1 = (2 * tick + 1) * FX_CHIP_NUM / (2 * FX_CHIP_DEN),
+                 sn = (tick + 1) * FX_CHIP_NUM / FX_CHIP_DEN;   /* chip samples */
+#endif
         fx_eg(fop, opl, used, carry);   /* the last tick's second half, before its writes */
 #endif
         for (; i < n && w[i].tick == tick; ++i) {
@@ -1332,7 +1392,7 @@ uint32_t fm_effect(const uint8_t *opl0, const struct fm_write *w, uint32_t n, in
         for (d = 0; d < nw && d * FX_WINDOW < len; ++d) {
             if (wins[d] > thr) cut = (d + 1) * FX_WINDOW;
         }
-#if !FM_EFFECT_FIXES
+#if !FM_EFFECT_FIXES || !FM_EFFECT_SHORT_FADE
         if (cut + FM_EFFECT_FADE < len) {
             len = cut + FM_EFFECT_FADE;
             for (k = cut; k < len; ++k) buf[k] = (int16_t)(buf[k] * (int32_t)(len - k) / FM_EFFECT_FADE);

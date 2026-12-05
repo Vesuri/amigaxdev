@@ -62,7 +62,11 @@ static void set_dta(uint16_t seg, uint16_t off)
 
 /* DOSBox's search slots are independent of the DTA and its pattern. */
 #define SEARCH_SLOTS 2048
+#if RT_DOS_DIR_ENTRIES
+struct search_name { struct search_name *next; char name[13]; uint8_t dir; };
+#else
 struct search_name { struct search_name *next; char name[13]; };
+#endif
 RT_ALIGNED static struct { char directory[80]; struct search_name *remaining; uint8_t active; } searches[SEARCH_SLOTS];
 static uint16_t next_search;
 
@@ -89,6 +93,23 @@ static int name_order(const char *a, const char *b)
     return (uint8_t)*a - (uint8_t)*b;
 }
 
+#if RT_DOS_DIR_ENTRIES
+/* DOSBox's FindFirst order (drive_cache.cpp SortByDirName): directories first,
+ * then by name. */
+static int entry_order(const struct search_name *a, const struct search_name *b)
+{
+    return a->dir != b->dir ? b->dir - a->dir : name_order(a->name, b->name);
+}
+
+static void search_insert(uint16_t slot, struct search_name *p)
+{
+    struct search_name **link = &searches[slot].remaining;
+    while (*link && entry_order(*link, p) < 0) link = &(*link)->next;
+    p->next = *link;
+    *link = p;
+}
+#endif
+
 static void search_snapshot(uint16_t slot)
 {
     const char *dir = searches[slot].directory;
@@ -97,6 +118,18 @@ static void search_snapshot(uint16_t slot)
     if (bytes > 0 && (!names || plat_dir_names(dir, names, (uint32_t)bytes) != bytes)) {
         rt_stop("directory snapshot", slot, (uint32_t)bytes);
     }
+#if RT_DOS_DIR_ENTRIES
+    /* the game directory is a DOS subdirectory (C:\RT_PORT_DIR): DOSBox's host
+     * directory read gives its "." and ".." entries */
+    static const char *const dots[] = {".", ".."};
+    for (int d = 0; d < 2; ++d) {
+        struct search_name *p = plat_alloc(sizeof *p);
+        if (!p) rt_stop("directory snapshot allocation", slot, 0);
+        for (int k = 0; (p->name[k] = dots[d][k]) != 0; ++k) {}
+        p->dir = 1;
+        search_insert(slot, p);
+    }
+#endif
     for (int32_t at = 0; at < bytes;) {
         struct search_name *p = plat_alloc(sizeof *p);
         if (!p) rt_stop("directory snapshot allocation", slot, (uint32_t)at);
@@ -105,25 +138,37 @@ static void search_snapshot(uint16_t slot)
             char c = names[at++];
             p->name[k] = c >= 'a' && c <= 'z' ? (char)(c - 32) : c;
         } while (p->name[k++]);
+#if RT_DOS_DIR_ENTRIES
+        p->dir = k >= 2 && p->name[k - 2] == '/';  /* plat_dir_names marks a directory */
+        if (p->dir) p->name[k - 2] = 0;
+        search_insert(slot, p);
+#else
         struct search_name **link = &searches[slot].remaining;
         while (*link && name_order((*link)->name, p->name) < 0) link = &(*link)->next;
         p->next = *link;
         *link = p;
+#endif
     }
     if (names) plat_free(names);
 }
 
 /* Names are snapshotted; as DOSBox, a FindNext matches the name first and
  * then reads the surviving file's metadata. New files cannot enter a search
- * already in progress. */
+ * already in progress. With RT_DOS_DIR_ENTRIES: 1 a file, 2 a directory, 0 none left. */
 static int search_next(uint16_t slot, char *name)
 {
     struct search_name *p = searches[slot].remaining;
     if (!p) return 0;
     searches[slot].remaining = p->next;
     for (int k = 0;; ++k) { name[k] = p->name[k]; if (!name[k]) break; }
+#if RT_DOS_DIR_ENTRIES
+    int kind = p->dir ? 2 : 1;
+    plat_free(p);
+    return kind;
+#else
     plat_free(p);
     return 1;
+#endif
 }
 
 uint16_t rt_psp(void)
@@ -156,6 +201,29 @@ static uint32_t jft(uint16_t handle)
     return lin(rt_psp(), 0x18) + handle;
 }
 
+#if RT_DOS_EMM_DEVICE && !RT_DOS_EMM_INFO
+/* On EMMXXXX0 only open, IOCTL 4407h and close are modelled. */
+static int emm_device(uint16_t handle)
+{
+    if (handle >= HANDLES) {
+        return 0;
+    }
+    uint8_t sft = rd8(jft(handle));
+    return sft < FILES && sft >= FIRST_FILE_SFT && file_of_sft[sft] == EMM_DEVICE;
+}
+
+static int32_t file_of(uint16_t handle)
+{
+    if (handle >= HANDLES) {
+        return -1;
+    }
+    if (emm_device(handle)) {
+        rt_stop("EMMXXXX0 handle used other than for IOCTL output status or close", handle, 0);
+    }
+    uint8_t sft = rd8(jft(handle));
+    return sft < FILES && sft >= FIRST_FILE_SFT ? file_of_sft[sft] : -1;
+}
+#else
 #if RT_DOS_EMM_DEVICE
 static int32_t sft_file(uint16_t handle)
 #else
@@ -168,8 +236,9 @@ static int32_t file_of(uint16_t handle)
     uint8_t sft = rd8(jft(handle));
     return sft < FILES && sft >= FIRST_FILE_SFT ? file_of_sft[sft] : -1;
 }
+#endif
 
-#if RT_DOS_EMM_DEVICE
+#if RT_DOS_EMM_DEVICE && RT_DOS_EMM_INFO
 static int emm_device(uint16_t handle)
 {
     return sft_file(handle) == EMM_DEVICE;
@@ -192,7 +261,7 @@ static void fail(uint16_t code)
     set_cf(1);
 }
 
-#if RT_DOS_GAME_DIR
+#if RT_DOS_GAME_DIR && RT_DOS_CURRENT_DIR
 /* The platform's file root is the game directory C:\RT_PORT_DIR, the guest's
  * directory at the launch; AH=3Bh changes the current one.
  * "C:\RT_PORT_DIR\DIR\NAME.EXT" -> "DIR/NAME.EXT" and "NAME.EXT" -> the
@@ -267,6 +336,39 @@ static void path_of(uint32_t a, char *out, int size)
 #endif
     out[n] = 0;
 }
+#elif RT_DOS_GAME_DIR
+/* The platform's file root is the game directory, the guest's current directory
+ * C:\RT_PORT_DIR (no current directory of its own: RT_DOS_CURRENT_DIR 0):
+ * "C:\RT_PORT_DIR\DIR\NAME.EXT" and "DIR\NAME.EXT" -> "DIR/NAME.EXT", upper case.
+ * Another drive and an absolute path elsewhere stop (its letters compared with
+ * bit 5 clear: a game directory of letters); components are not checked. */
+static void path_of(uint32_t a, char *out, int size)
+{
+    static const char game[] = RT_PORT_DIR;
+    int n = 0;
+    if (rd8(a) && rd8(a + 1) == ':') {
+        if ((rd8(a) | 0x20) != 'c') {
+            rt_stop("path on another drive than C:", rd8(a), 0);
+        }
+        a += 2;
+    }
+    if (rd8(a) == '\\' || rd8(a) == '/') {
+        ++a;
+        for (int k = 0; game[k]; ++k, ++a) {
+            if ((rd8(a) & 0xdf) != game[k]) {
+                rt_stop("absolute path outside C:\\" RT_PORT_DIR, rd8(a), (uint32_t)k);
+            }
+        }
+        if (rd8(a) != '\\' && rd8(a) != '/') {
+            rt_stop("absolute path outside C:\\" RT_PORT_DIR, rd8(a), (uint32_t)(sizeof game - 1));
+        }
+        ++a;
+    }
+    for (uint8_t c; (c = rd8(a)) != 0 && n < size - 1; ++a) {
+        out[n++] = c == '\\' ? '/' : (c >= 'a' && c <= 'z') ? (char)(c - 32) : (char)c;
+    }
+    out[n] = 0;
+}
 #else
 /* "C:\DIR\NAME.EXT" -> "DIR/NAME.EXT", upper case: the drive and the leading separators
  * dropped, the path relative to the platform's file root (no current directory) */
@@ -286,7 +388,7 @@ static void path_of(uint32_t a, char *out, int size)
 }
 #endif
 
-#if RT_DOS_GAME_DIR
+#if RT_DOS_GAME_DIR && RT_DOS_CURRENT_DIR
 /* AH=3Bh: the current directory DS:DX, a directory that holds files (the
  * platform lists an empty and a missing one alike: either stops); AX = 0 as
  * the reference's. */
@@ -342,7 +444,7 @@ static void disk_free(void)
 }
 #endif
 
-#if RT_DOS_GET_DIR
+#if RT_DOS_GET_DIR && RT_DOS_CURRENT_DIR
 /* AH=47h: the current directory of drive DL (0 the default, 3 C:) at DS:SI
  * without the drive and the leading backslash, the game directory or it and
  * "\\DIR"; AX = 0100h as the reference answers. */
@@ -378,7 +480,11 @@ static void install(int32_t f)
         ++h;
     }
     uint8_t sft = FIRST_FILE_SFT;
+#if RT_DOS_EMM_HOLDS_SFT
+    while (sft < FILES && file_of_sft[sft] != -1) {     /* an open EMMXXXX0 holds its entry */
+#else
     while (sft < FILES && file_of_sft[sft] >= 0) {
+#endif
         ++sft;
     }
     if (h == HANDLES || sft == FILES) {
@@ -400,6 +506,20 @@ static void install(int32_t f)
     set_cf(0);
 }
 
+#if RT_DOS_EMM_DEVICE && !RT_DOS_EMM_INFO
+/* The reference's EMS driver device (its EMS check: open, AX=4407h, close). */
+static int is_emm(const char *path)
+{
+    static const char name[] = "EMMXXXX0";
+    for (int k = 0; k < (int)sizeof name; ++k) {
+        if (path[k] != name[k]) {
+            return 0;
+        }
+    }
+    return 1;
+}
+#endif
+
 /* AH=3Dh: AL access 0 read, 1 write, 2 read/write (sharing bits ignored). */
 static void open_file(uint16_t cs, uint16_t ip)
 {
@@ -409,7 +529,12 @@ static void open_file(uint16_t cs, uint16_t ip)
     if (access > 2) {
         rt_unsupported("file access mode", 0x21, cs, ip);
     }
-#if RT_DOS_EMM_DEVICE
+#if RT_DOS_EMM_DEVICE && !RT_DOS_EMM_INFO
+    if (is_emm(path)) {
+        install(EMM_DEVICE);
+        return;
+    }
+#elif RT_DOS_EMM_DEVICE
     const char *base = path;
     for (const char *c = path; *c; ++c) {
         if (*c == '/') {
@@ -639,7 +764,22 @@ static void seek_file(void)
 
 static void ioctl(uint16_t cs, uint16_t ip)
 {
+#if RT_DOS_STATUS_FILES
+    if (AL(rt_r.ax) == 7) {     /* output status: a file or EMMXXXX0 is always ready */
 #if RT_DOS_EMM_DEVICE
+        if (!emm_device(rt_r.bx) && file_of(rt_r.bx) < 0) {
+#else
+        if (file_of(rt_r.bx) < 0) {
+#endif
+            fail(6);
+            return;
+        }
+        SET_AL(rt_r.ax, 0xff);
+        set_cf(0);
+        return;
+    }
+#endif
+#if RT_DOS_EMM_DEVICE && RT_DOS_EMM_INFO
     if (emm_device(rt_r.bx) && AL(rt_r.ax) <= 7 && AL(rt_r.ax) != 0 && AL(rt_r.ax) != 7) {
         rt_unsupported("IOCTL subfunction on EMMXXXX0", 0x21, cs, ip);
     }
@@ -652,7 +792,7 @@ static void ioctl(uint16_t cs, uint16_t ip)
     if (AL(rt_r.ax) != 0) {
         rt_unsupported("IOCTL subfunction", 0x21, cs, ip);
     }
-#if RT_DOS_EMM_DEVICE
+#if RT_DOS_EMM_DEVICE && RT_DOS_EMM_INFO
     if (emm_device(rt_r.bx)) {
         rt_r.ax = rt_r.dx = 0xc080; /* reference: character device, IOCTL supported */
     } else
@@ -749,7 +889,24 @@ static void allocate(void)
     }
 }
 
-#if RT_DOS_FREE_MEM
+#if RT_DOS_FREE_MEM && RT_DOS_FREE_OWNED
+/* AH=49h: the block at ES is free (its MCB owner 0). No MCB below ES is error 9,
+ * as DOSBox-X's DOS_FreeMemory; a block the program does not own stops (the MCB
+ * is read at ES - 1 wherever ES lies). */
+static void release(uint16_t cs, uint16_t ip)
+{
+    uint32_t m = lin(G_ES - 1, 0);
+    if (rd8(m) != 'M' && rd8(m) != 'Z') {
+        fail(9);
+        return;
+    }
+    if (rd16(m + 1) != rt_psp()) {
+        rt_unsupported("free of a block the program does not own", 0x21, cs, ip);
+    }
+    wr16(m + 1, 0);
+    set_cf(0);
+}
+#elif RT_DOS_FREE_MEM
 /* AH=49h: the block at ES freed (DOSBox-X DOS_FreeMemory: its owner cleared, no merge;
  * AH=48h merges free neighbours); error 9 for a segment below the first MCB or without
  * a valid MCB below it. */
@@ -762,6 +919,131 @@ static void free_memory(void)
         return;
     }
     wr16(lin(seg - 1, 1), 0);
+    set_cf(0);
+}
+#endif
+
+#if RT_DOS_LOAD_OVERLAY
+/* AX=4B03h: load the overlay DS:DX at the segment and relocation factor of the
+ * parameter block ES:BX, as DOSBox-X's DOS_Execute: the MZ load image read to
+ * segment:0, each relocation word plus the factor; AX = DX = 0. The only overlay
+ * is the driver the build translated (the generated program's driver_name, at
+ * driver_segment): another file or segment is a stop. */
+static void load_overlay(uint16_t cs, uint16_t ip)
+{
+    char path[80];
+    path_of(lin(G_DS, rt_r.dx), path, sizeof path);
+    uint32_t block = lin(G_ES, rt_r.bx);
+    uint16_t seg = rd16(block), reloc = rd16(block + 2);
+    const char *name = path, *want = driver_name;
+    for (const char *c = path; *c; ++c) {
+        name = *c == '/' ? c + 1 : name;
+    }
+    int k = 0;
+    while (name[k] && name[k] == want[k]) {
+        ++k;
+    }
+    if (name[k] || want[k]) {
+        rt_unsupported("overlay load of another file than the translated driver", 0x21, cs, ip);
+    }
+    if (seg != driver_segment || reloc != driver_segment) {
+        rt_stop("the driver loaded at another segment than driver_segment (seg, reloc)", seg, reloc);
+    }
+    int32_t f = plat_open(path, 0);
+    if (f < 0) {
+        fail(2);
+        return;
+    }
+    uint8_t h[0x1c];
+    if (plat_read(f, h, sizeof h) != sizeof h) {
+        rt_stop("driver: short header", 0, 0);
+    }
+#define HW(o) ((uint16_t)(h[o] | h[(o) + 1] << 8))
+    if (HW(0) != 0x5a4d) {
+        rt_stop("driver: not MZ", HW(0), 0);
+    }
+    uint32_t size = HW(4) * 512u - (HW(2) ? 512u - HW(2) : 0) - HW(8) * 16u;
+    plat_seek(f, HW(8) * 16, 0);
+    uint8_t *image = rt_span_w(lin(seg, 0), size);
+    if (plat_read(f, image, size) != (int32_t)size) {
+        rt_stop("driver: short read", size, 0);
+    }
+    rt_span_order(image, size);
+    plat_seek(f, HW(0x18), 0);
+    for (uint16_t n = 0; n < HW(6); ++n) {
+        uint8_t r[4];
+        if (plat_read(f, r, 4) != 4) {
+            rt_stop("driver: short relocation", n, 0);
+        }
+        uint32_t a = lin(seg + (r[2] | r[3] << 8), r[0] | r[1] << 8);
+        wr16(a, rd16(a) + reloc);
+    }
+#undef HW
+    plat_close(f);
+    rt_r.ax = 0;
+    rt_r.dx = 0;
+    set_cf(0);
+}
+#endif
+
+#if RT_DOS_GET_DATE
+/* AH=2Ah: the cached calendar, AL the day of the week (0 Sunday). */
+static void get_date(void)
+{
+    uint32_t y = dos_calendar >> 16, m = (dos_calendar >> 8) & 255, d = dos_calendar & 255;
+    static const uint8_t offsets[12] = {0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4};
+    uint32_t yy = m < 3 ? y - 1 : y;
+    SET_AL(rt_r.ax, (yy + yy / 4 - yy / 100 + yy / 400 + offsets[m - 1] + d) % 7);
+    rt_r.cx = (uint16_t)y;
+    rt_r.dx = (uint16_t)(m << 8 | d);
+}
+#endif
+
+#if RT_DOS_GET_DIR && !RT_DOS_CURRENT_DIR
+/* AH=47h: the current directory of drive DL (0 default, 3 C:) at DS:SI, the
+ * game directory's name; AX = 0100h as the reference. */
+static void get_directory(uint16_t cs, uint16_t ip)
+{
+    uint8_t drive = (uint8_t)rt_r.dx;
+    if (drive != 0 && drive != 3) {
+        rt_unsupported("current directory of another drive than C:", 0x21, cs, ip);
+    }
+    static const char dir[] = RT_PORT_DIR;
+    uint32_t a = lin(G_DS, rt_r.si);
+    for (uint32_t k = 0; k < sizeof dir; ++k) {
+        wr8(a + k, (uint8_t)dir[k]);
+    }
+    rt_r.ax = 0x0100;
+    set_cf(0);
+}
+#endif
+
+#if RT_DOS_GAME_DIR && !RT_DOS_CURRENT_DIR
+/* AH=3Bh: only to the current directory, C:\RT_PORT_DIR (the platform's file root
+ * is fixed there). Reference: AX=0000, CF clear. */
+static void change_dir(uint16_t cs, uint16_t ip)
+{
+    static const char dir[] = "\\" RT_PORT_DIR;
+    uint32_t a = lin(G_DS, rt_r.dx);
+    if (rd8(a + 1) == ':') {
+        if ((rd8(a) | 0x20) != 'c') {
+            rt_unsupported("directory change to another drive than C:", 0x21, cs, ip);
+        }
+        a += 2;
+    }
+    for (int k = 0; dir[k]; ++k, ++a) {
+        uint8_t c = rd8(a);
+        if ((c == '/' ? '\\' : c >= 'a' && c <= 'z' ? c - 32 : c) != (uint8_t)dir[k]) {
+            rt_unsupported("directory change other than to C:\\" RT_PORT_DIR, 0x21, cs, ip);
+        }
+    }
+    if (rd8(a) == '\\' || rd8(a) == '/') {
+        ++a;
+    }
+    if (rd8(a)) {
+        rt_unsupported("directory change other than to C:\\" RT_PORT_DIR, 0x21, cs, ip);
+    }
+    rt_r.ax = 0;
     set_cf(0);
 }
 #endif
@@ -854,13 +1136,20 @@ static void get_time(void)
     SET_AL(rt_r.ax, midnight);
 }
 
-/* AH=07h/08h: CON input, no echo (07h without the break check: the reference's
- * DOS reads both alike), as the reference's CON device reads INT 16h
+/* AH=07h (RT_DOS_RAW_INPUT)/08h: CON input, no echo (07h without the break check: the
+ * reference's DOS reads both alike), as the reference's CON device reads INT 16h
  * AH=10h: an F0h low byte reads as 0; a 0 or E0h low byte gives 0, then the
  * scan code. */
+/* A port with a resume record (RT_RESUME_TAG) keeps it at file scope in all its builds
+ * (rt_dos_fields saves it), so they share one layout. */
+#ifdef RT_RESUME_TAG
+static uint8_t scan_next;   /* read_char: the scan code a 0 character announced */
+#endif
 static void read_char(uint16_t cs, uint16_t ip)
 {
+#ifndef RT_RESUME_TAG
     static uint8_t scan_next;
+#endif
     if (scan_next) {
         SET_AL(rt_r.ax, scan_next);
         scan_next = 0;
@@ -948,7 +1237,16 @@ static int find_next_entry(void)
     }
     fcb_form(spname, field_len(dta + DTA_SPNAME, 8), spext, field_len(dta + DTA_SPEXT, 3), pat);
     struct plat_file_info info;
+#if RT_DOS_DIR_ENTRIES
+    int kind;
+    while ((kind = search_next(slot, name)) != 0) {
+        int dir = kind == 2;
+        if (dir && !(rd8(dta + DTA_SATTR) & 0x10)) {
+            continue;  /* DOSBox: a directory only for a search with attribute 10h */
+        }
+#else
     while (search_next(slot, name)) {
+#endif
         int n = 0;
         for (; name[n]; ++n) {
             name[n] = name[n] >= 'a' && name[n] <= 'z' ? (char)(name[n] - 32) : name[n];
@@ -958,6 +1256,11 @@ static int find_next_entry(void)
             dot = name[k] == '.' ? name + k : dot;
         }
         int base = dot ? (int)(dot - name) : n, ext = dot ? n - base - 1 : 0;
+#if RT_DOS_DIR_ENTRIES
+        if (name[0] == '.') {
+            base = n, ext = 0, dot = 0;  /* "." and "..": a name without extension */
+        }
+#endif
         if (!fcb_form(name, base, dot ? dot + 1 : "", ext, fcb)) {
             continue;  /* not an 8.3 name: DOS cannot see it */
         }
@@ -973,10 +1276,25 @@ static int find_next_entry(void)
         for (const char *d = searches[slot].directory; *d; ++d) path[at++] = *d;
         if (at) path[at++] = '/';
         for (int k = 0; k <= n; ++k) path[at + k] = name[k];
+#if RT_DOS_DIR_ENTRIES
+        if (name[0] == '.') {
+            /* "." is the searched directory; ".." the game directory's parent is
+             * outside the game's files: the game directory stands for it */
+            at = 0;
+            for (const char *d = searches[slot].directory; *d; ++d) path[at++] = *d;
+            path[at] = 0;
+        }
+        if (plat_file_info(path, &info) != dir) {
+            continue;  /* gone since the snapshot, or no longer of its kind */
+        }
+        wr8(dta + DTA_ATTR, dir ? 0x10 : 0x20);  /* DOSBox: a directory, else archive (AH=43h) */
+#else
         if (plat_file_info(path, &info) < 0) {
             continue;  /* gone since the snapshot */
         }
-#if RT_DOS_FIND_DIRS
+#endif
+#if RT_DOS_DIR_ENTRIES
+#elif RT_DOS_FIND_DIRS
         if (info.attr == 0x10 && !(rd8(dta + DTA_SATTR) & 0x10)) {
             continue;  /* a directory: only for a search that asks for them */
         }
@@ -1073,12 +1391,43 @@ void rt_int21(uint16_t cs, uint16_t ip)
     }
     switch (ah) {
     case 0x0d: break;  /* DOSBox disk reset preserves registers and search slots. */
-#if RT_KEY_READS
+#if RT_DOS_SELECT_DRIVE
+    case 0x0e:  /* select drive: only C:, the current one; reference: 26 logical drives */
+        if (AL(rt_r.dx) != 2) {
+            rt_unsupported("select of a drive other than C:", 0x21, cs, ip);
+        }
+        SET_AL(rt_r.ax, 0x1a);
+        break;
+#endif
+#if RT_DOS_GET_DRIVE && !RT_DOS_DRIVE_SDA
+    case 0x19: SET_AL(rt_r.ax, 2); break;  /* current drive C: */
+#endif
+#if RT_DOS_GET_DATE
+    case 0x2a: get_date(); break;
+#endif
+#if RT_DOS_GAME_DIR && !RT_DOS_CURRENT_DIR
+    case 0x3b: change_dir(cs, ip); break;
+#endif
+#if RT_DOS_GET_DIR && !RT_DOS_CURRENT_DIR
+    case 0x47: get_directory(cs, ip); break;
+#endif
+#if RT_DOS_FREE_MEM && RT_DOS_FREE_OWNED
+    case 0x49: release(cs, ip); break;
+#endif
+#if RT_DOS_LOAD_OVERLAY
+    case 0x4b:
+        if (AL(rt_r.ax) != 3) {
+            rt_unsupported("EXEC other than an overlay load", 0x21, cs, ip);
+        }
+        load_overlay(cs, ip);
+        break;
+#endif
+#if RT_DOS_RAW_INPUT
     case 0x07:
 #endif
     case 0x08: read_char(cs, ip); break;
     case 0x0b:  /* CON input status */
-#if RT_KEY_READS
+#if RT_KEY_IDLE
         ++rt_key_polls;
 #endif
         SET_AL(rt_r.ax, rt_key_available() ? 0xff : 0x00);
@@ -1125,7 +1474,7 @@ void rt_int21(uint16_t cs, uint16_t ip)
 #if RT_DOS_WRITE_STRING
     case 0x09: write_string(); break;
 #endif
-#if RT_DOS_GET_DRIVE
+#if RT_DOS_GET_DRIVE && RT_DOS_DRIVE_SDA
     case 0x19: SET_AL(rt_r.ax, rd8(DOS_SDA + 0x16)); break;    /* the current drive */
 #endif
     case 0x35:
@@ -1138,10 +1487,10 @@ void rt_int21(uint16_t cs, uint16_t ip)
 #if RT_DOS_MAKE_DIR
     case 0x39: make_dir(); break;
 #endif
-#if RT_DOS_GAME_DIR
+#if RT_DOS_GAME_DIR && RT_DOS_CURRENT_DIR
     case 0x3b: change_dir(); break;
 #endif
-#if RT_DOS_GET_DIR
+#if RT_DOS_GET_DIR && RT_DOS_CURRENT_DIR
     case 0x47: get_dir(); break;
 #endif
     case 0x3c: create_file(); break;
@@ -1154,7 +1503,7 @@ void rt_int21(uint16_t cs, uint16_t ip)
     case 0x43: attributes(cs, ip); break;
     case 0x44: ioctl(cs, ip); break;
     case 0x48: allocate(); break;
-#if RT_DOS_FREE_MEM
+#if RT_DOS_FREE_MEM && !RT_DOS_FREE_OWNED
     case 0x49: free_memory(); break;
 #endif
     case 0x4a: resize(cs, ip); break;
@@ -1167,3 +1516,36 @@ void rt_int21(uint16_t cs, uint16_t ip)
         rt_unsupported("DOS function", 0x21, cs, ip);
     }
 }
+
+#ifdef RT_RESUME
+/* The module's state for a resume (runtime.h rt_field_fn, snapshot.c): none while a
+ * directory search is open. */
+int rt_dos_fields(rt_field_fn *f, void *ctx, int saving)
+{
+    for (int k = 0; saving && k < SEARCH_SLOTS; ++k) {
+        if (searches[k].active) {
+            return RT_UNSAVED_SEARCH;
+        }
+    }
+    f(ctx, "dos.file_of_sft", file_of_sft, sizeof file_of_sft);
+    f(ctx, "dos.file_action", file_action, sizeof file_action);
+    f(ctx, "dos.file_stamped", file_stamped, sizeof file_stamped);
+    f(ctx, "dos.file_time", file_time, sizeof file_time);
+    f(ctx, "dos.file_date", file_date, sizeof file_date);
+    f(ctx, "dos.calendar", &dos_calendar, sizeof dos_calendar);
+    f(ctx, "dos.dta_seg", &dta_seg, sizeof dta_seg);
+    f(ctx, "dos.dta_off", &dta_off, sizeof dta_off);
+    f(ctx, "dos.next_search", &next_search, sizeof next_search);
+    f(ctx, "dos.scan_next", &scan_next, sizeof scan_next);
+#if RT_DOS_DEVICE_REFS
+    f(ctx, "dos.device_refs", device_refs, sizeof device_refs);
+#endif
+#if RT_DOS_GAME_DIR && RT_DOS_CURRENT_DIR
+    f(ctx, "dos.current_dir", current_dir, sizeof current_dir);
+#endif
+#if RT_DOS_BREAK_FLAG
+    f(ctx, "dos.break_check", &break_check, sizeof break_check);
+#endif
+    return 0;
+}
+#endif

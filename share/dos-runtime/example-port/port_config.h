@@ -116,6 +116,9 @@
 #define RT_INT67_FAST 0
 #define RT_EMS_GUARDS 0
 #define RT_EMS_V4_CALLS 0
+#define RT_EMS_MERGED_ALIASES 0
+#define RT_EMS_SAVE_MAP 1
+#define RT_EMS_HANDLE_PAGES 1
 #define RT_OPL_CAPTURE 0
 #define RT_DOS_DEVICE_REFS 1
 #define RT_DOS_DEVICE_REFS_AT_START {2, 6, 2}   /* AUX, CON, PRN; PLACEHOLDER */
@@ -127,6 +130,23 @@
 #define RT_DOS_RESIZE_JOIN 1
 #define RT_DOS_GET_DTA 1
 #define RT_DOS_BREAK_FLAG 1
+#define RT_DOS_EMM_INFO 1
+#define RT_DOS_STATUS_FILES 1
+#define RT_DOS_EMM_HOLDS_SFT 1
+#define RT_DOS_CURRENT_DIR 1
+#define RT_DOS_DIR_ENTRIES 0
+#define RT_DOS_LOAD_OVERLAY 0
+#define RT_DOS_GET_DATE 1
+#define RT_DOS_FREE_OWNED 0
+#define RT_DOS_SELECT_DRIVE 1
+#define RT_DOS_DRIVE_SDA 1
+#define RT_DOS_RAW_INPUT 1
+#define RT_GUEST_VECTOR_TOP 0
+#define RT_ASYNC_HANDLER_TABLE 0
+#define RT_IRQ0_BIOS_TICK 1
+#define RT_IRQ_POST_RAISES 1
+#define RT_SMC_WINDOW 0
+#define RT_VRAM_WINDOW 0
 #define RT_COMMAND_TAIL 0
 #define RT_EXEC_WHOLE_PAGES 1
 #define RT_EXEC_BUFFERED 1
@@ -147,6 +167,15 @@
 #define RT_MOUSE_SET_POSITION 1
 #define RT_EMS_MAP_COPY 0
 #define RT_STATICS_ALIGNED 1
+#define RT_DSP_CARD 0
+#define RT_DSP_BUSY_ALTERNATE 1
+#define RT_GAMEPORT_ABSENT 0
+#define RT_DAC_READS 1
+#define RT_DAC_WORD_OUT 1
+#define RT_DAC_CHANGES 1
+#define RT_KEY_IDLE 1
+#define RT_MOUSE_SCALE 1
+#define RT_BENCH 1
 /* The VGA registers the game writes (PLACEHOLDER: the mode set's values). */
 #define RT_VGA_SEQ_MEMORY_OK(v) ((v) == 0x0e)
 #define RT_VGA_GC_MODE_OK(v) ((v) == 0x40)
@@ -178,5 +207,9 @@
 #endif
 #define FILE_BUFFER_EOF_STOP 1
 #define FILE_BUFFER_RELEASE 1
+#define FM_LOOP_INDEX 1
+#define FM_EFFECT_ATTACK_END 1
+#define FM_EFFECT_SHORT_FADE 1
+#define SB_QUEUE 1
 
 #endif
