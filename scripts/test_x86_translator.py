@@ -346,6 +346,65 @@ def blocks(work: Path, plant_drop: bool = False) -> tuple[list[str], int]:
     return bad, cases
 
 
+def cache_checks(base: Path) -> list[str]:
+    """The footprint proof's cache (translator/irqcache.py): a planted entry (an extra
+    footprint row) is used while nothing the proof reads changed, which shows the
+    cache is consulted, and refused once an input changed (an annotation the proof
+    reads, irq-ports.csv); the program part of the key covers the program's data
+    (a changed edge changes it), and the proof cannot read a program attribute
+    the key leaves out."""
+    import pickle
+    bad = []
+    w = export(base, "cache")
+    cache = w / "build/irq-cache"
+    footprint = w / "build/gen/irq-footprint.csv"
+    r = gen(w)
+    if r.returncode or not list(cache.glob("*.pickle")):
+        return [f"cache: the first generation stored no entry (rc {r.returncode})"]
+    first = footprint.read_bytes()
+    r = gen(w)
+    if r.returncode or "irq cache: 0 of" in r.stdout or footprint.read_bytes() != first:
+        bad.append("cache: an unchanged project's second generation did not reuse every run "
+                   "or changed the footprint")
+    for f in cache.glob("*.pickle"):    # the plant: a row no handler access gives
+        k, data = pickle.loads(f.read_bytes())
+        data["mem"][("STALE", 0, 1, "w")] = {"PLANT+00000"}
+        f.write_bytes(pickle.dumps((k, data)))
+    r = gen(w)
+    if r.returncode or "STALE" not in footprint.read_text():
+        bad.append("cache: the planted entry was not used while nothing changed")
+    ports = w / "annotations/irq-ports.csv"
+    ports.write_text(ports.read_text() + "61,plant,,,a port no handler touches\n")
+    r = gen(w)
+    if r.returncode or "STALE" in footprint.read_text() or " reused" not in r.stdout \
+            or not any(f"irq cache: 0 of" in x for x in r.stdout.splitlines()):
+        bad.append("cache: a stale entry was used after irq-ports.csv changed")
+    for m in [m for m in sys.modules if m == "translator" or m.startswith("translator.")]:
+        del sys.modules[m]      # another work tree's translator (blocks)
+    sys.path.insert(0, str(w))
+    cwd = os.getcwd()
+    try:
+        os.chdir(w)
+        from translator import cfg, emit, irqcache
+        prog = emit.Program(cfg.build(), sync={})
+        before = irqcache.program_digest(irqcache.View(prog))
+        n = next(iter(prog.succ))
+        prog.succ[n] = list(prog.succ[n]) + [("PLANT", 0)]
+        if irqcache.program_digest(irqcache.View(prog)) == before:
+            bad.append("cache: a changed program edge left the program digest unchanged")
+        try:
+            irqcache.View(prog).compute_rows
+            bad.append("cache: the proof's program view exposes an attribute the key leaves out")
+        except AttributeError:
+            pass
+    finally:
+        os.chdir(cwd)
+        sys.path.remove(str(w))
+        for m in [m for m in sys.modules if m == "translator" or m.startswith("translator.")]:
+            del sys.modules[m]
+    return bad
+
+
 def main(argv: list[str]) -> int:
     keep = "--keep" in argv
     (ROOT / "tmp").mkdir(exist_ok=True)
@@ -379,6 +438,7 @@ def main(argv: list[str]) -> int:
             diffs, cases = blocks(w)
             bad += [f"other variants: {x}" for x in diffs]
             print(f"other variants: {len(SEEDS)} blocks, {cases} cases")
+        bad += cache_checks(base)
         # plants that must stop generation
         for name, plant, want in (("push186", "push186", "80186 form under the 8086 CPU option"),
                                   ("noversion", "noversion", "port.VERSION"),

@@ -270,7 +270,7 @@ def generate(out: Path, program: emit.Program | None = None) -> tuple[dict[str, 
     if program is None and units and IRQ_PROOF:
         # The footprint proof on the program with loop heads only gives the
         # sync points (irq.Proof.sync_points); they are leaders of the generated one
-        proof = irq.prove(emit.Program(units, sync={}))
+        proof = irq.prove(emit.Program(units, sync={}), gen=True)
     prog = program if program is not None else emit.Program(
         units, sync=proof.sync_points() if proof else {}, held=proof.held if proof else set())
     total, per = Counter(), {}

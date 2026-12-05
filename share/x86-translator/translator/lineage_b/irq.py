@@ -70,10 +70,11 @@ class, first, last, access, where.
 from __future__ import annotations
 
 import re
+import sys
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 
-from . import image, port
+from . import image, irqcache, jobs, port
 from .decode import Far, Imm, Mem, Reg
 from .ir import FLAG_KINDS, T, mask
 from .lower import CC_READS, DRVSEG, LOADSEG
@@ -311,20 +312,39 @@ def thaw(st):
 
 
 def join_states(a, b):
-    regs = tuple(join(x, y) for x, y in zip(a[0], b[0]))
+    regs = a[0] if a[0] == b[0] else tuple(join(x, y) for x, y in zip(a[0], b[0]))
     flags = tuple(None if x is None or y is None else x if x == y
                   else X if x[0] in TAINT or y[0] in TAINT else ("r", 0, 1)
                   for x, y in zip(a[1], b[1]))
+    if a[2] == b[2] and not any(w == 8 for _, (w, _v) in a[2]):
+        return regs, flags, tuple(sorted(a[2]))     # equal word slots: no split, each its own join
     sa, sb = dict(a[2]), dict(b[2])
-    # a word slot one side wrote a byte of: both sides as bytes
-    for _ in range(2):
-        for p, q in ((sa, sb), (sb, sa)):
-            for d, (w, v) in list(p.items()):
-                if w == 16 and any(k in q and q[k][0] == 8 for k in (d, d + 1)):
+    # a word slot one side wrote a byte of: both sides as bytes. Each pass splits the
+    # words of p (as they were when it began, in order) that meet a byte of q; only p
+    # changes in it, so q's bytes are fixed for the pass. No byte on either side: none.
+    split_any = False
+    if any(w == 8 for w, _ in sa.values()) or any(w == 8 for w, _ in sb.values()):
+        for _ in range(2):
+            for p, q in ((sa, sb), (sb, sa)):
+                qb = {k for k, (w, _) in q.items() if w == 8}
+                if not qb:
+                    continue
+                for d, v in [(d, v) for d, (w, v) in p.items()
+                             if w == 16 and (d in qb or d + 1 in qb)]:
                     p[d], p[d + 1] = (8, split(v, 0)), (8, split(v, 1))
-    slots = tuple((d, (w, (join if w == 16 else join8)(v, sb[d][1])))
-                  for d, (w, v) in sorted(sa.items()) if d in sb and sb[d][0] == w)
-    return regs, flags, slots
+                    split_any = True
+    if not split_any:
+        # the same slots on both sides (offsets and widths): pairwise, in offset order
+        xs, ys = sorted(sa.items()), sorted(sb.items())
+        if len(xs) == len(ys) and all(x[0] == y[0] and x[1][0] == y[1][0] for x, y in zip(xs, ys)):
+            return regs, flags, tuple([x if x == y else (x[0], (x[1][0], (join if x[1][0] == 16 else join8)(
+                x[1][1], y[1][1]))) for x, y in zip(xs, ys)])
+    slots = []
+    for d, (w, v) in sorted(sa.items()):
+        o = sb.get(d)
+        if o is not None and o[0] == w:     # join and join8 of equal values: the value
+            slots.append((d, (w, v if v == o[1] else (join if w == 16 else join8)(v, o[1]))))
+    return regs, flags, tuple(slots)
 
 
 SIG = tuple(REGS.index(r) for r in ("cx", "bx", "si", "di", "sp", "ds", "es"))
@@ -1530,12 +1550,61 @@ def accesses(i):
 RANK = ("sync", "monitored", "disjoint")
 
 
+def proof_program():
+    """The program gen proves (emit.Program of cfg.build(), no sync points), built once
+    per process: what the handler's worker rebuilds."""
+    global _PROGRAM
+    if _PROGRAM is None:
+        from . import cfg, emit
+        _PROGRAM = emit.Program(cfg.build(), sync={})
+    return _PROGRAM
+
+
+_PROGRAM = None
+CACHE_EXTRA = (CC_READS, DRVSEG, LOADSEG)    # the values the proof takes from lower
+
+
+def _handler_job() -> dict:
+    """The handler's footprint as plain data (jobs.run): through irqcache.View, the
+    program's parts the cache key covers."""
+    return jobs.plain(Handler(irqcache.View(proof_program())).run())
+
+
+def footprint(prog, handler, gen):
+    """The handler's footprint and the main analysis (run here meanwhile). `gen`: prog
+    is proof_program()'s program, so the handler may run in a worker that rebuilds it
+    (jobs.run, within $AMIGA_JOBS), or come from the cache (irqcache) when nothing it
+    reads changed."""
+    def main():
+        return Main(prog, handler.entry).run()
+
+    if not gen:
+        return handler.run(), main(), ""
+    global _PROGRAM
+    _PROGRAM = prog
+    code = irqcache.code_digest(sys.modules[__name__]) if irqcache.enabled() else None
+    k = data = None
+    if code is not None:
+        k = irqcache.key(code, irqcache.program_digest(irqcache.View(prog)), handler.entry, CACHE_EXTRA)
+        data = irqcache.load(handler.entry, k)
+    if data is None:
+        m, (data,) = jobs.run(main, [(_handler_job,)])
+        if k is not None:
+            irqcache.store(handler.entry, k, data)
+        reused = 0
+    else:
+        m, reused = main(), 1
+    note = f"irq cache: {reused} of 1 handler runs reused" if code is not None else "irq cache: off"
+    return jobs.restore(Footprint, data), m, note
+
+
 class Proof:
-    def __init__(self, prog, compute_rows=None):
+    """`gen`: prog is proof_program()'s program (footprint)."""
+
+    def __init__(self, prog, compute_rows=None, gen=False):
         self.prog = prog
-        self.handler = Handler(prog)
-        self.fp = self.handler.run()
-        self.main = Main(prog, self.handler.entry).run()
+        self.handler = Handler(irqcache.View(prog))
+        self.fp, self.main, self.cache_note = footprint(prog, self.handler, gen)
         self.compute_rows = prog.compute_rows if compute_rows is None else compute_rows
         self.errors = list(self.fp.errors)
         self.classify()
@@ -1883,7 +1952,10 @@ class Proof:
                 + "main accesses " + ", ".join(f"{k} {v}" for k, v in sorted(c.items())))
 
 
-def prove(prog) -> Proof:
-    p = Proof(prog)
+def prove(prog, gen=False) -> Proof:
+    """The proof of prog; `gen`: gen's program (Proof, footprint)."""
+    p = Proof(prog, gen=gen)
+    if p.cache_note:
+        print(p.cache_note)
     p.raise_errors()
     return p

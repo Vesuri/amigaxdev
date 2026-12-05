@@ -70,10 +70,11 @@ facts, and private stacks (STACKS, irq-stacks.csv) with the interrupted SS:SP sa
 from __future__ import annotations
 
 import re
+import sys
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 
-from . import image, port
+from . import image, irqcache, jobs, port
 
 V = port.variant
 from .decode import Far, Imm, Mem, Reg
@@ -697,14 +698,19 @@ def thaw(st):
 def bytewise(sa, sb):
     """A word slot on one path where the other holds its bytes (byte locals
     across calls): split into its bytes, so the join keeps them."""
+    ba = {d for d, (w, _) in sa.items() if w == 8}
+    bb = {d for d, (w, _) in sb.items() if w == 8}
+    if not ba and not bb:
+        return sa, sb   # no byte slot on either path: nothing to split
     for d in sorted(set(sa) | set(sb)):
-        for x, y in ((sa, sb), (sb, sa)):
-            if d in x and x[d][0] == 16 and (y.get(d, (0,))[0] == 8 or y.get(d + 1, (0,))[0] == 8):
+        for x, y, bx, by in ((sa, sb, ba, bb), (sb, sa, bb, ba)):
+            if (d in by or d + 1 in by) and d in x and x[d][0] == 16:
                 v = x.pop(d)[1]
                 if caller_word(v):      # a caller's word: its bytes, each still the caller's
                     x[d], x[d + 1] = ((8, ("in", ("slot", v[1][1] + k), split(v[2], k))) for k in (0, 1))
                 else:
                     x[d], x[d + 1] = (8, split(v, 0)), (8, split(v, 1))
+                bx.update((d, d + 1))
     return sa, sb
 
 
@@ -721,11 +727,17 @@ def caller_word(v):
 
 
 def join_states(a, b):
-    regs = tuple(join(x, y) for x, y in zip(a[0], b[0]))
-    flags = tuple(join_flag(x, y) for x, y in zip(a[1], b[1]))
+    # join(x, x) is x: equal parts need no element joins
+    regs = a[0] if a[0] == b[0] else tuple(join(x, y) for x, y in zip(a[0], b[0]))
+    flags = a[1] if a[1] == b[1] else tuple(join_flag(x, y) for x, y in zip(a[1], b[1]))
     sa, sb = bytewise(dict(a[2]), dict(b[2]))
-    slots = tuple((d, (wa, join(va, sb[d][1]))) for d, (wa, va) in sorted(sa.items())
-                  if d in sb and sb[d][0] == wa)
+    out = []
+    for d, (wa, va) in sorted(sa.items()):
+        o = sb.get(d)
+        if o is not None and o[0] == wa:
+            vb = o[1]
+            out.append((d, (wa, va if va == vb else join(va, vb))))
+    slots = tuple(out)
     # a caller's word unchanged on one path, absent on the other (callers of a
     # joined context differ): still the caller's on return, unreadable here
     one = [(d, sa.get(d) or sb[d]) for d in sorted(sa.keys() ^ sb.keys())]
@@ -2732,15 +2744,67 @@ def merge(fps) -> Footprint:
     return out
 
 
+def proof_program():
+    """The program gen proves (emit.Program of cfg.build(), no sync points), built once
+    per process: what a worker rebuilds for its handlers."""
+    global _PROGRAM
+    if _PROGRAM is None:
+        from . import cfg, emit
+        _PROGRAM = emit.Program(cfg.build(), sync={})
+    return _PROGRAM
+
+
+_PROGRAM = None
+CACHE_EXTRA = (CC_READS, LOADSEG)    # the values the proof takes from lower
+
+
+def _handler_job(entry) -> dict:
+    """A handler's footprint as plain data (jobs.run): through irqcache.View, the
+    program's parts the cache key covers."""
+    return jobs.plain(Handler(irqcache.View(proof_program()), entry).run())
+
+
+def footprints(prog, entries, gen):
+    """{entry: footprint} of the handlers, and the main analysis (run here meanwhile).
+    `gen`: prog is proof_program()'s program, so a handler may run in a worker that
+    rebuilds it (jobs.run, within $AMIGA_JOBS), or come from the cache (irqcache) when
+    nothing it reads changed; the footprints come back in entry order either way."""
+    def main():
+        return Main(prog, set(entries)).run()
+
+    if not gen:
+        fps = {e: Handler(irqcache.View(prog), e).run() for e in entries}
+        return fps, main(), ""
+    global _PROGRAM
+    _PROGRAM = prog
+    got, keys = {}, {}
+    code = irqcache.code_digest(sys.modules[__name__]) if irqcache.enabled() else None
+    if code is not None:
+        digest = irqcache.program_digest(irqcache.View(prog))
+        for e in entries:
+            keys[e] = irqcache.key(code, digest, e, CACHE_EXTRA)
+            got[e] = irqcache.load(e, keys[e])
+    todo = [e for e in entries if got.get(e) is None]
+    m, results = jobs.run(main, [(_handler_job, e) for e in todo])
+    for e, data in zip(todo, results):
+        got[e] = data
+        if e in keys:
+            irqcache.store(e, keys[e], data)
+    note = (f"irq cache: {len(entries) - len(todo)} of {len(entries)} handler runs reused"
+            if code is not None else "irq cache: off")
+    return {e: jobs.restore(Footprint, got[e]) for e in entries}, m, note
+
+
 class Proof:
-    def __init__(self, prog, compute_rows=None):
+    """`gen`: prog is proof_program()'s program (footprints)."""
+
+    def __init__(self, prog, compute_rows=None, gen=False):
         self.prog = prog
         self.entries = handler_entries()
-        self.handlers = [Handler(prog, e) for e in sorted(self.entries)]
+        self.handlers = [Handler(irqcache.View(prog), e) for e in sorted(self.entries)]
         self.handler = self.handlers[0]
-        self.fps = {h.entry: h.run() for h in self.handlers}
+        self.fps, self.main, self.cache_note = footprints(prog, [h.entry for h in self.handlers], gen)
         self.fp = merge(self.fps.values())
-        self.main = Main(prog, self.entries).run()
         self.compute_rows = prog.compute_rows if compute_rows is None else compute_rows
         self.errors = list(self.fp.errors)
         for (cls, lo, hi), sites in self.fp.saves.items():   # a save's bytes have no other writer
@@ -3065,7 +3129,10 @@ class Proof:
                 + "main accesses " + ", ".join(f"{k} {v}" for k, v in sorted(c.items())))
 
 
-def prove(prog) -> Proof:
-    p = Proof(prog)
+def prove(prog, gen=False) -> Proof:
+    """The proof of prog; `gen`: gen's program (Proof, footprints)."""
+    p = Proof(prog, gen=gen)
+    if p.cache_note:
+        print(p.cache_note)
     p.raise_errors()
     return p
