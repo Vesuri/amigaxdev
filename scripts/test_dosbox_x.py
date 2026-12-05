@@ -13,7 +13,12 @@ watch: DOSREF_READ_WATCH on one data byte logs exactly its four reads (direct, [
 lodsb, an es: override) by reader, and nothing on a range of code that is only fetched;
 DOSREF_CODE_READS logs exactly the 16 reads of a checksum loop over the program's own executed
 bytes; DOSREF_READ_WATCH_EVENTS=2 logs two events of each kind with the value read; a bad range
-stops the run. A poll-loop program with a two-key script checks the snapshot forms: /0 is taken
+stops the run. A file program checks the file events: it opens DATA.BIN read-write, reads 4
+bytes, writes 3, seeks to 1, writes 2 and writes 2 to stdout; each write is a `write` event with
+the file's name (`?` for stdout), handle, guest linear buffer, position, requested and written
+bytes, placed after its INT 21h, the read on the same handle is the control and the host file holds
+the writes. The plant opens it read-only: the refused writes log nothing and the file is unchanged.
+A poll-loop program with a two-key script checks the snapshot forms: /0 is taken
 before the first key, /1 while the second key is held, counting from the first key's release like
 that key, and a plain snapshot after the script; each bad /K is refused. With --baseline (a build
 of the series before a change), a run with plain snapshots and keys must give byte-identical
@@ -70,6 +75,57 @@ WATCH_ROWS = {('T.COM', 0x00, 0x60, 1), ('T.COM', 0x06, 0x60, 2), ('T.COM', 0x0E
               ('T.COM', 0x0F, 0x60, 1)}
 CODE_ROWS = {('T.COM', 0x19, n, 1) for n in range(16)}
 
+# The file program: open DATA.BIN read-write (byte 1 is the open mode), read 4 bytes, write 3
+# (at 4), seek to 1, write 2 (at 1), write 2 to stdout (handle 1), close, exit.
+FILES = bytes([
+    0xB8, 0x02, 0x3D,             # 00 mov ax,3D02h
+    0xBA, 0x4A, 0x01,             # 03 mov dx,14Ah        (DATA.BIN)
+    0xCD, 0x21,                   # 06 int 21h
+    0x89, 0xC3,                   # 08 mov bx,ax
+    0xB4, 0x3F,                   # 0A mov ah,3Fh
+    0xB9, 0x04, 0x00,             # 0C mov cx,4
+    0xBA, 0x53, 0x01,             # 0F mov dx,153h        (4-byte buffer)
+    0xCD, 0x21,                   # 12 int 21h
+    0xB4, 0x40,                   # 14 mov ah,40h
+    0xB9, 0x03, 0x00,             # 16 mov cx,3
+    0xBA, 0x57, 0x01,             # 19 mov dx,157h        ('abc')
+    0xCD, 0x21,                   # 1C int 21h
+    0xB8, 0x00, 0x42,             # 1E mov ax,4200h
+    0x31, 0xC9,                   # 21 xor cx,cx
+    0xBA, 0x01, 0x00,             # 23 mov dx,1
+    0xCD, 0x21,                   # 26 int 21h
+    0xB4, 0x40,                   # 28 mov ah,40h
+    0xB9, 0x02, 0x00,             # 2A mov cx,2
+    0xBA, 0x5A, 0x01,             # 2D mov dx,15Ah        ('XY')
+    0xCD, 0x21,                   # 30 int 21h
+    0x53,                         # 32 push bx
+    0xBB, 0x01, 0x00,             # 33 mov bx,1
+    0xB4, 0x40,                   # 36 mov ah,40h
+    0xB9, 0x02, 0x00,             # 38 mov cx,2
+    0xBA, 0x5C, 0x01,             # 3B mov dx,15Ch        (CR LF)
+    0xCD, 0x21,                   # 3E int 21h
+    0x5B,                         # 40 pop bx
+    0xB4, 0x3E,                   # 41 mov ah,3Eh
+    0xCD, 0x21,                   # 43 int 21h
+    0xB8, 0x00, 0x4C,             # 45 mov ax,4C00h
+    0xCD, 0x21,                   # 48 int 21h
+]) + b'DATA.BIN\0' + bytes(4) + b'abc' + b'XY' + b'\r\n'
+assert FILES.index(b'DATA.BIN') == 0x4A and FILES.index(b'abc') == 0x57 and FILES.index(b'\r\n') == 0x5C
+FILES += bytes(0x60 - len(FILES))
+DATA_BIN = b'0123456789'
+# (kind, name, offset, fields) in order: events carry the offset after the INT 21h; the handle
+# is the one the open returned. The stdout write's location is not checked: CON output calls
+# INT 10h from BIOS code first, and the event takes that interrupt's source.
+FILE_EVENTS = [
+    ('open', 'DATA.BIN', 0x08, {'ok': '1', 'mode': '02'}),
+    ('read', 'DATA.BIN', 0x14, {'linear': 0x53, 'pos': '0x00000', 'req': '4', 'got': '4'}),
+    ('write', 'DATA.BIN', 0x1E, {'linear': 0x57, 'pos': '0x00004', 'req': '3', 'got': '3'}),
+    ('seek', 'DATA.BIN', 0x28, {'mode': '0', 'pos': '0x00001'}),
+    ('write', 'DATA.BIN', 0x32, {'linear': 0x5A, 'pos': '0x00001', 'req': '2', 'got': '2'}),
+    ('write', '?', None, {'handle': '1', 'linear': 0x5C, 'pos': '0x00000', 'req': '2', 'got': '2'}),
+    ('close', 'DATA.BIN', 0x45, {}),
+]
+
 # The joystick program: 3 x 65536 reads of 201h with IF clear (over 100 emulated ms, so IRQ0
 # is pending), then sti and 16 more: the second run follows the tick (irq 08).
 JOY = bytes([
@@ -121,11 +177,14 @@ exit
 """
 
 
-def run(binary, scratch, env_extra, program=PROGRAM, relative=False):
-    """relative: mount C: as "c" from the run directory, so guest RAM does not hold the path."""
+def run(binary, scratch, env_extra, program=PROGRAM, relative=False, files=None):
+    """relative: mount C: as "c" from the run directory, so guest RAM does not hold the path.
+    files: other files for C:, by name."""
     drive = scratch / 'c'
     drive.mkdir()
     (drive / 'T.COM').write_bytes(program)
+    for name, data in (files or {}).items():
+        (drive / name).write_bytes(data)
     conf = scratch / 'test.conf'
     conf.write_text(CONF.format(drive='c' if relative else drive))
     env = dict(os.environ, SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='dummy', HOME=str(scratch),
@@ -207,6 +266,57 @@ def check_read_watch(binary):
             sys.exit(f'FAIL: a bad DOSREF_READ_WATCH range exited {result.returncode} without naming it')
     print(f'READ WATCH PASS: {len(WATCH_ROWS)} watched reads, none on fetched code, '
           f'{len(CODE_ROWS)} code reads, events with values, a bad range refused')
+
+
+def file_events(binary, mode):
+    """Run the file program with open mode MODE: (psp, file events as (kind, name, offset, fields)),
+    DATA.BIN's bytes afterwards."""
+    with tempfile.TemporaryDirectory() as tmp:
+        scratch = Path(tmp)
+        program = FILES[:1] + bytes([mode]) + FILES[2:]
+        result, drive = run(binary, scratch, {'DOSREF_DATE': '%04d-%02d-%02d' % DATE}, program,
+                            files={'DATA.BIN': DATA_BIN})
+        out = scratch / 'out'
+        if result.returncode or not (out / 'events.csv.gz').is_file():
+            sys.exit(f'FAIL: the file run exited {result.returncode} without events.csv.gz\n'
+                     f'{result.stdout[-2000:]}{result.stderr[-2000:]}')
+        psp, got = None, []
+        with gzip.open(out / 'events.csv.gz', 'rt') as f:
+            for r in csv.DictReader(f):
+                words = r['detail'].split(' ')
+                if r['kind'] == 'arm':
+                    psp = int(dict(w.split('=', 1) for w in words)['psp'], 16)
+                elif r['kind'] in ('open', 'read', 'write', 'seek', 'close'):
+                    got.append((r['kind'], words[0], f"{r['module']}+{int(r['offset'], 16):x}",
+                                dict(w.split('=', 1) for w in words[1:])))
+        return psp, got, (drive / 'DATA.BIN').read_bytes()
+
+
+def check_write(binary):
+    psp, got, data = file_events(binary, 0x02)
+    handle = got[0][3].get('handle') if got and got[0][0] == 'open' else None
+    want = []
+    for kind, name, offset, fields in FILE_EVENTS:
+        fields = dict({'handle': handle}, **fields)
+        if 'linear' in fields:
+            fields['linear'] = '0x%05x' % ((psp or 0) * 16 + 0x100 + fields['linear'])
+        want.append((kind, name, None if offset is None else f'T.COM+{offset:x}', fields))
+    # Compare only the fields named (the read event may carry more, such as data=).
+    seen = [(k, n, o if w[2] else None, {f: d.get(f) for f in w[3]}) for (k, n, o, d), w in zip(got, want)]
+    if psp is None or handle is None or len(got) != len(want) or seen != want:
+        sys.exit(f'FAIL: file events {got} (psp {psp}), want {want}')
+    if data != b'0XY3abc789':
+        sys.exit(f'FAIL: DATA.BIN holds {data!r} after the writes, want {b"0XY3abc789"!r}')
+    # The plant: opened read-only, both file writes are refused; only stdout's is logged.
+    psp, got, data = file_events(binary, 0x00)
+    writes = [(n, d.get('handle')) for k, n, o, d in got if k == 'write']
+    if [k for k, *_ in got] != ['open', 'read', 'seek', 'write', 'close'] or writes != [('?', '1')] \
+            or data != DATA_BIN:
+        sys.exit(f'FAIL: read-only file events {got}, DATA.BIN {data!r}: want no write on DATA.BIN, '
+                 'the stdout write as ?, the file unchanged')
+    print(f'WRITE PASS: {sum(1 for e in FILE_EVENTS if e[0] == "write")} write events with name, handle, '
+          'buffer, position, requested and written bytes after their INT 21h (stdout as ?), the read '
+          'as control, the file rewritten; refused writes to a read-only handle log nothing')
 
 
 def check_joystick(binary):
@@ -350,6 +460,7 @@ def main():
         sys.exit(__doc__)
     check_run(Path(args[0]).resolve())
     check_read_watch(Path(args[0]).resolve())
+    check_write(Path(args[0]).resolve())
     check_joystick(Path(args[0]).resolve())
     check_snapshots(Path(args[0]).resolve(),
                     Path(args[args.index('--baseline') + 1]).resolve() if '--baseline' in args else None)

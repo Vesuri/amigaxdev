@@ -4,10 +4,10 @@ there, executed-byte bitmaps, edges, interrupt, port, VGA and code-write aggrega
 snapshots, key triggers, the service log and the poll-point interrupt gate.
 diff --git a/include/dosref_trace.h b/include/dosref_trace.h
 new file mode 100644
-index 0000000..eeeb897
+index 0000000..0712d1e
 --- /dev/null
 +++ b/include/dosref_trace.h
-@@ -0,0 +1,31 @@
+@@ -0,0 +1,35 @@
 +/* DOSREF: reference instrumentation for a DOS game (AmigaXDev).
 + * Off unless DOSREF_TRACE is set; armed at the MZ entry of the root program DOSREF_ROOT. */
 +#ifndef DOSBOX_DOSREF_TRACE_H
@@ -33,6 +33,10 @@ index 0000000..eeeb897
 +void DOSREF_DosExecOverlay(const char *name, uint16_t load_seg, uint16_t reloc);
 +void DOSREF_DosExecProgram(const char *name, uint16_t load_seg, uint16_t entry_cs, uint16_t entry_ip,
 +                           uint32_t image_bytes);
++
++/* INT 21h AH=40h (dos.cpp), after a write to a file or device: logged as DOSREF_DosRead is. */
++void DOSREF_DosWrite(uint16_t handle, uint32_t buffer, uint32_t file_pos,
++                    uint16_t requested, uint16_t actual);
 +
 +static inline bool DOSREF_WatchedAddress(const uint32_t address) {
 +	return address < 0xc0000u;
@@ -163,7 +167,7 @@ index 84b0e9a..819dd33 100644
  #if C_DEBUG
  # if C_HEAVY_DEBUG
 diff --git a/src/dos/dos.cpp b/src/dos/dos.cpp
-index 7b98322..c6c24b2 100644
+index 7b98322..f34055e 100644
 --- a/src/dos/dos.cpp
 +++ b/src/dos/dos.cpp
 @@ -29,6 +29,7 @@
@@ -211,7 +215,19 @@ index 7b98322..c6c24b2 100644
                          diskio_delay_handle(reg_bx, toread);
                      }
                  }
-@@ -2198,6 +2206,7 @@ static Bitu DOS_21Handler(void) {
+@@ -2166,7 +2174,11 @@ static Bitu DOS_21Handler(void) {
+                         towrite = real_readw(dos.dcp, 18);
+                     }
+                     else {
++                        uint32_t dosref_pos = 0;
++                        if (dosref_active) DOS_SeekFile(reg_bx, &dosref_pos, DOS_SEEK_CUR);
++                        const uint16_t dosref_requested = towrite;
+                         if((fWritten = DOS_WriteFile(reg_bx, dos_copybuf, &towrite))) {
++                            DOSREF_DosWrite(reg_bx, SegPhys(ds) + reg_dx, dosref_pos, dosref_requested, towrite);
+                             diskio_delay_handle(reg_bx, towrite);
+                         }
+                     }
+@@ -2198,6 +2210,7 @@ static Bitu DOS_21Handler(void) {
              {
                  uint32_t pos=((uint32_t)reg_cx << 16u) + reg_dx;
                  if (DOS_SeekFile(reg_bx,&pos,reg_al)) {
@@ -378,10 +394,10 @@ index e31e63f..1186438 100644
 +libmisc_a_SOURCES = clipboard.cpp cross.cpp ethernet.cpp ethernet_pcap.cpp ethernet_slirp.cpp ethernet_ethnet.cpp ethernet_nothing.cpp messages.cpp programs.cpp setup.cpp support.cpp regionalloctracking.cpp savestates.cpp shiftjis.cpp iconvpp.cpp mkdir_p.cpp dosref_trace.cpp
 diff --git a/src/misc/dosref_trace.cpp b/src/misc/dosref_trace.cpp
 new file mode 100644
-index 0000000..1f13369
+index 0000000..2d963de
 --- /dev/null
 +++ b/src/misc/dosref_trace.cpp
-@@ -0,0 +1,760 @@
+@@ -0,0 +1,768 @@
 +/* DOSREF: reference instrumentation for a DOS game under DOSBox-X (AmigaXDev).
 + *
 + * Enabled by DOSREF_TRACE=1; armed at the first instruction of the root program
@@ -1092,6 +1108,14 @@ index 0000000..1f13369
 +	const auto it = files.find(handle);
 +	Event("close", "%s handle=%u", it == files.end() ? "?" : it->second.name.c_str(), handle);
 +	if (it != files.end()) files.erase(it);
++}
++
++void DOSREF_DosWrite(const uint16_t handle, const uint32_t buffer, const uint32_t file_pos,
++                    const uint16_t requested, const uint16_t actual) {
++	if (!dosref_active) return;
++	const auto it = files.find(handle);
++	Event("write", "%s handle=%u linear=0x%05x pos=0x%05x req=%u got=%u",
++	      it == files.end() ? "?" : it->second.name.c_str(), handle, buffer, file_pos, requested, actual);
 +}
 +
 +void DOSREF_DosRead(const uint16_t handle, const uint32_t buffer, const uint32_t file_pos,
