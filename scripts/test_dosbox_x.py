@@ -2,7 +2,7 @@
 """The scripted DOSBox-X arms, pins its dates and records a guest program; its tree check
 catches planted edits.
 
-    test_dosbox_x.py BINARY [--source SOURCE]
+    test_dosbox_x.py BINARY [--source SOURCE] [--baseline BINARY]
 
 Runs a 64-byte COM program (16 NOPs, then create OUT.TXT, write a byte, seek, close, exit) headless
 with DOSREF_TRACE and checks: the trace arms at the program's entry (DOSREF_ROOT), the arm event
@@ -13,10 +13,15 @@ watch: DOSREF_READ_WATCH on one data byte logs exactly its four reads (direct, [
 lodsb, an es: override) by reader, and nothing on a range of code that is only fetched;
 DOSREF_CODE_READS logs exactly the 16 reads of a checksum loop over the program's own executed
 bytes; DOSREF_READ_WATCH_EVENTS=2 logs two events of each kind with the value read; a bad range
-stops the run. With --source, the tree check
+stops the run. A poll-loop program with a two-key script checks the snapshot forms: /0 is taken
+before the first key, /1 while the second key is held, counting from the first key's release like
+that key, and a plain snapshot after the script; each bad /K is refused. With --baseline (a build
+of the series before a change), a run with plain snapshots and keys must give byte-identical
+outputs on both binaries. With --source, the tree check
 (amigaxdev.dos.dosbox_x verify) must pass on SOURCE and fail on each plant: an edit to a file the
 series touches, a patched file newer than the binary, an edit to a tracked file it does not touch.
 """
+from concurrent.futures import ThreadPoolExecutor
 import csv
 import gzip
 import os
@@ -81,6 +86,22 @@ JOY = bytes([
 ])
 JOY += bytes(64 - len(JOY))
 
+# The snapshot program: 4 x 65536 visits of the poll site at 06h, every second instruction.
+POLL = 0x06
+LOOP = bytes([
+    0xBB, 0x04, 0x00,             # 00 mov bx,4
+    0xB9, 0x00, 0x00,             # 03 mov cx,0
+    0x90,                         # 06 nop               (the poll site)
+    0xE2, 0xFD,                   # 07 loop 06h
+    0x4B,                         # 09 dec bx
+    0x75, 0xF7,                   # 0A jnz 03h
+    0xB8, 0x00, 0x4C, 0xCD, 0x21,  # 0C mov ax,4C00h; 0F int 21h
+])
+LOOP += bytes(64 - len(LOOP))
+HOLD = 1000
+SCRIPT = {'DOSREF_DATE': '%04d-%02d-%02d' % DATE, 'DOSREF_KEY_HOLD': str(HOLD),
+          'DOSREF_KEYS': f'T.COM+{POLL:x}#10=a,T.COM+{POLL:x}#5=b'}
+
 CONF = """[sdl]
 output=surface
 [dosbox]
@@ -100,12 +121,13 @@ exit
 """
 
 
-def run(binary, scratch, env_extra, program=PROGRAM):
+def run(binary, scratch, env_extra, program=PROGRAM, relative=False):
+    """relative: mount C: as "c" from the run directory, so guest RAM does not hold the path."""
     drive = scratch / 'c'
     drive.mkdir()
     (drive / 'T.COM').write_bytes(program)
     conf = scratch / 'test.conf'
-    conf.write_text(CONF.format(drive=drive))
+    conf.write_text(CONF.format(drive='c' if relative else drive))
     env = dict(os.environ, SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='dummy', HOME=str(scratch),
                DOSREF_TRACE='1', DOSREF_ROOT='T.COM', DOSREF_TRACE_DIR=str(scratch / 'out'),
                **env_extra)
@@ -207,6 +229,86 @@ def check_joystick(binary):
           'the instruction it was taken before and the instructions to the next access')
 
 
+def events(out, kinds):
+    with gzip.open(out / 'events.csv.gz', 'rt') as f:
+        return [(int(r['icount']), r['kind'], r['detail'].split(' ')[0])
+                for r in csv.DictReader(f) if r['kind'] in kinds]
+
+
+def outputs(out):
+    """Every output file's bytes by relative path, the event log decompressed."""
+    return {str(p.relative_to(out)): gzip.decompress(p.read_bytes()) if p.suffix == '.gz' else p.read_bytes()
+            for p in sorted(out.rglob('*')) if p.is_file()}
+
+
+def check_snapshots(binary, baseline=None):
+    snaps = f's0@T.COM+{POLL:x}#3/0,s1@T.COM+{POLL:x}#20/1,s2@T.COM+{POLL:x}#3'
+    with tempfile.TemporaryDirectory() as tmp:
+        scratch = Path(tmp)
+        result, _ = run(binary, scratch, dict(SCRIPT, DOSREF_SNAPSHOTS=snaps), LOOP)
+        out = scratch / 'out'
+        if result.returncode or not (out / 'events.csv.gz').is_file():
+            sys.exit(f'FAIL: the snapshot run exited {result.returncode} without events.csv.gz\n'
+                     f'{result.stdout[-2000:]}{result.stderr[-2000:]}')
+        got = events(out, ('snapshot', 'key_down', 'key_up'))
+        order = [(k, d) for _, k, d in got]
+        want = [('snapshot', 's0'), ('key_down', 'a'), ('key_up', 'a'), ('key_down', 'b'),
+                ('snapshot', 's1'), ('key_up', 'b'), ('snapshot', 's2')]
+        if order != want:
+            sys.exit(f'FAIL: snapshot and key events {order}, want {want}')
+        at = {(k, d): i for i, k, d in got}
+        # The poll site is every second instruction. /0 counts from arming (the 3rd visit is
+        # instruction 7); /1 counts from the instruction that releases a, as key b does;
+        # a plain snapshot from the instruction after the last release.
+        rel = {'s0': at['snapshot', 's0'],
+               'b': at['key_down', 'b'] - at['key_up', 'a'],
+               's1': at['snapshot', 's1'] - at['key_up', 'a'],
+               's2': at['snapshot', 's2'] - at['key_up', 'b']}
+        if rel != {'s0': 7, 'b': 2 * (5 - 1), 's1': 2 * (20 - 1), 's2': 2 * 3}:
+            sys.exit(f'FAIL: snapshot positions {rel} (s0 at an instruction, the rest after a key_up)')
+        for name, n in (('s0', 3), ('s1', 20), ('s2', 3)):
+            regs = (out / f'snap-{name}' / 'regs.txt').read_text()
+            if f'hits={n}\n' not in regs or f'ip={0x100 + POLL:04x}' not in regs:
+                sys.exit(f'FAIL: snap-{name}/regs.txt {regs!r}, want hits={n} at {0x100 + POLL:04x}')
+    bad = [(f'x@T.COM+{POLL:x}/3', 'waits for 3 keys, DOSREF_KEYS has 2'),
+           (f'x@T.COM+{POLL:x}/1,y@T.COM+{POLL:x}/0', 'fewer than the snapshot before it (1)'),
+           (f'x@T.COM+{POLL:x},y@T.COM+{POLL:x}/1', 'fewer than the snapshot before it (2)'),
+           (f'x@T.COM+{POLL:x}/', 'bad snapshot spec'),
+           (f'x@T.COM+{POLL:x}/1x', 'bad snapshot spec'),
+           (f'x@T.COM+{POLL:x}/-1', 'bad snapshot spec')]
+
+    def refused(case):
+        spec, message = case
+        with tempfile.TemporaryDirectory() as tmp:
+            result, _ = run(binary, Path(tmp), dict(SCRIPT, DOSREF_SNAPSHOTS=spec), LOOP)
+            return result.returncode != 0 and message in result.stdout + result.stderr
+    jobs = int(os.environ.get('AMIGA_JOBS') or (os.cpu_count() + 1) // 2)
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        missed = [spec for (spec, _), ok in zip(bad, pool.map(refused, bad)) if not ok]
+    if missed:
+        sys.exit(f'FAIL: snapshot specs not refused with their message: {missed}')
+    identical = ''
+    if baseline:
+        plain = dict(SCRIPT, DOSREF_SNAPSHOTS=f's0@T.COM+{POLL:x}#3,s1@T.COM+{POLL:x}#7')
+
+        def traced(b):
+            tmp = tempfile.TemporaryDirectory()
+            result, _ = run(b, Path(tmp.name), plain, LOOP, relative=True)
+            if result.returncode:
+                sys.exit(f'FAIL: the plain snapshot run on {b} exited {result.returncode}')
+            return tmp, outputs(Path(tmp.name) / 'out')
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            (t1, new), (t2, old) = pool.map(traced, (binary, baseline))
+        t1.cleanup()
+        t2.cleanup()
+        differ = sorted(k for k in new.keys() | old.keys() if new.get(k) != old.get(k))
+        if differ or 'snap-s1/regs.txt' not in new:
+            sys.exit(f'FAIL: plain snapshots differ from the baseline in {differ or "(no snapshots)"}')
+        identical = f', plain snapshots byte-identical to the baseline in {len(new)} files'
+    print(f'SNAPSHOT PASS: /0 before the script, /1 while the next key is held, plain after it, '
+          f'{len(bad)} bad specs refused{identical}')
+
+
 def plant(source, path, change):
     """Apply change(path), return verify()'s error or None, then restore bytes and times."""
     path = source / path
@@ -249,6 +351,8 @@ def main():
     check_run(Path(args[0]).resolve())
     check_read_watch(Path(args[0]).resolve())
     check_joystick(Path(args[0]).resolve())
+    check_snapshots(Path(args[0]).resolve(),
+                    Path(args[args.index('--baseline') + 1]).resolve() if '--baseline' in args else None)
     if '--source' in args:
         check_tree(Path(args[args.index("--source") + 1]).resolve())
 

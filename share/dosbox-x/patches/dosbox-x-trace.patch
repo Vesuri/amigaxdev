@@ -381,7 +381,7 @@ new file mode 100644
 index 0000000..1f13369
 --- /dev/null
 +++ b/src/misc/dosref_trace.cpp
-@@ -0,0 +1,714 @@
+@@ -0,0 +1,760 @@
 +/* DOSREF: reference instrumentation for a DOS game under DOSBox-X (AmigaXDev).
 + *
 + * Enabled by DOSREF_TRACE=1; armed at the first instruction of the root program
@@ -397,7 +397,8 @@ index 0000000..1f13369
 + *                                          whose stub expands it in place)
 + * DOSREF_CODE_FILES=.OVL,.EXE               extensions of the files whose bytes are
 + *                                          attributed to the file (default .OVL,.EXE)
-+ * DOSREF_SNAPSHOTS=name@MODULE+HEX[#N],...  dump state on the Nth execution
++ * DOSREF_SNAPSHOTS=name@MODULE+HEX[#N][/K],...
++ *                                          dump state on the Nth execution (below)
 + * DOSREF_EXIT_AFTER=name                    exit(0) after that snapshot
 + * DOSREF_KEYS=MODULE+HEX[#N]=key,...        press key when reached (in order)
 + * DOSREF_KEY_HOLD=instructions              release delay (default 600000)
@@ -405,6 +406,22 @@ index 0000000..1f13369
 + *                                          (default 0; DOS time and INT 1Ah
 + *                                          derive from it, host time does not
 + *                                          leak in)
++ *
++ * Snapshots are taken in the order given, one at a time: only the first one not
++ * yet taken counts, and only while it is eligible. A snapshot without /K is
++ * eligible once every DOSREF_KEYS entry has fired and no key is held; it is
++ * checked at the start of an instruction, before that instruction's key release.
++ * One with /K is eligible once K entries of the script have been released, even
++ * while a later key is held (/0: from arming); it is checked after the
++ * instruction's key release and before its key press. A mouse or joystick entry
++ * counts as released when it fires. Eligibility never ends, and the hit count N
++ * starts at zero when the snapshot becomes eligible: it counts visits from the
++ * instruction after the previous snapshot was taken, or from the instruction
++ * that releases its Kth key (for a snapshot without /K, the one after the last
++ * release), whichever is later. A K above the number of DOSREF_KEYS entries, or
++ * below the previous snapshot's (without /K that is the number of entries),
++ * stops the run: a snapshot cannot count before the one before it is taken, so
++ * a smaller K could never take effect and would only misstate when it counts.
 + */
 +
 +#include "dosbox.h"
@@ -464,6 +481,7 @@ index 0000000..1f13369
 +
 +struct Trigger {
 +	std::string name;
++	size_t after_keys = SIZE_MAX;  /* a snapshot's /K; SIZE_MAX without one */
 +	uint16_t module = 0;
 +	std::string module_name;
 +	uint32_t offset = 0;
@@ -803,8 +821,22 @@ index 0000000..1f13369
 +	for (const auto &spec : Split(getenv("DOSREF_SNAPSHOTS"), ',')) {
 +		Trigger t;
 +		const auto at = spec.find('@');
-+		if (at == std::string::npos || !ParseTarget(spec.substr(at + 1), t))
++		const auto slash = at == std::string::npos ? at : spec.find('/', at);
++		char *end = nullptr;
++		if (slash != std::string::npos) t.after_keys = strtoul(spec.c_str() + slash + 1, &end, 10);
++		if (at == std::string::npos || !ParseTarget(spec.substr(at + 1, slash - at - 1), t) ||
++		    (slash != std::string::npos && (!isdigit((unsigned char)spec[slash + 1]) || *end)))
 +			E_Exit("DOSREF: bad snapshot spec '%s'", spec.c_str());
++		/* the script's length: every DOSREF_KEYS entry is a key or stops the run */
++		const size_t script = Split(getenv("DOSREF_KEYS"), ',').size();
++		const size_t after = slash == std::string::npos ? script : t.after_keys;
++		const size_t before = snapshots.empty() ? 0 : std::min(snapshots.back().after_keys, script);
++		if (after > script)
++			E_Exit("DOSREF: snapshot spec '%s' waits for %zu keys, DOSREF_KEYS has %zu",
++			       spec.c_str(), after, script);
++		if (after < before)
++			E_Exit("DOSREF: snapshot spec '%s' waits for %zu keys, fewer than the snapshot "
++			       "before it (%zu): snapshots count in order", spec.c_str(), after, before);
 +		t.name = spec.substr(0, at);
 +		snapshots.push_back(t);
 +	}
@@ -885,6 +917,9 @@ index 0000000..1f13369
 +	}
 +}
 +
++/* The instruction (icount) at which the first snapshot not yet taken was last checked. */
++uint64_t snapshots_checked = 0;
++
 +bool Hit(Trigger &t, const Location &here) {
 +	return !t.done && t.module == here.module && t.offset == here.offset && ++t.hits >= t.count;
 +}
@@ -950,7 +985,8 @@ index 0000000..1f13369
 +	/* Snapshots count after the key script, each after the previous one. */
 +	if (key_index == keys.size() && key_held == KBD_NONE)
 +		for (auto &t : snapshots) {
-+			if (t.done) continue;
++			if (t.done) continue;  /* every key released: any K is met */
++			snapshots_checked = icount;
 +			if (Hit(t, here)) { t.done = true; Snapshot(t); }
 +			break;
 +		}
@@ -959,6 +995,16 @@ index 0000000..1f13369
 +		Event("key_up", "%s", keys[key_index - 1].name.c_str());
 +		key_held = KBD_NONE;
 +		if (key_index < keys.size()) keys[key_index].hits = 0;
++	}
++	/* Snapshots with /K also count during the script, once K entries are released:
++	 * after this instruction's key release, before its key press. */
++	if (snapshots_checked != icount) {
++		const size_t released = key_index - (key_held != KBD_NONE ? 1 : 0);
++		for (auto &t : snapshots) {
++			if (t.done) continue;
++			if (t.after_keys <= released && Hit(t, here)) { t.done = true; Snapshot(t); }
++			break;
++		}
 +	}
 +	if (key_held == KBD_NONE && key_index < keys.size() && Hit(keys[key_index], here)) {
 +		auto &t = keys[key_index++];

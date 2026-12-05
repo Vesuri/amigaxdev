@@ -62,7 +62,7 @@ entry CS:IP that DOS_Execute takes from its MZ header, and needs:
 
 | Patch | Settings | Does |
 |---|---|---|
-| trace | `DOSREF_SNAPSHOTS=name@MODULE+HEX[#N],...`, `DOSREF_EXIT_AFTER`, `DOSREF_KEYS=MODULE+HEX[#N]=key,...`, `DOSREF_KEY_HOLD`, `DOSREF_BIOS_TICKS`, `DOSREF_SERVICES=1`, `DOSREF_POLLS=FILE` | attributes every paragraph to the module whose bytes the last DOS read put there (works for any loader); writes executed-instruction bitmaps (`executed-MODULE.bin`; its length, the `size` column of `modules.csv`, runs to the highest executed offset plus 16 bytes, not to the module's size: bytes past it never ran, and `residency.csv` gives what the module owns), edges, interrupt, port and VGA aggregates, code writes, file events and snapshots; input on guest-instruction visits; the service log (every software interrupt from the guest's own code with all registers and FLAGS at entry, `svc`, and return, `svc_ret`: the oracle for the runtime's services); hardware interrupts only at the translator's poll points; full EIP in 32-bit code segments |
+| trace | `DOSREF_SNAPSHOTS=name@MODULE+HEX[#N][/K],...`, `DOSREF_EXIT_AFTER`, `DOSREF_KEYS=MODULE+HEX[#N]=key,...`, `DOSREF_KEY_HOLD`, `DOSREF_BIOS_TICKS`, `DOSREF_SERVICES=1`, `DOSREF_POLLS=FILE` | attributes every paragraph to the module whose bytes the last DOS read put there (works for any loader); writes executed-instruction bitmaps (`executed-MODULE.bin`; its length, the `size` column of `modules.csv`, runs to the highest executed offset plus 16 bytes, not to the module's size: bytes past it never ran, and `residency.csv` gives what the module owns), edges, interrupt, port and VGA aggregates, code writes, file events and snapshots; input on guest-instruction visits; the service log (every software interrupt from the guest's own code with all registers and FLAGS at entry, `svc`, and return, `svc_ret`: the oracle for the runtime's services); hardware interrupts only at the translator's poll points; full EIP in 32-bit code segments |
 | mouse, key-chords, release-visits | key-script actions `mx+N`, `my-N`, `mbN`; `shift+`, `ctrl+`, `alt+` | mouse input and modifier chords on visits; releases timed by visits as well |
 | joystick, joystick-irq, joystick-irq-at | `DOSREF_JOYSTICK=1` | joystick A axes and buttons as key-script actions; gameport reads as runs (`joystick.csv`): a run ends when its access, width or value changes or a hardware interrupt is taken. Its `irq` column names the vectors taken since the previous 201h access (`08`, `08x3;09`), so the read a tick landed after is the run's offset since the last write; for the last one listed, whatever its vector (a keyboard IRQ after the tick is the last), `irq_at` is the instruction it was taken before (`MODULE+0xOFFSET`) and `irq_gap` the instructions from its entry to the run's first access, the handler included. Together they place a tick in the gap between two accesses, where the game saves or compares its tick count, when it is the last interrupt in that gap |
 | sound | `DOSREF_OPL=1`, `DOSREF_PROBES=MODULE+HEX:N=name,...` | OPL writes with emulated time; call probes with their stack words |
@@ -164,10 +164,21 @@ Patches a project adds when its game needs them:
 
 - **Trigger every input on the Nth visit of a guest instruction**, counted from the
   previous key's release: a poll site such as the game's `kbhit`, its INT 33h AX=3 mouse poll
-  or its once-per-frame call. Hold keys for a fixed number of instructions. Snapshots use
-  the same `name@MODULE+HEX#N` form, but count only once the key script has finished and the
-  last key is released, and each counts from the previous snapshot, in the order given. Alias
-  the poll sites by name (`menu`, `frame`).
+  or its once-per-frame call. Hold keys for a fixed number of instructions. Alias the poll
+  sites by name (`menu`, `frame`).
+- **Snapshots** use the same form, `name@MODULE+HEX[#N][/K]`, and are taken in the order
+  given: only the first one not yet taken counts, and only while it is eligible. Without
+  `/K` it is eligible once the whole key script has fired and no key is held. With `/K` it
+  is eligible once K entries of the script have been released, even while a later key is
+  held, and `/0` from arming; a mouse or joystick entry counts as released when it fires.
+  Use `/K` for the milestones between key presses (a question screen, then the answer
+  typed, then the result) and for those reached while a key is held. N counts visits from
+  when the snapshot becomes eligible: from the instruction after the previous snapshot,
+  or from the instruction that releases its Kth key (the same visit the next key counts
+  from; without `/K`, the instruction after the last release), whichever is later. A K
+  above the number of keys stops the run, and so does a K below the previous snapshot's
+  (without `/K`, the number of keys): a snapshot cannot count before the previous one is
+  taken, so a smaller K could never take effect.
 - Menus that poll every few fields drop short presses; a key held past the emulated
   keyboard's typematic delay repeats. While a Sound Blaster plays, a press held for 10
   polls was often lost: one game needed 100–300 polls held and about 80 between actions.
