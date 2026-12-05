@@ -1332,10 +1332,11 @@ class Program:
 
     def near_walks(self, mod: str, off: int) -> set[tuple[int, int]]:
         """Walks reachable by a near indirect transfer. An incomplete target census
-        cannot exclude a modified region in the same CS; a proved table can."""
+        cannot exclude a modified region in the same CS; a proved table, or an
+        irq-hooks.csv site (its listed targets are all it runs), can."""
         u = self.units[mod]
         sw, tr = self.indirect.get((mod, off), ([], []))
-        if sw:
+        if sw or (mod, off) in self.irq_hooks:
             return {r for m, o in sw + tr if m == mod and (r := self.region(m, o))}
         return {(lo, hi) for m, lo, hi in list(self.smc_forms) + list(self.smc_cells)
                 if m == mod and u.segment(lo) == u.segment(hi) == u.cs[off]}

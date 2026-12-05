@@ -14,7 +14,8 @@ instruction are partitioned by SP, BP and DS (and the counter of a leaf loop cou
 below UNROLL, which runs unrolled), joined within a partition, widened at loop heads
 to the compare constants nearby (thresholds) after WIDEN changes. Branches narrow
 both compared operands (registers, stack slots, memory facts, the slot a register
-was just loaded from; constants or bounded values). REP MOVS/STOS is one access over
+was just loaded from; constants or bounded values), and JZ/JNZ/JS/JNS after
+DEC/INC/ADD/SUB/AND/OR/XOR/NEG of a register its new value against 0. REP MOVS/STOS is one access over
 the bytes any count in CX moves. Segment classes: a load-relative link paragraph
 (four hex digits; the drivers' at emit.DRIVER_SEG), `abs:XXXX` an absolute paragraph
 (the BIOS tick the BIOS chain runs, rt_bios_int08; segment 0, the EMS resolver's
@@ -61,13 +62,16 @@ straight-line code the emitter runs under rt_irq_hold (Proof.held, irq-hold.csv)
 no compute row may contain a sync access, else Violation; main writes of bounded
 variables are checked by the monitor whenever a handler reads them.
 Output build/gen/irq-footprint.csv: kind (mem, port, if, hook, runtime, exit, extent,
-stack, save, stale, sync), class, first, last, access, where.
+stack, save, dead, stale, sync), class, first, last, access, where.
 
 Also: the runtime's port answers (PORT_IN, irq-ports.csv), listed vectors through
 segment 0 (IVT, irq-ivt.csv), flags of interrupted state an error only where read, a computed paragraph in a
 segment register an error only where used, constant-address stores that set memory
 facts, and private stacks (STACKS, irq-stacks.csv) with the interrupted SS:SP saved in module memory
-(SAVE; `save` rows, whose bytes host lockstep does not compare).
+(SAVE; `save` rows, whose bytes host lockstep does not compare), and stores of interrupted
+state that annotations/irq-dead-stores.csv lists, each into its span, which only its listed
+readers read (`dead` rows: lockstep masks the span; a host monitor fails a listed read of
+bytes a listed store wrote last).
 """
 
 from __future__ import annotations
@@ -259,6 +263,27 @@ def seg_rows(rows, cls, a, b):
     return None
 
 
+def dead_stores() -> dict[tuple[str, int], tuple[tuple[str, int, int], frozenset]]:
+    """annotations/irq-dead-stores.csv: (module, offset) -> ((class, first, last),
+    readers): a handler store of interrupted state to a span no reader takes while it
+    holds that value (dead on every route, but timing-dependent). The proof accepts it
+    when every store there stays in the span, and fails any read of the span by a
+    site not in `readers` (handler or main code); `dead` footprint rows name the span
+    (lockstep masks it) and the stores and readers (a host monitor fails a listed
+    read whose bytes a listed store wrote last)."""
+    out = {}
+    for r in image.rows("irq-dead-stores.csv"):
+        readers = set()
+        for t in r["readers"].replace("/", " ").split():
+            mod, _, off = t.partition("+")
+            if not mod or not re.fullmatch(r"(0x)?[0-9A-Fa-f]+", off):
+                raise Violation(f"irq-dead-stores.csv: reader {t!r} is no MODULE+OFFSET")
+            readers.add(site((mod, int(off, 16))))
+        out[(r["module"], int(r["offset"], 16))] = (
+            (r["class"], int(r["first"], 16), int(r["last"], 16)), frozenset(readers))
+    return out
+
+
 def stale() -> dict[tuple[str, int], tuple[int, int, int]]:
     """annotations/irq-stale.csv: (module, offset) -> (width, lo, hi): a read of a private stack
     word the handler's path may not have written (an earlier handler run's word: the
@@ -437,17 +462,23 @@ def traced_far(prog, n) -> list:
 
 
 def hooks() -> dict[tuple[str, int], list[tuple[str, int]]]:
-    """irq-hooks.csv: indirect calls the handler reaches -> their traced targets
-    (indirect.csv). The generated call stops on any other target (emit.py)."""
-    traced = {(r["module"], int(r["offset"], 16)): [
-        (t.split("+")[0], int(t.split("+")[1], 16)) for t in r["traced_targets"].split() if t != "(isr)"]
-        for r in image.rows("indirect.csv")}
+    """irq-hooks.csv: indirect calls the handler reaches -> the targets the generated
+    call dispatches to (indirect.csv's switch and traced targets, as emit.py reads
+    them); it stops on any other (emit.py), so the proof follows exactly these."""
+    def targets(r):
+        # emit.py's parse: "(isr)" marks the target before it as an interrupt handler
+        # the trace entered there, not a target of the site
+        ts = [t for col in ("switch_targets", "traced_targets") for t in r[col].split()]
+        return list(dict.fromkeys((t.split("+")[0], int(t.split("+")[1], 16))
+                                  for k, t in enumerate(ts)
+                                  if t != "(isr)" and ts[k + 1:k + 2] != ["(isr)"]))
+    listed = {(r["module"], int(r["offset"], 16)): targets(r) for r in image.rows("indirect.csv")}
     out = {}
     for r in image.rows("irq-hooks.csv"):
         n = (r["module"], int(r["offset"], 16))
-        if not traced.get(n):
-            raise Violation(f"irq-hooks.csv: {site(n)} has no traced targets in indirect.csv")
-        out[n] = traced[n]
+        if not listed.get(n):
+            raise Violation(f"irq-hooks.csv: {site(n)} has no targets in indirect.csv")
+        out[n] = listed[n]
     return out
 
 
@@ -683,6 +714,7 @@ class Footprint:
     clamped: dict = field(default_factory=lambda: defaultdict(set))   # class -> sites (extents)
     pointers: dict = field(default_factory=lambda: defaultdict(set))  # (cls, var) -> far targets
     saves: dict = field(default_factory=lambda: defaultdict(set))     # (cls, lo, hi) -> save sites
+    dead: dict = field(default_factory=lambda: defaultdict(set))      # (cls, lo, hi) -> dead stores
     kept: dict = field(default_factory=lambda: defaultdict(set))      # (cls, lo, hi) -> return sites
     stale: dict = field(default_factory=dict)                         # site -> (w, lo, hi)
     body: set = field(default_factory=set)                            # handler-body instructions
@@ -807,6 +839,7 @@ class Handler:
         self.fp = Footprint()
         self.stops = stops()
         self.hooks = hooks()
+        self.dead = dead_stores()
         self.far = {}
         self._th = {}
 
@@ -1196,7 +1229,7 @@ class Handler:
                         if ip is not None:          # a known target
                             one = (mod, u.off_of(u.cs[off], ip))
                             if one not in targets:
-                                self.err(n, f"calls {site(one)}, not a traced target")
+                                self.err(n, f"calls {site(one)}, not a target indirect.csv lists")
                                 continue
                             targets = [one]
                         for tt in targets:
@@ -1280,7 +1313,7 @@ class Handler:
 
     # -- branch narrowing ---------------------------------------------------------
     NEG = {"e": "ne", "ne": "e", "b": "ae", "ae": "b", "be": "a", "a": "be",
-           "l": "ge", "ge": "l", "le": "g", "g": "le"}
+           "l": "ge", "ge": "l", "le": "g", "g": "le", "s": "ns", "ns": "s"}
 
     def preds_ok(self, n):
         """n is entered only by falling through from the instruction before it."""
@@ -1338,6 +1371,12 @@ class Handler:
         if j.op in ("test", "or", "and") and j.operands[0] == j.operands[1] and \
                 cc in ("e", "ne", "l", "ge", "le", "g", "s", "ns"):
             a, b = j.operands[0], Imm(0, j.operands[0].width)    # the value against 0
+            cc = {"s": "l", "ns": "ge"}.get(cc, cc)
+        elif j.op in ("dec", "inc", "add", "sub", "and", "or", "xor", "neg") and \
+                isinstance(j.operands[0], Reg) and cc in ("e", "ne", "s", "ns"):
+            # ZF and SF of a register's new value: the value against 0 (`dec bx; js`
+            # leaves a loop with BX >= 0 on its fall-through)
+            a, b = j.operands[0], Imm(0, j.operands[0].width)
             cc = {"s": "l", "ns": "ge"}.get(cc, cc)
         elif j.op == "cmp":
             a, b = j.operands
@@ -1710,7 +1749,15 @@ class Handler:
                     p.slots[save_key(cls, a, w)] = (w, val)
                     self.fp.saves[(cls, a, a + size - 1)].add(site(n))
                     continue
-                if val is not None and val[0] in TAINT + ("sp",):
+                dead = self.dead.get(n)
+                if dead is not None:    # irq-dead-stores.csv: every store there stays in its span
+                    (dc, d0, d1), _ = dead
+                    if cls != dc or len(seg[1]) != 1 or not all(d0 <= x and y <= d1 for x, y in cpieces):
+                        self.err(n, f"stores to {cls}:{a:04X}..{b:04X}, outside its irq-dead-stores.csv "
+                                    f"span {dc}:{d0:04X}..{d1:04X}")
+                    elif val is not None and val[0] in TAINT:
+                        self.fp.dead[(dc, d0, d1)].add(site(n))
+                elif val is not None and val[0] in TAINT + ("sp",):
                     self.err(n, f"stores {val} (interrupted state) to {cls}")
                 for (bc, bv, bw), (blo, bhi, last) in self.bounds.items():
                     if bc == cls and bv <= b and a <= last + bw // 8 - 1:
@@ -2764,7 +2811,7 @@ def merge(fps) -> Footprint:
     """One footprint for the handler set (the monitor checks every handler against it)."""
     out = Footprint()
     for fp in fps:
-        for name in ("mem", "ports", "ifs", "hooks", "exits", "runtime", "clamped", "pointers", "saves", "kept"):
+        for name in ("mem", "ports", "ifs", "hooks", "exits", "runtime", "clamped", "pointers", "saves", "dead", "kept"):
             for k, v in getattr(fp, name).items():
                 getattr(out, name)[k] |= v
         out.stale.update(fp.stale)
@@ -2843,6 +2890,23 @@ class Proof:
                 if c == cls and k == "w" and a <= hi and lo <= b and by - sites:
                     self.errors.append(f"{cls}:{lo:04X}..{hi:04X} holds a save ({' '.join(sorted(sites))}) "
                                        f"and {' '.join(sorted(by - sites))} write it too")
+        self.dead = {}      # irq-dead-stores.csv: span -> (stores, readers)
+        for n, (span, readers) in sorted(dead_stores().items()):
+            stores, rd = self.dead.setdefault(span, (set(), set()))
+            stores.add(site(n))
+            rd |= readers
+            if site(n) not in self.fp.dead.get(span, ()):
+                self.errors.append(f"irq-dead-stores.csv: {site(n)} stores no interrupted state "
+                                   f"to {span[0]}:{span[1]:04X}..{span[2]:04X}")
+        self.dead_read = defaultdict(set)   # span -> the sites seen reading it
+        for (cls, lo, hi), (stores, readers) in self.dead.items():
+            for (c, a, b, k), by in self.fp.mem.items():
+                if c == cls and k == "r" and a <= hi and lo <= b:
+                    self.dead_read[(cls, lo, hi)] |= by
+                    if by - readers:
+                        self.errors.append(f"{' '.join(sorted(by - readers))}: reads {cls}:{a:04X}..{b:04X}, "
+                                           f"the dead-store span {cls}:{lo:04X}..{hi:04X} "
+                                           f"(irq-dead-stores.csv), not a listed reader")
         body = {site(n) for n in self.fp.body}
         for (cls, lo, hi), sites in self.fp.kept.items():    # facts kept across calls (irq_kept_facts)
             for (c, a, b, k), by in self.fp.mem.items():
@@ -2918,9 +2982,30 @@ class Proof:
                 self.counts[min(found, key=RANK.index)] += 1
         for n in declared:
             self.errors.append(f"irq-sync.csv: {site(n)} is not reached")
+        self.check_dead()
         self.check_atomic()
         self.check_rows()
         self.check_bounds()
+
+    def check_dead(self):
+        """irq-dead-stores.csv spans in main code: a constant-address read meeting one is
+        a listed reader, else an error (an indexed one's address is the monitor's to
+        check, as for every indexed sync access: it fails any read of bytes a listed
+        store wrote last); and every listed reader reads its span."""
+        for n, cls, lo, hi, kind, _w in self.sync:
+            for (dc, d0, d1), (stores, readers) in self.dead.items():
+                if cls != dc or "r" not in kind or not (lo <= d1 and d0 <= hi):
+                    continue
+                if site(n) in readers:
+                    self.dead_read[(dc, d0, d1)].add(site(n))
+                elif not any(m.base or m.index for m, _k in accesses(self.prog.node_insn(n))):
+                    self.errors.append(f"{site(n)}: reads {cls}:{lo:04X}..{hi:04X}, the dead-store "
+                                       f"span {dc}:{d0:04X}..{d1:04X} (irq-dead-stores.csv), "
+                                       f"not a listed reader")
+        for span, (stores, readers) in sorted(self.dead.items()):
+            for r in sorted(readers - self.dead_read[span]):
+                self.errors.append(f"irq-dead-stores.csv: reader {r} does not read "
+                                   f"{span[0]}:{span[1]:04X}..{span[2]:04X}")
 
     def meets(self, lo, hi, spans):
         return [s for s in spans if s[0] <= hi and lo <= s[1]]
@@ -3137,6 +3222,11 @@ class Proof:
         out.append(f"stack,K,-0x{fp.depth:x},-0x1,rw,{' '.join(site(e) for e in sorted(self.entries))}")
         for (cls, lo, hi), sites in sorted(fp.saves.items()):     # the interrupted SS or SP
             out.append(f"save,{cls},0x{lo:04x},0x{hi:04x},w,{' '.join(sorted(sites))}")
+        for (cls, lo, hi), (stores, readers) in sorted(self.dead.items()):
+            # irq-dead-stores.csv: interrupted state no reader takes (lockstep masks the
+            # span; a host monitor fails a reader whose bytes a store wrote last)
+            out.append(f"dead,{cls},0x{lo:04x},0x{hi:04x},w,{' '.join(sorted(stores))}")
+            out.append(f"dead,{cls},0x{lo:04x},0x{hi:04x},r,{' '.join(sorted(readers))}")
         for at, (w, lo, hi) in sorted(fp.stale.items()):     # stale private stack words
             out.append(f"stale,{w},0x{lo:04x},0x{hi:04x},r,{at}")
         for v, sites in sorted(fp.ifs.items(), key=str):

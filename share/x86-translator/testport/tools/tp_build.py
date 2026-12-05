@@ -8,7 +8,8 @@ Layout (image offsets; link paragraph = offset / 16):
 - 0100h code segment 0010: a far routine;
 - 0200h data segment 0020 (DSEG): the tick count (+0), the last scan code (+2), the far
   routine's counter (+4), the exit routine's offset (+6), the key tick's offset (+8),
-  the key tick's copy of the scan code (+0Ah);
+  the key tick's copy of the scan code (+0Ah), the key clear's port byte (+0Ch), its dead slot (+0Eh) and its loops' bytes
+  (+20h..24h, +28h..2Ch);
 - 0300h stack segment 0030, 256 bytes.
 
 The program installs its INT 08h (IRQ0) and INT 09h handlers with INT 21h AH=25h, sets
@@ -20,7 +21,15 @@ routine is in noreturn.csv), a padding byte (B8h: as code, `mov ax,imm16` over t
 start), then a far routine entered at the next offset (an entries.csv seed), the
 exit routine, and the key tick: the INT 09h handler calls it through the word at
 DSEG:0008 (`call word ptr [8]`, irq-hooks.csv; indirect.csv's one traced target), and
-it stores the scan code at DSEG:000A, a handler write the footprint shows.
+it stores the scan code at DSEG:000A, a handler write the footprint shows; then the key
+clear, the site's switch target that the trace never takes: the generated call
+dispatches to it, so the proof follows it too (it reads port 61h and stores DSEG:000C),
+then it stores AL at DSEG:000E and reads it back before it stores the interrupted DI
+there, a store irq-dead-stores.csv accepts: its one reader reads only bytes written
+after it on the same path (the host monitor's rule).
+Then two loops over BX = 2, 1, 0 store AL at DSEG:0020+2*BX and DSEG:0028+2*BX, one
+continuing on `dec bx; jns`, one leaving on `dec bx; js`: the proof's branch narrowing
+bounds BX on those edges, so the footprint rows are exactly 0020..0024 and 0028..002C.
 """
 
 from __future__ import annotations
@@ -138,6 +147,29 @@ def main_code() -> Asm:
     a.raw(0xF4)                                 # hlt (not reached)
     a.at("keytick")                             # the key tick, called through DSEG:0008
     a.raw(0xA2, 0x0A, 0x00)                     # mov [0Ah],al: the last scan code again
+    a.raw(0xC3)                                 # ret
+    a.at("keyclear")                            # a switch target only (indirect.csv)
+    a.raw(0xE4, 0x61)                           # in al,61h
+    a.raw(0xA2, 0x0C, 0x00)                     # mov [0Ch],al
+    a.raw(0xA2, 0x0E, 0x00)                     # mov [0Eh],al
+    a.raw(0xA0, 0x0E, 0x00)                     # mov al,[0Eh]: the dead slot's reader
+    a.raw(0x89, 0x3E, 0x0E, 0x00)               # mov [0Eh],di: the interrupted DI (irq-dead-stores.csv)
+    a.raw(0x53, 0x56)                           # push bx; push si
+    a.raw(0xBB, 0x02, 0x00)                     # mov bx,2
+    a.at("jnsloop")                             # BX 2, 1, 0: `dec bx; jns` bounds it
+    a.raw(0x8B, 0xF3, 0xD1, 0xE6)               # mov si,bx; shl si,1
+    a.raw(0x88, 0x44, 0x20)                     # mov [si+20h],al: DSEG:0020..0024
+    a.raw(0x4B)                                 # dec bx
+    a.rel8(0x79, "jnsloop")                     # jns
+    a.raw(0xBB, 0x02, 0x00)                     # mov bx,2
+    a.at("jsloop")                              # the same, leaving by `dec bx; js`
+    a.raw(0x8B, 0xF3, 0xD1, 0xE6)               # mov si,bx; shl si,1
+    a.raw(0x88, 0x44, 0x28)                     # mov [si+28h],al: DSEG:0028..002C
+    a.raw(0x4B)                                 # dec bx
+    a.rel8(0x78, "jsdone")                      # js
+    a.rel8(0xEB, "jsloop")                      # jmp
+    a.at("jsdone")
+    a.raw(0x5E, 0x5B)                           # pop si; pop bx
     a.raw(0xC3)                                 # ret
     return a
 

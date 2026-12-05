@@ -95,6 +95,12 @@ def check_outputs(work: Path) -> list[str]:
     for want in ("mem,0020,0x0000,0x0001,r,TP.EXE+00056",     # the timer's inc word [0]
                  "mem,0020,0x0000,0x0002,w,",                  # ... and the scan code store
                  "mem,0020,0x000a,0x000a,w,TP.EXE+00089",     # the hooked key tick's store
+                 "mem,0020,0x000c,0x000c,w,TP.EXE+0008F",     # ... its switch target's store
+                 "port,system,0x061,0x061,r,TP.EXE+0008D",    # ... and port read (untraced)
+                 "mem,0020,0x0020,0x0024,w,TP.EXE+000A5",     # ... its `dec bx; jns` loop's stores
+                 "mem,0020,0x0028,0x002c,w,TP.EXE+000B2",     # ... and its `dec bx; js` loop's
+                 "dead,0020,0x000e,0x000f,w,TP.EXE+00098",    # ... its dead store (irq-dead-stores.csv)
+                 "dead,0020,0x000e,0x000f,r,TP.EXE+00095",    # ... and the slot's reader
                  "port,PIC,0x020,0x020,w,TP.EXE+0005C TP.EXE+00073",
                  "port,keyboard,0x060,0x060,r,TP.EXE+00068",
                  "exit,iret,,,,TP.EXE+00060 TP.EXE+00077"):
@@ -440,6 +446,14 @@ def main(argv: list[str]) -> int:
             bad += [f"other variants: {x}" for x in diffs]
             print(f"other variants: {len(SEEDS)} blocks, {cases} cases")
         bad += cache_checks(base)
+        # a plant that leaves generation running: the proof's narrowing on the wrong
+        # edge of JS/JNS must fail the footprint check of the key clear's loop rows
+        w = export(base, "plant-narrowjs", "narrowjs")
+        r = gen(w, "narrowjs")
+        loops = [x for x in check_outputs(w) if "0x0020,0x0024" in x or "0x0028,0x002c" in x]
+        if len(loops) != 2:
+            bad.append(f"plant narrowjs: the footprint check did not fail on both loop rows "
+                       f"(rc {r.returncode}, {loops})")
         # plants that must stop generation
         for name, plant, want in (("push186", "push186", "80186 form under the 8086 CPU option"),
                                   ("noversion", "noversion", "port.VERSION"),
@@ -449,6 +463,10 @@ def main(argv: list[str]) -> int:
                                   ("plink", "plink", "implemented by lineage_b"),
                                   ("noreturn", "noreturn", "start inside"),
                                   ("nohook", "nohook", "indirect call"),
+                                  ("hookport", "hookport", "not in PORTS"),
+                                  ("nodead", "nodead", "(interrupted state) to 0020"),
+                                  ("deadreader", "deadreader", "not a listed reader"),
+                                  ("deadspan", "deadspan", "outside its irq-dead-stores.csv span"),
                                   ("noannotation", "", "a required annotation file is missing"),
                                   ("nowriters", "", "no column 'writers' (its columns: module, first, last, kind, form)")):
             w = export(base, f"plant-{name}", plant)

@@ -1,0 +1,2 @@
+module,offset,class,first,last,readers,reason
+TP.EXE,0x00098,0020,0x000e,0x000f,TP.EXE+0x00095,"the key clear's store of the interrupted DI (tools/tp_build.py): its one reader reads the slot after the AL store before it"

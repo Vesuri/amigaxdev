@@ -128,17 +128,20 @@ class Violation(Exception):
 
 
 def hooks() -> dict[tuple[str, int], list[tuple[str, int]]]:
-    """irq-hooks.csv: indirect calls the handler reaches -> their traced targets
-    (indirect.csv). The generated call stops on any other target (emit.py)."""
-    traced = {(r["module"], int(r["offset"], 16)): [
-        (t.split("+")[0], int(t.split("+")[1], 16)) for t in r["traced_targets"].split() if t != "(isr)"]
-        for r in image.rows("indirect.csv")}
+    """irq-hooks.csv: indirect calls the handler reaches -> the targets the generated
+    call dispatches to (indirect.csv's switch and traced targets, as emit.py reads
+    them); it stops on any other (emit.py), so the proof follows exactly these."""
+    def targets(r):
+        return list(dict.fromkeys((t.split("+")[0], int(t.split("+")[1], 16))
+                                  for col in ("switch_targets", "traced_targets")
+                                  for t in r[col].split() if t != "(isr)"))
+    listed = {(r["module"], int(r["offset"], 16)): targets(r) for r in image.rows("indirect.csv")}
     out = {}
     for r in image.rows("irq-hooks.csv"):
         n = (r["module"], int(r["offset"], 16))
-        if not traced.get(n):
-            raise Violation(f"irq-hooks.csv: {site(n)} has no traced targets in indirect.csv")
-        out[n] = traced[n]
+        if not listed.get(n):
+            raise Violation(f"irq-hooks.csv: {site(n)} has no targets in indirect.csv")
+        out[n] = listed[n]
     return out
 
 
@@ -573,7 +576,7 @@ class Handler:
                     if ip is not None:         # a known target (a CONST_TABLES word)
                         one = (mod, u.off_of(u.cs[off], ip, off))
                         if one not in targets:
-                            self.err(n, f"calls {site(one)}, not a traced target")
+                            self.err(n, f"calls {site(one)}, not a target indirect.csv lists")
                             continue
                         targets = [one]
                 elif kind == "call":
