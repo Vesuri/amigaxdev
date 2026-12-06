@@ -434,7 +434,8 @@ ALIGN_PROFILES = [
 
 
 def check_align(tree: Path, work: Path) -> str | None:
-    """align: the RT_ALIGNED statics long-aligned in the example port's m68k objects."""
+    """align: the RT_ALIGNED statics long-aligned in the example port's m68k objects, which
+    compile with -Wall -Wextra -Werror as a port's Amiga build does."""
     if not Path(M68K_CC).is_file():
         return None
     bad = []
@@ -452,7 +453,8 @@ def check_align(tree: Path, work: Path) -> str | None:
         aligns = {}
         for k, port in enumerate(ports):
             o = work / f"align-{tree.name}-{c.stem}-{k}.o"
-            r = run([M68K_CC, "-m68020", "-O2", "-ffreestanding", "-nostdlib", "-fdata-sections", "-c",
+            r = run([M68K_CC, "-m68020", "-O2", "-ffreestanding", "-nostdlib", "-fdata-sections",
+                     "-Wall", "-Wextra", "-Werror", "-c",
                      f"-I{port}", f"-I{tree}", str(c), "-o", str(o)])
             if r.returncode:
                 return f"align: {c.name} does not compile for the 68020: {r.stderr.strip().splitlines()[0]}"

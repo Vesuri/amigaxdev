@@ -840,7 +840,7 @@ static void present_rows(void)
 #if RT_DEV_VGA
     if (start_moved) {
         start_moved = 0;            /* every row marked (rt_video_start_moved) */
-    } else if (shown && START4()) {
+    } else if (shown && rt_vga_regs.start != 0) {
         shift_marks(START4());
     }
 #endif
