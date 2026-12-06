@@ -144,6 +144,21 @@ def refuse_originals(files, original_hashes):
             raise SystemExit('refusing to package original game data: ' + name)
 
 
+def symbol_names(table):
+    """The defined symbols of an `objdump -t` table: each line is the address, the
+    7-character flags (blank for an assembler-defined global: `g       .bss`), the
+    section, a tab, the size and the name; *UND* ones are left out."""
+    names = set()
+    for line in table.splitlines():
+        left, tab, right = line.partition('\t')
+        fields, rest = left.split(), right.split(None, 1)
+        if not tab or len(fields) < 2 or len(rest) != 2 or fields[-1] == '*UND*' or \
+                not re.fullmatch(r'[0-9a-fA-F]+', fields[0]):
+            continue
+        names.add(rest[1].strip())
+    return names
+
+
 def audit_executable(elf, packaged, convert, *, diagnostic_patterns, runtime_symbols,
                      verification=False, objdump='m68k-amiga-elf-objdump'):
     """Audit symbols and bind that audit to the executable actually extracted.
@@ -158,8 +173,7 @@ def audit_executable(elf, packaged, convert, *, diagnostic_patterns, runtime_sym
     if not diagnostic_patterns or not runtime_symbols:
         raise ValueError('explicit diagnostic and runtime guard policies are required')
     table = subprocess.check_output([objdump, '-t', str(elf)], text=True)
-    names = {line.split()[-1] for line in table.splitlines()
-             if len(line.split()) >= 6 and '*UND*' not in line}
+    names = symbol_names(table)
     missing = set(runtime_symbols) - names
     if missing:
         raise ValueError('missing runtime guards: ' + ', '.join(sorted(missing)))

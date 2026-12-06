@@ -54,8 +54,8 @@ class Release(unittest.TestCase):
             exe = Path(temp) / 'Game'; exe.write_bytes(b'\0\0\x03\xf3authored')
             data = exe.read_bytes()
             policy = dict(diagnostic_patterns=['runtime_sha', 'trace_counter'], runtime_symbols=['reject_bad_extent'])
-            base = '00000001 g F .text 00000010 reject_bad_extent\n'
-            diag = '00000002 g F .text 00000010 runtime_sha\n00000003 g O .bss 00000004 trace_counter\n'
+            base = '00000001 g     F .text\t00000010 reject_bad_extent\n'
+            diag = '00000002 g     F .text\t00000010 runtime_sha\n00000003 g     O .bss\t00000004 trace_counter\n'
             for verify, symbols in ((False, base), (True, base + diag)):
                 with patch.object(release.subprocess, 'check_output', return_value=symbols):
                     release.audit_executable('Game.elf', exe, lambda elf: data, verification=verify, **policy)
@@ -68,6 +68,14 @@ class Release(unittest.TestCase):
             with patch.object(release.subprocess, 'check_output', return_value=diag):
                 with self.assertRaisesRegex(ValueError, 'runtime guards'):
                     release.audit_executable('Game.elf', exe, lambda elf: data, verification=True, **policy)
+
+    def test_symbol_names(self):
+        table = ('\nGame.elf:     file format elf32-m68k\n\nSYMBOL TABLE:\n'
+                 '00000000 l    d  .text\t00000000 .text\n'
+                 '0006ac44 g       .bss\t00000000 rt_stop\n'       # assembler-defined: no type flag
+                 '00012640 g     F .text\t00000010 rt_run\n'
+                 '00000000         *UND*\t00000000 extern_only\n')
+        self.assertEqual(release.symbol_names(table), {'.text', 'rt_stop', 'rt_run'})
 
 
 if __name__ == '__main__': unittest.main()
