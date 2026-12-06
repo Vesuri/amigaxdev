@@ -89,7 +89,7 @@ static void opl_timers(uint8_t v)
 
 static uint8_t opl_status(void)
 {
-    uint8_t v = 0x06;
+    uint8_t v = RT_OPL_STATUS_LOW;
     for (int k = 0; k < 2; ++k) {
         if (opl_enabled[k] && !opl_masked[k]) {
             opl_overflow[k] = 1;

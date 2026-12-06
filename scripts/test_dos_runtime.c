@@ -575,7 +575,7 @@ static void test_opl(void)
     rt_opl[2] = 0xff;
     opl4(0x21);                 /* timer 1 started, unmasked */
     CHECK_EQ(in8(0x388) & 0xe0, 0xc0);
-    CHECK_EQ(in8(0x388) & 0x06, 0x06);
+    CHECK_EQ(in8(0x388) & 0x1f, RT_OPL_STATUS_LOW);   /* an OPL2's 06h by default */
     opl4(0x60);
     opl4(0x80);
     CHECK_EQ(in8(0x388) & 0xe0, 0x00);
@@ -1561,7 +1561,14 @@ static void test_unlatched(void)
     /* Channel 2's gate on (61h bit 0) stops where it is set. */
     CHECK_EQ(in8(0x61) & 0x21, 0x20);
     STOPS(out8(0x61, 0x01));
-    puts("unlatched: live count lo/hi alternating, a latch wins and shares the flip-flop, the gate stops");
+    /* This build's OPL3 status (RT_OPL_STATUS_LOW 00h): the timer flags alone. */
+    start();
+    CHECK_EQ(in8(RT_OPL_BASE), 0x00);
+    rt_opl[2] = 0xff;
+    opl4(0x21);
+    CHECK_EQ(in8(RT_OPL_BASE), 0xc0);
+    puts("unlatched: live count lo/hi alternating, a latch wins and shares the flip-flop, the gate stops; "
+         "an OPL3's status without low bits");
 }
 #endif
 

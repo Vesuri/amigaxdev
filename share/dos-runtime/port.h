@@ -615,7 +615,9 @@
  * RT_OVERLAY_RECORD_BYTES, RT_OVERLAY_RESIDENT(a)
  *                          with RT_OVERLAYS_PLINK: the overlay records' size and the resident
  *                          flag of the record at linear a; default 16 bytes, the flags word's
- *                          bit 15 (rd16(a) & 8000h) */
+ *                          bit 15 (rd16(a) & 8000h)
+ * RT_OPL_STATUS_LOW        with RT_DEV_OPL_TIMERS: the status port's bits 0-6 under the
+ *                          timer flags; default 06h (an OPL2), 00h for an OPL3 */
 #ifndef RT_FILE_READ_HOOK
 #define RT_FILE_READ_HOOK(p, n) ((void)0)
 #endif
@@ -630,6 +632,9 @@
 #endif
 #ifndef RT_OVERLAY_RESIDENT
 #define RT_OVERLAY_RESIDENT(a) (rd16(a) & 0x8000)
+#endif
+#ifndef RT_OPL_STATUS_LOW
+#define RT_OPL_STATUS_LOW 0x06
 #endif
 
 #if RT_POINTER_SPRITE && (!defined(RT_POINTER_TRANSPARENT) || !defined(RT_POINTER_FILL) || \

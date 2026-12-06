@@ -240,15 +240,17 @@ EMS_CONSTANTS = ["#define RT_EMS_PAGES 0x0040u", "#define RT_EMS_DRIVER_SEG 0xc4
 EMS = {"RT_EMS": "1", "RT_DOS_EMM_DEVICE": "1"}
 # An EXEPACK root over the example (the fifth build's profile).
 EXEPACK = {"RT_EXEC_EXEPACK": "1"}
-# Counter reads without a latch over the example (the sixth build's profile).
+# Counter reads without a latch over the example (the sixth build's profile), and an OPL3's
+# status port (no low bits).
 UNLATCHED = {"RT_PIT_UNLATCHED": "1"}
+UNLATCHED_CONSTANTS = ["#define RT_OPL_STATUS_LOW 0x00"]
 # The segment window's frames (RT_VRAM_WINDOW: no graphics driver) over the example.
 VRAM_WINDOW = {"RT_VRAM_WINDOW": "1", "RT_VRAM_STRAY_AT": "0", "RT_PRESENT_WINDOW": "1", "RT_FRAME_MOUSE_POLL": "1",
           "RT_FRAME_DRAWN": "0", "RT_FRAME_UNFLIPPED_FIELDS": "0", "RT_PALETTE_ROWS": "0"}
 # The profile (overrides, appended lines) of each test's build.
 PROFILE_OF = dict([(t, (EGA, [])) for t in TESTS_EGA] + [(t, (DSP, [])) for t in TESTS_DSP] +
                   [(t, (EMS, EMS_CONSTANTS)) for t in TESTS_EMS] + [(t, (EXEPACK, [])) for t in TESTS_EXEPACK] +
-                  [(t, (UNLATCHED, [])) for t in TESTS_UNLATCHED])
+                  [(t, (UNLATCHED, UNLATCHED_CONSTANTS)) for t in TESTS_UNLATCHED])
 VARIANTS = [
     ("example", [], {}, [], True),
     ("the main build's: the handlers' segment apart from the parent PSP", [], MAIN, [], True),
@@ -557,7 +559,7 @@ def main(argv: list[str]) -> int:
             failed.append(f"the EXEPACK build lists {listed}, the script {list(TESTS + TESTS_EXEPACK)}")
         unlatched_port = work / "unlatched-port"
         shutil.copytree(TREE / "example-port", unlatched_port)
-        (unlatched_port / "port_config.h").write_text(port_config(UNLATCHED, []))
+        (unlatched_port / "port_config.h").write_text(port_config(UNLATCHED, UNLATCHED_CONSTANTS))
         unlatched_binary = work / "t-unlatched"
         err = build(TREE, unlatched_binary, unlatched_port)
         if err:

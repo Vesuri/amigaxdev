@@ -289,6 +289,7 @@ Optional C hooks, defined in `port_config.h` (`port.h` gives the defaults):
 | `RT_PIT_LATCH_COUNT(ch)` | a latched PIT count; with `RT_PIT_UNLATCHED` also the count an unlatched read takes its byte from | `plat_pit_count(ch)` |
 | `RT_COMMAND_TAIL_HOOK(t)` | *with RT_COMMAND_TAIL*: adjusts the port's `command_tail` `t` at start, before the PSP takes it (arguments from the platform's choices) | nothing |
 | `RT_OVERLAY_RECORD_BYTES`, `RT_OVERLAY_RESIDENT(a)` | *with RT_OVERLAYS_PLINK*: the overlay records' size, and the resident flag of the record at linear `a` | 16 bytes; `rd16(a) & 8000h` (the flags word's bit 15) |
+| `RT_OPL_STATUS_LOW` | *with RT_DEV_OPL_TIMERS*: the status port's low bits under the timer flags, as the reference's chip reads | `06h` (an OPL2); `00h` for an OPL3 |
 
 `platform.h` includes `port.h`: with `RT_DOS_FIND_DIRS`, `plat_file_info` has an `attr`
 field; with `RT_DOS_DIR_ENTRIES`, `plat_dir_names` ends a directory's name with `/` and
