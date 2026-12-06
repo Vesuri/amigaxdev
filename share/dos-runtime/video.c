@@ -82,6 +82,7 @@ static const uint8_t default_palette[248 * 3] = {
 #define BDA_PAGE_SIZE 0x44c
 #define BDA_PAGE_OFF  0x44e
 #define BDA_CURSOR    0x450
+#define BDA_CURSOR_SHAPE 0x460
 #define BDA_PAGE      0x462
 #define BDA_ROWS      0x484
 #define BDA_CHAR_H    0x485
@@ -98,6 +99,9 @@ static void bda_mode(uint8_t mode, uint16_t columns, uint16_t page_size, uint16_
     wr8(BDA_PAGE, 0);
     wr8(BDA_ROWS, 24);
     wr16(BDA_CHAR_H, char_h);
+#if RT_VIDEO_CURSOR_READ
+    wr16(BDA_CURSOR_SHAPE, 0x0607);     /* the reference's mode set: lines 6-7 */
+#endif
 }
 
 #if RT_DEV_EGA
@@ -1153,6 +1157,16 @@ void rt_int10(void)
         }
 #endif
         break;
+#if RT_VIDEO_CURSOR_READ
+    case 0x03:  /* cursor position (BH's page, 0450h) and shape (0460h) from the BIOS data
+                 * area: text output is not modelled and does not move it */
+        if (rt_r.bx >> 8 > 7) {
+            rt_unsupported("video BIOS cursor read of a page above 7", 0x10, 0, 0);
+        }
+        rt_r.dx = rd16(BDA_CURSOR + 2u * (rt_r.bx >> 8));
+        rt_r.cx = rd16(BDA_CURSOR_SHAPE);
+        break;
+#endif
 #if RT_VIDEO_CHAR_READ
     case 0x08:  /* character and attribute at the cursor: text memory is not
                  * modelled; the reference's text screen is blank there (0720h) */

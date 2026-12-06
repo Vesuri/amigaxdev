@@ -110,6 +110,7 @@
 #define RT_PRESENT_PATCH 0
 #define RT_PALETTE_ROWS 1          /* rows stored before a palette change shown first */
 #define RT_VIDEO_CHAR_READ 1
+#define RT_VIDEO_CURSOR_READ 1        /* INT 10h AH=03h on the way out */
 #define RT_VIDEO_ALT_SELECT 1
 #define RT_IRQ_COUNTED 1
 #define RT_DSP_OWED 1

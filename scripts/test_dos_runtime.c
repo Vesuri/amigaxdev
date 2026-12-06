@@ -1020,6 +1020,38 @@ static void test_frame(void)
     puts("frame: a poll with nothing drawn returns at once");
 }
 
+/* INT 10h AH=03h: after the exit's mode 3, row and column 0 and the shape 0607h, AX and BX
+ * kept (the measured exit: AX=0324h, BX=0008h); another page's cursor; a page above 7
+ * stops. */
+static void test_cursor(void)
+{
+    start();
+#if RT_VIDEO_CURSOR_READ
+    rt_r.ax = 0x0003;
+    rt_int10();
+    rt_r.ax = 0x0324;
+    rt_r.bx = 0x0008;
+    rt_r.cx = rt_r.dx = 0xffff;
+    rt_int10();
+    CHECK_EQ(rt_r.cx, 0x0607);
+    CHECK_EQ(rt_r.dx, 0x0000);
+    CHECK_EQ(rt_r.ax, 0x0324);
+    CHECK_EQ(rt_r.bx, 0x0008);
+    wr16(0x452, 0x0a05);
+    rt_r.ax = 0x0300;
+    rt_r.bx = 0x0100;
+    rt_int10();
+    CHECK_EQ(rt_r.dx, 0x0a05);
+    rt_r.ax = 0x0300;
+    rt_r.bx = 0x0800;
+    STOPS(rt_int10());
+#else
+    rt_r.ax = 0x0300;
+    STOPS(rt_int10());
+#endif
+    puts("cursor: INT 10h AH=03h from the BIOS data area, the mode set's 0,0 and 0607h");
+}
+
 /* INT 20h terminates as AX=4C00h. */
 static void test_int20(void)
 {
@@ -1634,7 +1666,7 @@ static const struct { const char *name; void (*run)(void); } tests[] = {
     {"gameport", test_gameport}, {"opl", test_opl}, {"dac", test_dac},
     {"chained", test_chained}, {"frame", test_frame}, {"files", test_files}, {"memory", test_memory},
     {"int20", test_int20}, {"fmfx", test_fmfx}, {"filebuf", test_filebuf}, {"palrows", test_palrows},
-    {"fmloops", test_fmloops},
+    {"fmloops", test_fmloops}, {"cursor", test_cursor},
 #if RT_IRQ0_BIOS_TICK && RT_IRQ_POST_RAISES
     {"biostick", test_biostick},
 #endif

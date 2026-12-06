@@ -107,7 +107,7 @@ CC = os.environ.get("CC", "cc")
 CFLAGS = ["-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror"]
 JOBS = max(1, int(os.environ.get("AMIGA_JOBS") or (os.cpu_count() or 2) // 2))
 TESTS = ("exec", "pit", "irq0", "kbc", "gameport", "opl", "dac", "chained", "frame", "files",
-         "memory", "int20", "fmfx", "filebuf", "palrows", "fmloops", "biostick")
+         "memory", "int20", "fmfx", "filebuf", "palrows", "fmloops", "cursor", "biostick")
 # Run in a second build, the example with the EGA version's options (EGA below).
 TESTS_EGA = ("ega", "egamouse", "patch")
 # Run in a third build, the example with the DSP's base model (DSP below).
@@ -293,7 +293,7 @@ VARIANTS = [
       "RT_DOS_GET_DIR": "0", "RT_DOS_RESIZE_JOIN": "0", "RT_DOS_GET_DTA": "0", "RT_DOS_BREAK_FLAG": "0",
       "RT_EXEC_WHOLE_PAGES": "0", "RT_BIOS_DATA": "0", "RT_BIOS_CONFIG": "0", "RT_INT1A_TICKS": "0",
       "RT_KEY_DRAIN_FIRST": "0", "RT_IRQ_HOLD": "0", "RT_FAR_RETURN_REDIRECT": "0", "RT_VRAM_STRAY_AT": "0",
-      "RT_VIDEO_CHAR_READ": "0", "RT_VIDEO_ALT_SELECT": "0", "RT_DAC_READS": "0", "RT_DAC_WORD_OUT": "0",
+      "RT_VIDEO_CHAR_READ": "0", "RT_VIDEO_CURSOR_READ": "0", "RT_VIDEO_ALT_SELECT": "0", "RT_DAC_READS": "0", "RT_DAC_WORD_OUT": "0",
       "RT_KEY_IDLE": "0", "RT_KEY_WAITS": "0", "RT_MOUSE_SCALE": "0", "RT_BENCH": "0",
       "RT_DOS_CURRENT_DIR": "0", "RT_DOS_DRIVE_SDA": "0", "RT_DOS_RAW_INPUT": "0", "RT_EMS_SAVE_MAP": "0",
       "RT_DOS_EMM_INFO": "0", "RT_DAC_CHANGES": "0"},

@@ -244,6 +244,8 @@
  * RT_VIDEO_CHAR_READ     INT 10h AH=08h in text mode (the blank 0720h: text memory is not
  *                        modelled)
  * RT_VIDEO_ALT_SELECT    INT 10h AH=12h BL=10h (the EGA information)
+ * RT_VIDEO_CURSOR_READ   INT 10h AH=03h: the cursor position and shape from the BIOS data
+ *                        area (a mode set's 0,0 and 0607h; text output does not move it)
  * RT_IRQ_COUNTED         the counted IRQ0 tick ring (rt_irq_post, rt_irq_more): a run of
  *                        ticks during a long service takes two entries; otherwise the
  *                        platform appends to rt_irq_ring and a full ring overwrites
@@ -462,7 +464,7 @@
     !defined(RT_INT1A_TICKS) || !defined(RT_KEY_DRAIN_FIRST) || !defined(RT_IRQ_HOLD) || \
     !defined(RT_OVERLAYS_PLINK) || !defined(RT_FAR_RETURN_REDIRECT) || !defined(RT_VRAM_STRAY_AT) || \
     !defined(RT_SHORT_BRANCHES) || !defined(RT_PRESENT_PATCH) || !defined(RT_PALETTE_ROWS) || \
-    !defined(RT_VIDEO_CHAR_READ) || !defined(RT_VIDEO_ALT_SELECT) || !defined(RT_DSP_CARD) || \
+    !defined(RT_VIDEO_CHAR_READ) || !defined(RT_VIDEO_ALT_SELECT) || !defined(RT_VIDEO_CURSOR_READ) || !defined(RT_DSP_CARD) || \
     !defined(RT_DSP_BUSY_ALTERNATE) || !defined(RT_GAMEPORT_ABSENT) || !defined(RT_DAC_READS) || \
     !defined(RT_DAC_WORD_OUT) || !defined(RT_KEY_IDLE) || !defined(RT_MOUSE_SCALE) || !defined(RT_BENCH) || \
     !defined(RT_EMS_MERGED_ALIASES) || !defined(RT_EMS_SAVE_MAP) || !defined(RT_EMS_HANDLE_PAGES) || \

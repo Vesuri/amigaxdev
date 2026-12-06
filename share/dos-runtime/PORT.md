@@ -125,6 +125,7 @@ Each is 0 or 1; an option at 0 compiles to nothing.
 | `RT_VIDEO_IO_FLUSH` | `rt_video_flush` outside the replay: before the platform's field task stops (an I/O window) the DAC and the displayed page's changed groups are presented | only the replay flushes |
 | `RT_VIDEO_QUERIES` | the launch's text-mode DAC (`rt_video_init`) and the BIOS queries AH=1Ah, AX=1009h (`RT_PORT_DATA_VIDEO`) and AX=1015h | the queries stop |
 | `RT_VIDEO_CHAR_READ` | INT 10h AH=08h in text mode (the blank 0720h; text memory is not modelled) | unsupported |
+| `RT_VIDEO_CURSOR_READ` | INT 10h AH=03h: DX the cursor of page BH (0450h), CX the shape (0460h), from the BIOS data area; a mode set leaves 0,0 and 0607h. Text output (AH=09h, the console) does not move it, so it matches the reference only where nothing printed moved the cursor, or it was homed | unsupported |
 | `RT_VIDEO_ALT_SELECT` | INT 10h AH=12h BL=10h (the EGA information) | unsupported |
 | `RT_IRQ_COUNTED` | the counted IRQ0 tick ring (`rt_irq_post`, `rt_irq_more`): a run of ticks during a long service takes two entries | the platform appends to `rt_irq_ring`, a full ring overwrites |
 | `RT_DSP_OWED` | IRQ 7 counts the DSP block ends it owes (`rt_irq7_line`, the PIC's mask, 22Eh acknowledging, D0h halting a block, 226h, the block's rate from 40h) | one block at a time, its end stopping it |
