@@ -342,16 +342,29 @@ static void graphics(uint8_t v)
     rt_stop("VGA graphics register outside the surface (index, value)", g->gc_index, v);
 }
 
+/* The CRTC start; in chained mode 13h a change moves the shown frame (video.c). */
+static void start_write(uint16_t start)
+{
+#if !RT_VIDEO_PLANAR
+    if (start != rt_vga_regs.start) {
+        rt_vga_regs.start = start;
+        rt_video_start_moved();
+        return;
+    }
+#endif
+    rt_vga_regs.start = start;
+}
+
 static void crtc(uint8_t v)
 {
     struct rt_vga_regs *g = &rt_vga_regs;
     switch (g->crtc_index) {
     case 0x09: if (RT_VGA_CRTC_MAX_SCAN_OK(v)) { g->max_scan = v; return; } break;
-    case 0x0c: g->start = (uint16_t)((g->start & 0x00ff) | v << 8); return;
+    case 0x0c: start_write((uint16_t)((g->start & 0x00ff) | v << 8)); return;
 #if RT_FRAME_CRTC_START
-    case 0x0d: g->start = (uint16_t)((g->start & 0xff00) | v); rt_video_start(); return;
+    case 0x0d: start_write((uint16_t)((g->start & 0xff00) | v)); rt_video_start(); return;
 #else
-    case 0x0d: g->start = (uint16_t)((g->start & 0xff00) | v); return;
+    case 0x0d: start_write((uint16_t)((g->start & 0xff00) | v)); return;
 #endif
     case 0x14: if (RT_VGA_CRTC_UNDERLINE_OK(v)) { g->underline = v; return; } break;
     case 0x17: if (RT_VGA_CRTC_MODE_OK(v)) { g->mode_control = v; return; } break;

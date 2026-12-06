@@ -247,6 +247,7 @@ void rt_video_frame(void);      /* the game's frame boundary (RT_FRAME_MOUSE_POL
  * as the VGA shows them at once (video.c). */
 void rt_video_flush(void);
 void rt_video_start(void);      /* vga.c: the CRTC start address written (a page flip) */
+void rt_video_start_moved(void);    /* vga.c: the CRTC start changed (chained mode 13h) */
 /* The graphics stores' marks (video.c): per row the changed columns [lo, hi) (hi 0: none)
  * over rows [top, bottom); pixels in mode 13h (rt_entry.s rt_vram_mark), bytes of page 0
  * in mode 0Eh (ega.c). A mark outside a driver call stops (rt_vram_stray). */

@@ -735,8 +735,54 @@ static void test_chained(void)
     CHECK_EQ(last_frame[35 * 320], 0x33);
     CHECK_EQ(last_frame[30 * 320 + 7], 0x00);
 #endif
+#if RT_DEV_VGA && !RT_VIDEO_PLANAR
+    /* The CRTC start: the frame is VGA memory from start * 4 on (the measured shake: F0h,
+     * three rows), a store presented where it shows, the 64 KiB wrap at the bottom (start
+     * 1F4h: frame row 194 is window byte FA50h, row 199's end memory byte 1CFh), then 0. */
+    wr8(0xa0000 + 3 * 320 + 5, 0x44);
+    mark(3, 0, 32);
+    rt_video_flush();
+    CHECK_EQ(last_frame[3 * 320 + 5], 0x44);
+    out8(0x3d4, 0x0c);
+    out8(0x3d5, 0x00);
+    out8(0x3d4, 0x0d);
+    out8(0x3d5, 0xf0);
+    rt_video_flush();
+    CHECK_EQ(last_frame[0 * 320 + 5], 0x44);
+    CHECK_EQ(last_frame[3 * 320 + 5], 0x00);
+    wr8(0xa0000 + 10 * 320 + 33, 0x55);
+    mark(10, 32, 64);
+    rt_video_flush();
+    CHECK_EQ(last_frame[7 * 320 + 33], 0x55);
+    CHECK(last_n == 1 && last_rects[0].y0 == 7 && last_rects[0].y1 == 8 && last_rects[0].x0 == 32);
+    wr8(0xa0000 + 64080 + 1, 0x77);
+    wr8(0xa0000 + 0x1cf, 0x66);
+    wr8(0xa0000 + 0xffb4, 0x99);        /* row 198 crosses the wrap at x 176 */
+    wr8(0xa0000 + 24, 0x88);
+    out8(0x3d4, 0x0c);
+    out8(0x3d5, 0x01);
+    out8(0x3d4, 0x0d);
+    out8(0x3d5, 0xf4);
+    rt_video_flush();
+    CHECK_EQ(last_frame[194 * 320 + 1], 0x77);
+    CHECK_EQ(last_frame[199 * 320 + 319], 0x66);
+    CHECK_EQ(last_frame[198 * 320 + 100], 0x99);
+    CHECK_EQ(last_frame[198 * 320 + 200], 0x88);
+    wr8(0xa0000 + 0x1cf, 0x67);         /* a marked store shown across the wrap */
+    mark(1, 0, 320);
+    rt_video_flush();
+    CHECK_EQ(last_frame[199 * 320 + 319], 0x67);
+    out8(0x3d4, 0x0c);
+    out8(0x3d5, 0x00);
+    out8(0x3d4, 0x0d);
+    out8(0x3d5, 0x00);
+    rt_video_flush();
+    CHECK_EQ(last_frame[3 * 320 + 5], 0x44);
+    CHECK_EQ(last_frame[10 * 320 + 33], 0x55);
+    CHECK_EQ(last_frame[0 * 320 + 5], 0x00);
+#endif
     puts("chained: only changed groups presented, pixels in order; a store the field task "
-         "interrupts presented next");
+         "interrupts presented next; the CRTC start's offset and wrap");
 }
 
 /* RT_PALETTE_ROWS: a DAC block set (AX=1012h) presents the rows stored before it first,

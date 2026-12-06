@@ -16,6 +16,8 @@
  *   DAC changes, by INT 10h block sets, the mode set or ports 3C8h/3C9h, reach the
  *   platform at the next present or at a blank with no rows to show.
  * - RT_FRAME_CRTC_START: a CRTC start address write (a page flip) presents at once.
+ * - Chained mode 13h (RT_VIDEO_PLANAR 0) shows VGA memory from byte CRTC start * 4 on,
+ *   wrapping at 64 KiB; a start change shows every row at the next present.
  * - A screen drawn or faded without a flip is shown at the boundary after a vertical blank,
  *   or as it stands at a vertical blank after a field with no boundary, unless a driver
  *   call published within RT_FRAME_UNFLIPPED_FIELDS fields.
@@ -705,15 +707,107 @@ static void present_rows(void)
 }
 
 #else
+/* The CRTC start in chained mode 13h: the shown frame is VGA memory from byte start * 4
+ * on, wrapping at 64 KiB (the doubleword display address); the marks are memory rows. */
+#if RT_DEV_VGA
+#define START4() ((uint32_t)rt_vga_regs.start * 4u)
+static uint8_t start_moved;     /* the start changed since the last present: every row */
+
+/* vga.c: the CRTC start changed in chained mode 13h; shown at the next present. */
+void rt_video_start_moved(void)
+{
+    start_moved = 1;
+    vram_all();
+}
+
+/* Memory bytes [a, b] of the window shown at the frame's bytes [a, b] - start * 4 (mod
+ * 64 KiB): those frame rows whole. */
+static struct vram_row shifted_rows[200];
+static uint16_t shifted_top, shifted_bottom;
+
+static void shift_span(uint32_t p0, uint32_t p1)
+{
+    if (p0 >= 64000u) {
+        return;
+    }
+    p1 = p1 < 64000u ? p1 : 63999u;
+    uint16_t d0 = (uint16_t)(p0 / 320u), d1 = (uint16_t)(p1 / 320u);
+    for (uint16_t d = d0; d <= d1; ++d) {
+        shifted_rows[d].lo = 0;
+        shifted_rows[d].hi = 320;
+    }
+    shifted_top = shifted_top < d0 ? shifted_top : d0;
+    shifted_bottom = shifted_bottom > d1 + 1 ? shifted_bottom : (uint16_t)(d1 + 1);
+}
+
+/* The marked memory rows as the frame rows that show them under start s4 (bytes). */
+static void shift_marks(uint32_t s4)
+{
+    shifted_top = 200;
+    shifted_bottom = 0;
+    for (int m = rt_vram_top; m < rt_vram_bottom; ++m) {
+        struct vram_row *row = &rt_vram_rows[m];
+        if (!row->hi) {
+            continue;
+        }
+        uint32_t p0 = ((uint32_t)m * 320u + row->lo - s4) & 0xffffu;
+        uint32_t p1 = ((uint32_t)m * 320u + row->hi - 1u - s4) & 0xffffu;
+        row->hi = 0;
+        if (p0 <= p1) {
+            shift_span(p0, p1);
+        } else {                    /* across the wrap */
+            shift_span(p0, 0xffffu);
+            shift_span(0, p1);
+        }
+    }
+    for (int d = shifted_top; d < shifted_bottom; ++d) {
+        rt_vram_rows[d] = shifted_rows[d];
+        shifted_rows[d].hi = 0;
+    }
+    rt_vram_top = shifted_top;
+    rt_vram_bottom = shifted_bottom;
+}
+
+/* changed_groups' span when it crosses the window's end: long by long, wrapped. */
+static uint16_t changed_groups_wrapped(uint32_t src, uint32_t *h, uint16_t x0, uint16_t x1)
+{
+    uint32_t at = src + (uint32_t)(x1 - x0);
+    uint16_t mask = 0;
+    for (int k = x1 / 32 - 1; k >= x0 / 32; --k) {
+        uint32_t differ = whole;
+        for (int i = 0; i < 8; ++i) {
+            at -= 4;
+            uint32_t v = __builtin_bswap32(*(const uint32_t *)rt_span(0xa0000 + (at & 0xffffu), 4));
+            --h;
+            differ |= *h ^ v;
+            *h = v;
+        }
+        if (differ) {
+            mask |= (uint16_t)(1u << k);
+        }
+    }
+    return mask;
+}
+#else
+#define START4() 0u
+#endif
+
 /* Row r's 32-pixel groups in [x0, x1) whose guest pixels differ from the frame (all of
  * them after a mode set), copied into it, as a mask of the row's groups (bit k: x 32k).
  * Guest memory is reversed at a long-aligned TOP + 1 (runtime.h): the span's first long,
- * byte-swapped, is the row's last four pixels. */
+ * byte-swapped, is the row's last four pixels. The pixels are VGA memory's from the
+ * CRTC start on. */
 static uint16_t changed_groups(int r, uint16_t x0, uint16_t x1)
 {
     uint32_t o = (uint32_t)r * 320u + x0;
-    const uint32_t *s = (const uint32_t *)rt_span(0xa0000 + o, (uint32_t)(x1 - x0));
+    uint32_t src = (o + START4()) & 0xffffu;
     uint32_t *h = frame + (o + x1 - x0) / 4;
+#if RT_DEV_VGA
+    if (src + (uint32_t)(x1 - x0) > 0x10000u) {
+        return changed_groups_wrapped(src, h, x0, x1);
+    }
+#endif
+    const uint32_t *s = (const uint32_t *)rt_span(0xa0000 + src, (uint32_t)(x1 - x0));
     uint16_t mask = 0;
     for (int k = x1 / 32 - 1; k >= x0 / 32; --k) {
         uint32_t differ = whole;
@@ -742,6 +836,14 @@ static void present_rows(void)
         plat_palette(rt_dac);
     }
 #endif
+    int shown = rd8(BDA_MODE) == 0x13;
+#if RT_DEV_VGA
+    if (start_moved) {
+        start_moved = 0;            /* every row marked (rt_video_start_moved) */
+    } else if (shown && START4()) {
+        shift_marks(START4());
+    }
+#endif
 #if RT_POINTER_SPRITE
     /* The pointer masked at the last present: compared with VGA memory again (pointer.c). */
     for (uint16_t y = rt_pointer.masked_y0; y < rt_pointer.masked_y1; ++y) {
@@ -754,12 +856,6 @@ static void present_rows(void)
         rt_vram_top = rt_vram_top < rt_pointer.masked_y0 ? rt_vram_top : rt_pointer.masked_y0;
         rt_vram_bottom = rt_vram_bottom > rt_pointer.masked_y1 ? rt_vram_bottom : rt_pointer.masked_y1;
         rt_pointer.masked_y1 = 0;
-    }
-#endif
-    int shown = rd8(BDA_MODE) == 0x13;
-#if RT_DEV_VGA
-    if (shown && rt_vga_regs.start) {
-        rt_stop("CRTC start other than 0 in chained mode 13h", rt_vga_regs.start, 0);
     }
 #endif
     int32_t n = 0, first = 0;
@@ -822,6 +918,13 @@ static void present_rows(void)
         rt_present_due = 0;
         plat_present((const uint8_t *)frame, rects, n);
     }
+}
+#endif
+
+#if RT_DEV_VGA && !RT_VIDEO_PLANAR && (RT_VRAM_WINDOW || RT_PRESENT_WINDOW || RT_PRESENT_PATCH)
+/* These frames show VGA memory from 0 whatever the CRTC start. */
+void rt_video_start_moved(void)
+{
 }
 #endif
 
