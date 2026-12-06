@@ -183,6 +183,7 @@ VIDEO_DEVICE	macro
 	xref	rt_ems_cache_ds
 	endif
 	xref	rt_vram_top
+	xref	rt_vram_flight_top,rt_vram_flight_bottom
 	xref	rt_vram_bottom
 	ifmacrod RT_VRAM_WINDOW
 	xref	rt_vram_ds_on
@@ -1331,7 +1332,9 @@ VRAM_PART	macro
 ; segment's signed byte distance from A0000h): bytes [d7.w, d7.w + d6.l) of the
 ; segment (the offset wraps at 64 KiB) widen the changed rows, clipped to the
 ; 320x200 frame. Per row (rt_vram_rows) the changed columns [lo, hi), hi = 0
-; for none; a store spanning rows marks them whole. d6/d7/a0 clobbered.
+; for none; a store spanning rows marks them whole. The rows this mark meets are also
+; rt_vram_flight_top..rt_vram_flight_bottom: its store comes after it, so a present
+; interrupting the two (video.c present_interrupting) marks them again. d6/d7/a0 clobbered.
 rt_vram_mark:
 	ifmacrod RT_VRAM_WINDOW
 	movem.l	d0-d2,-(a7)
@@ -1349,6 +1352,8 @@ rt_vram_mark:
 	endif
 	movem.l	d0-d2,-(a7)
 	endif
+	move.w	#200,rt_vram_flight_top	; this store's rows (vram_span widens them)
+	clr.w	rt_vram_flight_bottom
 	and.l	#$ffff,d7
 	move.l	d7,d0
 	add.l	d6,d0			; end, exclusive
@@ -1386,7 +1391,7 @@ vram_span:
 	bls.s	.clip
 	move.l	#64000,d0
 .clip:	cmp.l	d0,d7
-	bhs.s	.done
+	bhs.w	.done
 	subq.l	#1,d0			; last byte
 	lea	vram_row(pc),a0		; offset / 320 = (offset >> 6) / 5
 	move.w	d7,d1
@@ -1407,6 +1412,15 @@ vram_span:
 	sub.w	d1,d0
 	lsl.w	#2,d1
 	sub.w	d1,d0			; last column
+	cmp.w	rt_vram_flight_top,d2
+	bhs.s	.ftop
+	move.w	d2,rt_vram_flight_top
+.ftop:	cmp.w	rt_vram_flight_bottom,d6
+	blo.s	.fbottom
+	move.w	d6,d1
+	addq.w	#1,d1
+	move.w	d1,rt_vram_flight_bottom
+.fbottom:
 	cmp.w	rt_vram_top,d2
 	bhs.s	.top
 	move.w	d2,rt_vram_top
@@ -1462,10 +1476,12 @@ rt_vram_mark_short:
 	cmp.w	#320,d6
 	bhi	.rows			; a word across two rows
 	lsr.w	#8,d7
+	move.w	d7,rt_vram_flight_top	; this store's row (rt_vram_mark)
 	cmp.w	rt_vram_top,d7
 	bhs.s	.top
 	move.w	d7,rt_vram_top
 .top:	addq.w	#1,d7
+	move.w	d7,rt_vram_flight_bottom
 	cmp.w	rt_vram_bottom,d7
 	bls.s	.bottom
 	move.w	d7,rt_vram_bottom

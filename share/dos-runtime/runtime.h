@@ -240,6 +240,7 @@ void rt_video_init(void);          /* video.c: the launch's text mode palette */
  * 2: due, the platform's per-blank work done */
 extern volatile uint8_t rt_present_due;
 void rt_video_refresh(void);
+void rt_video_poll_refresh(void);   /* rt_video_refresh at a poll point (machine.c) */
 void rt_video_frame(void);      /* the game's frame boundary (RT_FRAME_MOUSE_POLL) */
 /* Pending rows shown (the diagnostic replay, RT_REPLAY); otherwise, before the platform
  * stops its field task (an Amiga I/O window), the DAC and the changed rows presented now,
@@ -252,6 +253,7 @@ void rt_video_start(void);      /* vga.c: the CRTC start address written (a page
 struct vram_row { uint16_t lo, hi; };
 extern struct vram_row rt_vram_rows[200];
 extern uint16_t rt_vram_top, rt_vram_bottom;
+extern uint16_t rt_vram_flight_top, rt_vram_flight_bottom;   /* the last mark's rows */
 extern uint16_t rt_vdrv_depth;
 #if RT_VRAM_WINDOW
 /* DS or SS at the frame outside the listed code: the whole frame marked at each present

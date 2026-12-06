@@ -695,7 +695,36 @@ static void test_chained(void)
     mark(10, 0, 320);
     rt_video_flush();
     CHECK_EQ(presents, 2);
-    puts("chained: only changed groups presented, pixels in order");
+#if RT_FRAME_UNFLIPPED_FIELDS && !RT_VRAM_WINDOW
+    /* The field task's present inside the driver, between a store's mark and the store
+     * (rt_vram_mark sets the flight rows): the row is marked again, and the next present
+     * shows the store. At a poll point no store is open: nothing marked again. */
+    rt_fields = 100;
+    rt_vdrv_depth = 1;
+    mark(20, 0, 32);
+    rt_vram_flight_top = 20;
+    rt_vram_flight_bottom = 21;
+    rt_video_refresh();
+    CHECK_EQ(presents, 2);      /* row 20 unchanged so far */
+    CHECK_EQ(rt_vram_rows[20].hi, 320);
+    CHECK_EQ(rt_vram_flight_bottom, 0);
+    wr8(0xa0000 + 20 * 320 + 5, 0x66);  /* the store */
+    rt_vdrv_depth = 0;
+    rt_video_flush();
+    CHECK_EQ(presents, 3);
+    CHECK_EQ(last_frame[20 * 320 + 5], 0x66);
+    rt_fields = 200;
+    rt_vdrv_depth = 1;
+    mark(30, 0, 32);
+    rt_vram_flight_top = 30;
+    rt_vram_flight_bottom = 31;
+    rt_video_poll_refresh();
+    CHECK_EQ(rt_vram_rows[30].hi, 0);
+    CHECK_EQ(rt_vram_bottom, 0);
+    rt_vdrv_depth = 0;
+#endif
+    puts("chained: only changed groups presented, pixels in order; a store the field task "
+         "interrupts presented next");
 }
 
 /* RT_PALETTE_ROWS: a DAC block set (AX=1012h) presents the rows stored before it first,

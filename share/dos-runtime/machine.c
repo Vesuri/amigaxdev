@@ -918,7 +918,7 @@ uint32_t rt_irq_c(uint32_t d6, uint32_t ip)
         rt_stop(irq_stop_what, irq_stop_a, irq_stop_b);
     }
     if (rt_present_due == 1) {
-        rt_video_refresh();
+        rt_video_poll_refresh();
     }
 #if RT_BENCH
     if (bench_watching && G_IF && (d6 & 1)) {   /* a loop head (the poll stub's bit 0) */

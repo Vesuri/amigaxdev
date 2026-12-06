@@ -197,6 +197,8 @@ static void set_mode(void)
  * written by rt_vram_mark (rt_entry.s) and ega.c (runtime.h) */
 RT_ALIGNED struct vram_row rt_vram_rows[200];
 uint16_t rt_vram_top = 200, rt_vram_bottom = 0;
+/* The rows of the last rt_vram_mark (rt_entry.s), whose store may not have happened yet. */
+uint16_t rt_vram_flight_top = 200, rt_vram_flight_bottom = 0;
 #if RT_VRAM_WINDOW
 /* Video stores through DS (or SS) go unmarked where DS was loaded at the frame outside the
  * code the translator lists, or listed code was left with DS there (rt_vram_ds,
@@ -906,6 +908,37 @@ static int unflipped(void)
 }
 #endif
 
+/* A present from rt_video_refresh. In the field task it may interrupt a generated store
+ * between its mark and the store itself (rt_entry.s rt_vram_mark; a REP string's whole
+ * span before its loop): the last mark's rows are marked again, for the next present to
+ * show what the store wrote. At a poll point (rt_video_poll_refresh) no store is open. */
+static uint8_t at_poll;
+
+#if RT_VRAM_WINDOW || RT_FRAME_UNFLIPPED_FIELDS
+static void refresh_present(void)
+{
+    uint16_t top = rt_vram_flight_top, bottom = rt_vram_flight_bottom;
+    present();
+    if (!at_poll && top < bottom) {
+        for (uint16_t r = top; r < bottom; ++r) {
+            rt_vram_rows[r].lo = 0;
+            rt_vram_rows[r].hi = 320;
+        }
+        rt_vram_top = rt_vram_top < top ? rt_vram_top : top;
+        rt_vram_bottom = rt_vram_bottom > bottom ? rt_vram_bottom : bottom;
+    }
+    rt_vram_flight_top = 200;
+    rt_vram_flight_bottom = 0;
+}
+#endif
+
+void rt_video_poll_refresh(void)
+{
+    at_poll = 1;
+    rt_video_refresh();
+    at_poll = 0;
+}
+
 /* After a vertical blank, at a poll point (rt_present_due 1) or in the field
  * task: the platform's own work once, then the frame if published, the main
  * thread is outside the driver and the display path, and (while frames end
@@ -921,7 +954,7 @@ void rt_video_refresh(void)
         return;
     }
     if (rt_vram_bottom && (ready || !framed())) {
-        present();
+        refresh_present();
     } else if (!rt_vram_bottom || !framed()) {
         palette();
     }
@@ -974,8 +1007,9 @@ void rt_video_refresh(void)
         present();
 #if RT_FRAME_UNFLIPPED_FIELDS
     } else if (!busy && unflipped() && rt_fields - frame_field >= 2) {
-        /* No poll for a whole field (a fade, a load): shown as it stands. */
-        present();
+        /* No poll for a whole field (a fade, a load): shown as it stands; inside the
+         * driver, its open store's rows again at the next present. */
+        refresh_present();
 #endif
     }
 }
