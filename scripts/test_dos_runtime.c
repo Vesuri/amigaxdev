@@ -460,10 +460,37 @@ static void test_biostick(void)
 }
 #endif
 
+/* RT_KEY_DRAIN_GUARD (production): with the program's own INT 09h installed the drain leaves
+ * a pending key for IRQ 1; without it the BIOS's INT 09h takes it (with or without
+ * RT_KEY_INT15). */
+static void drain_guard(void)
+{
+#if !RT_SYNC && RT_IRQ1_GUEST
+    start();
+    set_vector(9, LOAD, 0x0020);
+    rt_key_ring[rt_key_tail % RT_KEY_RING] = 0x1e;
+    ++rt_key_tail;
+#if RT_KEY_INT15
+    rt_keyboard_drain(LOAD, 0x0200);
+#else
+    rt_keyboard_drain();
+#endif
+    CHECK_EQ(rt_key_pending(), RT_KEY_DRAIN_GUARD ? 1 : 0);
+    set_vector(9, 0xf000, 0xe987);  /* the BIOS's INT 09h */
+#if RT_KEY_INT15
+    rt_keyboard_drain(LOAD, 0x0200);
+#else
+    rt_keyboard_drain();
+#endif
+    CHECK_EQ(rt_key_pending(), 0);
+#endif
+}
+
 /* The keyboard controller and port 61h: IRQ 1's byte latched for the game's INT 09h, the
- * acknowledge pulse, the LED command and its answers. */
+ * acknowledge pulse, the LED command and its answers; the drain guard. */
 static void test_kbc(void)
 {
+    drain_guard();
     start();
     set_vector(9, LOAD, 0x0020);
     rt_key_ring[rt_key_tail % RT_KEY_RING] = 0x1e;
@@ -1561,6 +1588,7 @@ static void test_unlatched(void)
     /* Channel 2's gate on (61h bit 0) stops where it is set. */
     CHECK_EQ(in8(0x61) & 0x21, 0x20);
     STOPS(out8(0x61, 0x01));
+    drain_guard();                  /* this build's BIOS INT 09h without INT 15h */
     /* This build's OPL3 status (RT_OPL_STATUS_LOW 00h): the timer flags alone. */
     start();
     CHECK_EQ(in8(RT_OPL_BASE), 0x00);

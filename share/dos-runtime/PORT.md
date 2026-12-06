@@ -128,7 +128,7 @@ Each is 0 or 1; an option at 0 compiles to nothing.
 | `RT_VIDEO_ALT_SELECT` | INT 10h AH=12h BL=10h (the EGA information) | unsupported |
 | `RT_IRQ_COUNTED` | the counted IRQ0 tick ring (`rt_irq_post`, `rt_irq_more`): a run of ticks during a long service takes two entries | the platform appends to `rt_irq_ring`, a full ring overwrites |
 | `RT_DSP_OWED` | IRQ 7 counts the DSP block ends it owes (`rt_irq7_line`, the PIC's mask, 22Eh acknowledging, D0h halting a block, 226h, the block's rate from 40h) | one block at a time, its end stopping it |
-| `RT_KEY_DRAIN_GUARD` | *needs RT_KEY_INT15*: the production keyboard drain leaves keys to a program's own INT 09h (IRQ 1 delivers them) | the drain takes them |
+| `RT_KEY_DRAIN_GUARD` | the production keyboard drain leaves keys to a program's own INT 09h (IRQ 1 delivers them) | the drain takes them |
 | `RT_KEY_READS` | the guest's key reads: INT 16h AH=00h/01h (DOSBox-X's enhanced-key filter) and a console read that waits for a key (`rt_key_wait`) | INT 16h AH=02h only; a console read with no key buffered stops |
 | `RT_KEY_IDLE` | *needs RT_KEY_READS*: the wait as DOS's idle loop (`rt_entry.s` `rt_idle`, the `RT_IDLE_*` measurement), AH=00h only after a key is buffered, AH=01h with IF set, `rt_key_polls` counting the polls | the older wait: production takes the platform's keys with IF set, a sync build stops, AH=00h waits through it |
 | `RT_KEY_WAITS` | *needs RT_KEY_IDLE*: `rt_key_waits` counts console reads that waited for a key (a platform's key script paces on them) | no count |

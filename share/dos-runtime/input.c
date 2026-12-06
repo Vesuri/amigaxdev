@@ -162,6 +162,11 @@ static void add_key(uint16_t key)
 /* Production: every pending keyboard event (runtime.h), the BIOS's INT 09h taking each. */
 void rt_keyboard_drain(void)
 {
+#if RT_KEY_DRAIN_GUARD
+    if (rt_guest_vector(0x09)) {
+        return;
+    }
+#endif
     while (key_head != rt_key_tail) {
         rt_keyboard_irq();
     }

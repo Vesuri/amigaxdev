@@ -457,7 +457,6 @@ static uint32_t deliver(uint8_t vector, uint16_t cs, uint16_t ip)
     return (uint32_t)cs << 16 | ip;
 }
 
-#if RT_KEY_INT15
 int rt_guest_vector(uint8_t vector)
 {
     return guest_vector(vector);
@@ -465,6 +464,7 @@ int rt_guest_vector(uint8_t vector)
 
 /* -- the BIOS INT 09h's INT 15h (input.c bios_int09, rt_entry.s rt_key_hook) -- */
 
+#if RT_KEY_INT15
 uint16_t rt_hook_cs, rt_hook_ip;
 uint8_t rt_hook_al, rt_hook_cf;
 #define BIOS_SEG 0xf000

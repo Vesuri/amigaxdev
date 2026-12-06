@@ -241,8 +241,8 @@ EMS = {"RT_EMS": "1", "RT_DOS_EMM_DEVICE": "1"}
 # An EXEPACK root over the example (the fifth build's profile).
 EXEPACK = {"RT_EXEC_EXEPACK": "1"}
 # Counter reads without a latch over the example (the sixth build's profile), and an OPL3's
-# status port (no low bits).
-UNLATCHED = {"RT_PIT_UNLATCHED": "1"}
+# status port (no low bits), and the BIOS INT 09h without INT 15h under the drain guard.
+UNLATCHED = {"RT_PIT_UNLATCHED": "1", "RT_KEY_INT15": "0"}
 UNLATCHED_CONSTANTS = ["#define RT_OPL_STATUS_LOW 0x00"]
 # The segment window's frames (RT_VRAM_WINDOW: no graphics driver) over the example.
 VRAM_WINDOW = {"RT_VRAM_WINDOW": "1", "RT_VRAM_STRAY_AT": "0", "RT_PRESENT_WINDOW": "1", "RT_FRAME_MOUSE_POLL": "1",
