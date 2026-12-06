@@ -917,6 +917,9 @@ in an interpreter before booting.
   DOS program with the `a0`/`d0` that `resload_Patch` may destroy lets the game dereference them
   as its command line, which only an MMU boot may expose. Pass a valid empty command line (`a0` → a
   newline, `d0` = 0).
+- **A native executable that fails under WHDLoad is patched by its slave**, through
+  `resload_PatchSeg` and a `PL_` list with offsets the build generates, not given a WHDLoad
+  option or binding of its own ([reading the VBR](whdload-mmu.md#whdload-owns-the-real-vector-table)).
 - Gate per-CPU behaviour on `WHDLTAG_ATTNFLAGS_GET`, read before `resload_PatchSeg`, or on
   exec's `AttnFlags`. A slave can ship a 68000 and a 68020 version of each maths routine
   (`mulu.l`/`divu.l` where the original paired 16×16 operations give identical bits) and pick one

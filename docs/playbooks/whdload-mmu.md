@@ -43,16 +43,52 @@ Its limits:
 
 ## WHDLoad owns the real vector table
 
-A native executable may use the OS's current VBR to install and restore a handler.
-Under WHDLoad, the real VBR belongs to WHDLoad and may point into protected memory.
-Do not write into that table or replace VBR to bypass the protection.
+Under WHDLoad, the real VBR belongs to WHDLoad and may point into protected memory. Do not
+write into that table or replace VBR to bypass the protection.
 
-For Line-A, set the slave's `WHDLF_EmulLineA` flag and install the handler in the guest
-vector at `$28`. WHDLoad forwards the exception there. Save and restore the guest vector
-on every ownership transition and normal exit. A dual native/WHDLoad runtime should
-select this behavior from its explicit slave/runtime binding, not from CPU type or an
-assumption that VBR is zero. Do not generalize the Line-A flag to other exception classes;
-check their documented forwarding contracts.
+**A program that does not work under WHDLoad is fixed by its slave**, with WHDLoad's patch
+list: `resload_PatchSeg` with `PL_` commands, applied to the seglist right after `LoadSeg`
+and before the program runs (`resload_PatchSeg` flushes the caches). The executable gets no
+WHDLoad build option or runtime binding, and the slave no hand-written patch loops.
+
+**A program that reads the VBR** (`movec vbr,Dn`) and writes its autovectors there faults
+under a kickemu: the VBR is WHDLoad's, and on a 68040 or 68060 (a 68030 with WHDLoad's
+`MMU` option) WHDLoad's MMU write-protects that table, so the first vector write is an
+access fault (`$4008` on a 68060). WHDLoad forwards level 1-3 interrupts to the vectors in
+base memory at `$64`-`$6C`, where the kickemu's Kickstart vectors are, so from the program's
+side the VBR is 0. Check WHDLoad's forwarding contract (its History) for any other vector
+the program writes before relying on that. The slave patches the read to 0:
+
+```
+        lea     (_patches,pc),a0
+        move.l  d7,a1                   ; the seglist
+        jsr     (resload_PatchSeg,a2)
+        ...
+_patches PL_START
+        PL_L    GETVBR_MOVEC,$70004e71  ; movec vbr,d0 -> moveq #0,d0; nop
+        PL_END
+```
+
+For another register, `movec vbr,Dn` is `$4E7A n801` and `moveq #0,Dn` is `$7000 | n<<9`.
+
+**Take the offset from the build, never by hand.** `PL_` offsets run through the hunks in
+order: the sizes of the hunks before plus the offset in the hunk, as WHDLoad's crash report
+counts them. Scan the built executable's code hunks for the exact instruction, fail on none
+or several, and write the offset as an equate to an include the slave assembles with, so the
+slave is built after the executable. An incremental and a clean build can place the same
+instruction at different offsets.
+
+Verify with a functional run on a 68040 or 68060 with WHDLoad's MMU on (the translation
+enable bit of TC in `.whdl_register`) that returns normally. As the plant, set the patch's
+value back to the original instruction: that run must fail with the access fault at the
+vector write. Also check WHDLoad's quit key, and measure the latency the forwarding adds to
+each interrupt where its timing matters.
+
+**Line-A** is forwarded the same way: set the slave's `WHDLF_EmulLineA` flag, and the
+handler goes in the guest vector at `$28` (with the VBR read patched, the program writes it
+there itself). Save and restore the guest vector on every ownership transition and normal
+exit. Do not generalize the Line-A flag to other exception classes; check their documented
+forwarding contracts.
 
 See WHDLoad's [install guidelines](https://www.whdload.de/docs/en/howto.html) and
 [EmulLineA contract](https://www.whdload.de/docs/autodoc.html#WHDL_EmulLineA), also available
