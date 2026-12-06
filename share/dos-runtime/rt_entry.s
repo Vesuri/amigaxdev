@@ -195,6 +195,7 @@ VIDEO_DEVICE	macro
 	xref	rt_opl
 	xref	rt_opl_index
 	xref	rt_opl_keyon
+	xref	rt_opl_keyon_at,rt_irq0_runs
 	ifmacrod RT_OPL_CAPTURE
 	xref	rt_sfx_capturing
 	xref	rt_sfx_write
@@ -727,6 +728,14 @@ port_in:
 	movem.l	(a7)+,d0-d1/a1
 	rts
 
+; rt_out8's key-on edge of channel d7 - B0h: counted, and the guest IRQ0 tick it came in.
+opl_keyon:
+	lea	rt_opl_keyon-$b0,a0
+	addq.b	#1,(a0,d7.w)
+	lea	rt_opl_keyon_at-$b0*4,a0
+	move.l	rt_irq0_runs,(a0,d7.w*4)
+	rts
+
 ; OPL byte writes at the Sound Blaster's 228h/229h, or the AdLib's 388h/389h with
 ; RT_OPL_ADLIB (and per channel the key-on edges, B0-B8 bit 5 rising; the timer
 ; control register 4 in ports.c with RT_DEV_OPL_TIMERS) and the PIC's non-specific
@@ -784,9 +793,7 @@ rt_out8:
 	btst	#5,(a0,d7.w)
 	bne.s	.opl_store
 	move.b	d6,(a0,d7.w)
-	lea	rt_opl_keyon-$b0,a0
-	addq.b	#1,(a0,d7.w)
-	rts
+	bra	opl_keyon
 .opl_store:
 	move.b	d6,(a0,d7.w)
 	rts

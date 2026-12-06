@@ -56,6 +56,7 @@ RT_ALIGNED uint32_t rt_pit_divisor = 0x10000;
 uint8_t rt_opl_index;
 RT_ALIGNED uint8_t rt_opl[256];
 uint8_t rt_opl_keyon[9];
+RT_ALIGNED uint32_t rt_opl_keyon_at[9];
 
 #if RT_DEV_OPL_TIMERS
 /* The OPL2 timers as the status port (RT_OPL_BASE) shows them, DOSBox-X's (adlib.cpp

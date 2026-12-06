@@ -231,6 +231,15 @@ writes; any other value stops. Chained video also stops on a memory mode without
 | `SB_QUEUE` | option: 1 `sb_play.c` queues a block that comes at the same rate while one plays and latches it behind the last chunk (no restart); 0 a block replaces the playing one at once |
 | `FILE_BUFFER_RELEASE` | option: 1 `file_buffer_release`: a handle's buffer synced and freed before a large allocation (the next fill allocates it again) |
 
+`fm_field` takes the key-on edges once per field, so a platform that restarts every voice at
+the field's start plays a driver's faster timer (a beat every 29 or 30 ticks of 145.6 Hz)
+on field boundaries: beats of 10 or 11 fields, 20 ms of onset jitter. `rt_opl_keyon_at[ch]`
+(`runtime.h`) holds `rt_irq0_runs` at channel ch's last key-on edge. For a voice with
+`restart`, a platform that knows when each guest IRQ0 tick ran in the field can start its
+DMA at the same point one field later (a copper interrupt or a CIA one-shot), so the latency
+is constant and the rhythm the timer's. A tick older than the field's (a restart for a new
+channel, not a key-on) starts at the field's start.
+
 ### The port's own declarations
 
 `port_config.h` also declares the port data the runtime or the platform reads, such as a
