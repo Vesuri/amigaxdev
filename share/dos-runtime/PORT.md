@@ -180,10 +180,10 @@ Each is 0 or 1; an option at 0 compiles to nothing.
 | `RT_VRAM_STRAY_AT` | a video memory store outside a driver call names its generated code (`rt_vram_stray`'s offset from `rt_vram_mark`) | the stop has no site |
 | `RT_SHORT_BRANCHES` | `rt_entry.s`'s branch to the effect capture encoded short (`bne.s`: the same behaviour, two bytes less) | a word branch |
 | `RT_GUEST_VECTOR_TOP` | a vector is the guest's when it points between its PSP and `RT_TOP_SEG` (blocks it allocates and a driver it loads there included) | below the PSP's memory top (PSP:2) |
-| `RT_ASYNC_HANDLER_TABLE` | the asynchronous IRQ0 runs only the INT 08h handler the generated program names (`irq0_async_handler`: the translator's `async_handler_table`, the handler its footprint proof covers); a tick for another guest handler waits for a poll point and is delivered there as any guest vector | any guest INT 08h handler runs asynchronously |
+| `RT_ASYNC_HANDLER_TABLE` | the asynchronous IRQ0 runs only the INT 08h handler the generated program names (`irq0_async_handler`: the translator's `async_handler_table`, the handler its footprint proof covers; only the lineage_b emitter writes it, so a port needs `emit` in its `lineage_b` variant, or the link fails on an undefined `irq0_async_handler`); a tick for another guest handler waits for a poll point and is delivered there as any guest vector | any guest INT 08h handler runs asynchronously |
 | `RT_IRQ0_BIOS_TICK` | `rt_irq0_bios_tick` for the platform's tick: with IVT 08h the reference BIOS's, the tick and the ticks posted before it counted at once under `rt_irq0_ready`'s conditions, as DOS counts them (a platform that calls it posts only the ticks it declines) | no such entry: every tick is posted |
 | `RT_IRQ_POST_RAISES` | *needs RT_IRQ_COUNTED*: `rt_irq_post` raises the interrupt itself (`RT_RAISE_IRQ`) | the platform raises it after the post |
-| `RT_SMC_WINDOW` | the self-modified code's cell caches dropped only for a segment in the generated program's window `smc_seg_lo`..`smc_seg_limit` (the translator's `smc_window`) | every segment below `smc_seg_limit` |
+| `RT_SMC_WINDOW` | the self-modified code's cell caches dropped only for a segment in the generated program's window `smc_seg_lo`..`smc_seg_limit` (the translator's `smc_window`; only the lineage_b emitter writes `smc_seg_lo`, so a port needs `emit` in its `lineage_b` variant, or the link fails on an undefined `smc_seg_lo`) | every segment below `smc_seg_limit` |
 | `RT_VRAM_WINDOW` | excludes `RT_VRAM_STRAY_AT` and `RT_VIDEO_PLANAR`: video stores marked through any segment whose 64 KiB window meets the frame (the translator's `vram_window`): `rt_vram_mark` takes the segment's distance from A0000h in a0, `rt_vram_mark_short` a 1- or 2-byte store's fast path, `rt_vram_ds` the DS or SS fallback that marks the whole frame (`video.c` `rt_vram_ds_on`, `rt_vram_ds_falls`); no driver call needed. *Needs RT_FRAME_MOUSE_POLL, RT_DEV_DAC, RT_PRESENT_WINDOW; excludes RT_POINTER_SPRITE, RT_FRAME_DRAWN, RT_FRAME_CRTC_START, RT_FRAME_UNFLIPPED_FIELDS, RT_PALETTE_ROWS*: `video.c`'s frames are the marked rows (`rt_video_publish` stops; no `rt_frame_cap`): the poll presents them if a blank is due, a blank if the poll's frame is ready or the game does not poll, else the DAC alone; the window present passes the marked rows as they are (no compare), the whole frame while DS or SS is at it; the DAC (ports, INT 10h block sets, the mode set) reaches the platform at the next present or blank; `rt_video_flush` (`RT_VIDEO_IO_FLUSH`) presents the rows or the DAC, in the replay too | a graphics driver's stores to A000h only; one outside its call stops; frames are its publications |
 
 `RT_OPL_BASE` (`port.h`) is the OPL2's index port, 388h or 228h. `RT_FRAME_UNFLIPPED_FIELDS`
@@ -296,9 +296,9 @@ field; with `RT_DOS_DIR_ENTRIES`, `plat_dir_names` ends a directory's name with 
 
 The generated program gives `dispatch_table`, `dispatch_count`, `load_segment`,
 `overlay_count` and `overlay_stubs` (with `RT_OVERLAYS_PLINK` `overlay_table` instead),
-`smc_lo`, `smc_hi`, `smc_expose`, `smc_seg_limit` (with `RT_SMC_WINDOW` also `smc_seg_lo`),
+`smc_lo`, `smc_hi`, `smc_expose`, `smc_seg_limit` (with `RT_SMC_WINDOW` also `smc_seg_lo`, from the lineage_b emitter only),
 with `RT_POINTER_SPRITE` `pointer_guest`, with `RT_DOS_LOAD_OVERLAY` `driver_name` and
-`driver_segment`, and with `RT_ASYNC_HANDLER_TABLE` `irq0_async_handler` (CS, IP).
+`driver_segment`, and with `RT_ASYNC_HANDLER_TABLE` `irq0_async_handler` (CS, IP; the lineage_b emitter only).
 
 A behaviour the tree does not model stops (`rt_stop`, `rt_unsupported`): the port's
 reference had an answer the runtime cannot give, which is a finding for this tree.
