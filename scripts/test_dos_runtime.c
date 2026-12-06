@@ -697,8 +697,9 @@ static void test_chained(void)
     CHECK_EQ(presents, 2);
 #if RT_FRAME_UNFLIPPED_FIELDS && !RT_VRAM_WINDOW
     /* The field task's present inside the driver, between a store's mark and the store
-     * (rt_vram_mark sets the flight rows): the row is marked again, and the next present
-     * shows the store. At a poll point no store is open: nothing marked again. */
+     * (rt_vram_mark sets the flight rows): the row goes again with the next present, which
+     * shows the store, but it makes no present due: the next field's refresh presents
+     * nothing. At a poll point no store is open: nothing goes again. */
     rt_fields = 100;
     rt_vdrv_depth = 1;
     mark(20, 0, 32);
@@ -706,22 +707,33 @@ static void test_chained(void)
     rt_vram_flight_bottom = 21;
     rt_video_refresh();
     CHECK_EQ(presents, 2);      /* row 20 unchanged so far */
-    CHECK_EQ(rt_vram_rows[20].hi, 320);
+    CHECK_EQ(rt_vram_bottom, 0);        /* nothing due */
     CHECK_EQ(rt_vram_flight_bottom, 0);
     wr8(0xa0000 + 20 * 320 + 5, 0x66);  /* the store */
+    rt_fields = 103;
+    rt_video_refresh();         /* the next field: no present */
+    CHECK_EQ(presents, 2);
+    CHECK_EQ(rt_vram_bottom, 0);
     rt_vdrv_depth = 0;
+    wr8(0xa0000 + 25 * 320, 0x11);      /* another store brings a present: row 20 with it */
+    mark(25, 0, 32);
     rt_video_flush();
     CHECK_EQ(presents, 3);
     CHECK_EQ(last_frame[20 * 320 + 5], 0x66);
+    CHECK_EQ(last_frame[25 * 320], 0x11);
     rt_fields = 200;
     rt_vdrv_depth = 1;
     mark(30, 0, 32);
     rt_vram_flight_top = 30;
     rt_vram_flight_bottom = 31;
     rt_video_poll_refresh();
-    CHECK_EQ(rt_vram_rows[30].hi, 0);
-    CHECK_EQ(rt_vram_bottom, 0);
+    wr8(0xa0000 + 30 * 320 + 7, 0x22);  /* after the poll point: not shown by the next */
     rt_vdrv_depth = 0;
+    wr8(0xa0000 + 35 * 320, 0x33);
+    mark(35, 0, 32);
+    rt_video_flush();
+    CHECK_EQ(last_frame[35 * 320], 0x33);
+    CHECK_EQ(last_frame[30 * 320 + 7], 0x00);
 #endif
     puts("chained: only changed groups presented, pixels in order; a store the field task "
          "interrupts presented next");
