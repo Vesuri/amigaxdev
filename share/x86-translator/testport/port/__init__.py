@@ -43,8 +43,9 @@ SYNC_SYMBOL = "TP_SYNC"
 # context's entry then changes on every caller with or without the interrupted frame
 # in its window, and the changes widen its index).
 # TP_PLANT=noexcept drops the channel bytes' `except` sentinel (the handler's store of
-# FFh then breaks their bound) and TP_PLANT=badexcept gives them a sentinel next to
-# neither end of the bound: each must stop generation. TP_PLANT=deadbound extends the dead slot's bound
+# FFh then breaks their bound) and TP_PLANT=badexcept gives them a sentinel inside the
+# bound: each must stop generation. TP_PLANT=nogap keeps a sentinel apart from its bound
+# from narrowing the not-equal edge (the script pointer's store then takes the hull). TP_PLANT=deadbound extends the dead slot's bound
 # past its span and TP_PLANT=loadsite moves the load bound to the store after its load,
 # and TP_PLANT=entrymid moves an irq-entry-bounds.csv row into its instruction:
 # each must stop generation. TP_PLANT=noentrybound drops the irq-entry-bounds.csv rows:
@@ -68,7 +69,7 @@ def annotation_rows(name, rows):
     irq-ports.csv without port 61h, irq-dead-stores.csv without its row, its reader or
     its span's second byte, irq-bounds.csv without its word table or with the dead
     slot's bound past the span or the channel bytes without their sentinel or with one
-    apart from their bound, irq-load-bounds.csv without its row or at a store,
+    inside their bound, irq-load-bounds.csv without its row or at a store,
     irq-entry-bounds.csv without its rows or inside an instruction."""
     plant = os.environ.get("TP_PLANT")
     irq = sys.modules.get("translator.irq")
@@ -89,9 +90,14 @@ def annotation_rows(name, rows):
             return got if got is None or got[1] < irq.FACT else None
         irq.Handler.loaded_from = loaded_from
         irq.Handler.mem_bound.planted = True
+    if plant == "nogap" and irq is not None and not getattr(irq.Handler.mem_gap, "planted", False):
+        def none(self, q, x):
+            return None
+        none.planted = True
+        irq.Handler.mem_gap = irq.Handler.operand_gap = none
     if name == "irq-bounds.csv" and plant in ("noexcept", "badexcept"):
-        return [dict(r, **{"except": "" if plant == "noexcept" else "0x80"}) if r.get("except") else r
-                for r in rows]
+        return [dict(r, **{"except": "" if plant == "noexcept" else "0x04"})
+                if r.get("except") and r["variable"] == "01F0-01F2" else r for r in rows]
     if plant == "narrowjs" and name == "irq-dead-stores.csv":     # read as a handler starts
         irq = sys.modules.get("translator.irq")
         if irq is not None and not getattr(irq.Handler.narrow, "planted", False):

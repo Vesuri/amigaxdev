@@ -217,12 +217,14 @@ class Violation(Exception):
     pass
 
 
-def bounds() -> dict[tuple[str, int, int], tuple[int, int, int]]:
+def bounds(gaps: dict | None = None) -> dict[tuple[str, int, int], tuple[int, int, int]]:
     """(class, first, width) -> (lo, hi, last): every element at first..last (a
     variable, or `first-last` a table of bytes or of words, `last` its last byte)
     holds lo..hi (with an `except` sentinel next to it, the interval holding both:
-    FFh or 0..8 is -1..8); a load that lies inside takes the bound (in a word table, one
-    starting at an element: the monitor checks the alignment)."""
+    FFh or 0..8 is -1..8; with one apart from it, their hull, and `gaps` gets
+    (class, first, width) -> (sentinel, lo, hi) for the not-equal edge's narrowing);
+    a load that lies inside takes the bound (in a word table, one starting at an
+    element: the monitor checks the alignment)."""
     out = {}
     for r in image.rows("irq-bounds.csv"):
         if r["variable"] == "*" or r["width"] in ("*", "far"):
@@ -234,15 +236,28 @@ def bounds() -> dict[tuple[str, int, int], tuple[int, int, int]]:
         lo, hi = int(r["lo"], 16), int(r["hi"], 16)
         if (r.get("except") or "").strip():     # a sentinel, else lo..hi: as one interval
             x = int(r["except"], 16)
-            if x == hi + 1 and hi + 1 <= mask(w):
+            if not (lo <= hi <= mask(w)) or x > mask(w) or lo <= x <= hi:
+                raise Violation(f"irq-bounds.csv: {r['class']}:{r['variable']} except {r['except']}: "
+                                f"not a {w}-bit value outside {r['lo']}..{r['hi']}")
+            if x == hi + 1:
                 hi = x
             elif x == mask(w) and lo == 0:
                 lo = -1     # FFh (FFFFh) or 0..hi: the signed interval -1..hi
-            else:
-                raise Violation(f"irq-bounds.csv: {r['class']}:{r['variable']} except {r['except']}: "
-                                f"not next to {r['lo']}..{r['hi']} (FFh or FFFFh below 0, or hi+1)")
+            else:           # apart: the hull, narrowed on a compare's not-equal edge
+                if gaps is not None:
+                    gaps[(r["class"], int(first, 16), w)] = (x, lo, hi)
+                lo, hi = min(lo, x), max(hi, x)
         out[(r["class"], int(first, 16), w)] = (lo, hi, int(last or first, 16))
     return out
+
+
+def gap_of(gaps, rows, cls, a, b, w):
+    """The apart sentinel (sentinel, lo, hi) of the irq-bounds.csv row a w-bit load
+    of cls bytes a..b takes its bound from, else None."""
+    for key, got in gaps.items():
+        if bound_of({key: rows[key]}, cls, a, b, w) is not None:
+            return got
+    return None
 
 
 def bound_of(rows, cls, a, b, w):
@@ -919,7 +934,8 @@ class Handler:
         self.prog = prog
         self.entry = entry
         self.code_cls = code_class(prog, entry)
-        self.bounds = bounds()
+        self.gaps = {}      # irq-bounds.csv rows whose sentinel lies apart from lo..hi
+        self.bounds = bounds(self.gaps)
         self.extents = extents()
         self.tables = tables()
         self.far_rows = far_tables()
@@ -1610,6 +1626,23 @@ class Handler:
         got = bound(x, w, cc, y)
         if got is False:
             return False
+        gap = None
+        if cc == "ne" and y[0] == "c" and self.gaps:
+            # a sentinel apart from lo..hi (irq-bounds.csv `except`): its not-equal
+            # edge holds lo..hi, in the register the variable was just loaded into
+            # and in the variable
+            src = self.loaded_from(self._prev[n], q, a) if la[0] == "reg" and a is not None else None
+            gap = self.mem_gap(q, src) if src is not None else None
+            if gap is None and isinstance(a, Mem):
+                gap = self.operand_gap(q, a)
+            if gap is not None and gap[0] == y[1] & mask(w):
+                got = got if got is not None else x
+                r = rng(got, w)
+                if r is None or max(r[0], gap[1]) > min(r[1], gap[2]):
+                    return False
+                got = mk(max(r[0], gap[1]), min(r[1], gap[2]), w)
+            else:
+                gap = None
         if got is not None:
             self.loc_put(n, q, la, got)
             src = self.loaded_from(self._prev[n], q, a) if la[0] == "reg" and a is not None else None
@@ -1619,7 +1652,9 @@ class Handler:
                 # states, which then widen sooner
                 mb = self.mem_bound(q, src)
                 src = src if mb is not None else None
-            if src is not None:     # the slot the register was just loaded from, too
+            if src is not None and gap is not None:
+                got2 = got
+            elif src is not None:   # the slot the register was just loaded from, too
                 got2 = bound(self.loc_get(q, src)[0] or (mb if src[1] >= FACT else None) or x,
                              w, cc, y)
                 if got2 is False:
@@ -1643,6 +1678,47 @@ class Handler:
             return None
         got = bound_of(self.bounds, next(iter(seg[1])), o.disp, o.disp + o.width // 8 - 1, o.width)
         return mk(*got, o.width) if got else None
+
+    def operand_gap(self, q, o):
+        """A constant-address memory operand's apart sentinel (self.gaps) as
+        (sentinel, lo, hi), else None."""
+        if not (isinstance(o, Mem) and o.seg != "ss" and not o.base and not o.index):
+            return None
+        seg = raw(q.regs[o.seg])
+        if seg[0] != "s" or len(seg[1]) != 1:
+            return None
+        return gap_of(self.gaps, self.bounds, next(iter(seg[1])), o.disp, o.disp + o.width // 8 - 1, o.width)
+
+    def mem_gap(self, q, loc):
+        """The apart sentinel (sentinel, lo, hi) every byte the memory fact location
+        loc may name shares (as mem_bound), else None."""
+        if loc[0] != "slot" or loc[1] < FACT:
+            return None
+        sr, base, index, disp, w = FACT_FORM[loc[1]]
+        seg = raw(q.regs[sr])
+        if seg[0] != "s" or len(seg[1]) != 1:
+            return None
+        lo = hi = disp
+        for r in (base, index):
+            if r:
+                got = srng(q.regs[r], 16)
+                if got is None:
+                    return None
+                lo, hi = lo + got[0], hi + got[1]
+        if lo < 0 or hi > 0xFFFF or hi - lo >= 0x100:
+            return None
+        cls = next(iter(seg[1]))
+        out = None
+        for a in range(lo, hi + 1):
+            got = gap_of(self.gaps, self.bounds, cls, a, a + w // 8 - 1, w)
+            if got is None and w == 16 and any(
+                    gc == cls and gw == 16 and self.bounds[(gc, gf, gw)][2] > gf and
+                    gf <= a <= self.bounds[(gc, gf, gw)][2] for gc, gf, gw in self.gaps):
+                continue    # between a word table's elements: no load (I3 checks the alignment)
+            if got is None or out is not None and got != out:
+                return None
+            out = got
+        return out
 
     def mem_bound(self, q, loc):
         """The irq-bounds.csv bound of the memory fact location loc's bytes (its

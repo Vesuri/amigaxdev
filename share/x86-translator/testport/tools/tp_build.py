@@ -59,6 +59,9 @@ DSEG:01C2 (any value), which irq-entry-bounds.csv bounds to 0..0Ah step 2 at the
 instruction, a store at DSEG:0900+SI (DSEG:0900..090A); and on a flag byte's branch SI
 0F01h at a store with the same bound: no value of it lies in the bound, so the path ends
 there (the monitor stops it) and the store is not in the footprint, only a runtime row.
+Then DI loaded from the word DSEG:01E0, 0 (idle) or 0A80h..0A9Fh (irq-bounds.csv: a
+sentinel apart from the bound, the load their hull), `or di,di; je`, and a store at
+DSEG:0000+DI on the not-0 edge, which narrows DI to the bound (DSEG:0A80..0A9F).
 """
 
 from __future__ import annotations
@@ -264,6 +267,13 @@ def main_code() -> Asm:
     a.at("entrycut")                            # irq-entry-bounds.csv: the path ends (I3 stops)
     a.raw(0x88, 0x84, 0x00, 0x0A)               # mov [si+0A00h],al: never in the footprint
     a.at("entrypast")
+    a.raw(0x57, 0x8B, 0x3E, 0xE0, 0x01)         # push di; mov di,[1E0h]: 0 or 0A80h..0A9Fh
+    a.raw(0x09, 0xFF)                           # or di,di
+    a.rel8(0x74, "gappast")                     # je: the sentinel
+    a.at("gapstore")
+    a.raw(0x88, 0x05)                           # mov [di],al: DSEG:0A80..0A9F
+    a.at("gappast")
+    a.raw(0x5F)                                 # pop di
     a.raw(0x84, 0xC0)                           # test al,al: the key clear's last flags
     a.raw(0x5E, 0x5B)                           # pop si; pop bx
     a.raw(0xC3)                                 # ret

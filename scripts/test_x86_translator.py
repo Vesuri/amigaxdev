@@ -102,7 +102,7 @@ def check_outputs(work: Path, exact: bool = True) -> list[str]:
                  "mem,0020,0x0020,0x0024,w,TP.EXE+000A5",     # ... its `dec bx; jns` loop's stores
                  "mem,0020,0x0028,0x002c,w,TP.EXE+000B2",     # ... and its `dec bx; js` loop's
                  "mem,0020,0x0050,0x0053,w,TP.EXE+000C4",     # ... its word-table loop's stores
-                 "mem,0020,0x006a,0x006a,w,TP.EXE+00189",     # ... a fact entering a callee
+                 "mem,0020,0x006a,0x006a,w,TP.EXE+00195",     # ... a fact entering a callee
                  "mem,0020,0x0073,0x0073,w,TP.EXE+000D7",     # ... and one leaving it
                  "mem,0020,0x01a0,0x01a0,w,TP.EXE+000E4",     # ... paths apart by a flag byte
                  "mem,0020,0x0084,0x0184,w,TP.EXE+000F0",     # ... a signed high byte
@@ -110,8 +110,9 @@ def check_outputs(work: Path, exact: bool = True) -> list[str]:
                  "runtime,load bound 0000..0005 (irq-load-bounds.csv; I3 checks every execution),,,,"
                  "TP.EXE+000F4",                              # ... which the monitor checks
                  "mem,0020,0x0400,0x05ff,w,TP.EXE+0010D",     # ... an index widened by the 1FFh step
-                 "mem,0020,0x0210,0x0218,w,TP.EXE+0016E",     # ... a channel byte not FFh (except)
-                 "mem,0020,0x0700,0x072f,w,TP.EXE+00180",     # ... a joined context, frame or not
+                 "mem,0020,0x0210,0x0218,w,TP.EXE+0017A",     # ... a channel byte not FFh (except)
+                 "mem,0020,0x0700,0x072f,w,TP.EXE+0018C",     # ... a joined context, frame or not
+                 "mem,0020,0x0a80,0x0a9f,w,TP.EXE+0016E",     # ... a pointer not its apart sentinel
                  "mem,0020,0x0800,0x0801,w,TP.EXE+00141",     # ... a `dec dx; jne` loop calling far
                  "mem,0020,0x0900,0x090a,w,TP.EXE+00153",     # ... an index an entry bound gives
                  "entry,si,0x0000,0x000a,2,TP.EXE+00153",     # ... the monitor's rule for it
@@ -487,7 +488,8 @@ def main(argv: list[str]) -> int:
                             ("nofactnarrow", ("0x0210,0x0218",)),
                             ("joinx", ("0x0700,0x072f",)),
                             ("nodeccalls", ("0x0800,0x0801",)),
-                            ("noentrybound", ("0x0900,0x090a", "cuts a path", "entry bound cuts"))):
+                            ("noentrybound", ("0x0900,0x090a", "cuts a path", "entry bound cuts")),
+                            ("nogap", ("0x0a80,0x0a9f",))):
             w = export(base, f"plant-{plant}", plant)
             r = gen(w, plant)
             failed = [x for x in check_outputs(w) if any(k in x for k in rows)]
@@ -511,7 +513,7 @@ def main(argv: list[str]) -> int:
                                   ("loadsite", "loadsite", "TP.EXE+000F8 is no handler load"),
                                   ("entrymid", "entrymid", "TP.EXE+00154 is no decoded instruction start"),
                                   ("noexcept", "noexcept", "into bounded 0020:01F0"),
-                                  ("badexcept", "badexcept", "except 0x80: not next to"),
+                                  ("badexcept", "badexcept", "except 0x04: not a 8-bit value outside 0..8"),
                                   ("noannotation", "", "a required annotation file is missing"),
                                   ("nowriters", "", "no column 'writers' (its columns: module, first, last, kind, form)")):
             w = export(base, f"plant-{name}", plant)
