@@ -266,7 +266,8 @@ static void out8(uint32_t port, uint8_t v) { rt_port_out(port, v, 8); }
 
 /* -- tests ------------------------------------------------------------------------------- */
 
-/* EXEC of the MZ: load module and relocation, the registers, the PSP and the MCB chain;
+/* EXEC of the MZ: load module and relocation, the registers, the PSP and the MCB chain,
+ * the shift state at 0417h (bda[]'s with RT_BIOS_DATA, else NumLock on);
  * with RT_EXEC_BUFFERED the executable in two reads, and without a buffer for it the image
  * and the relocations in one read each. The PSP's handler vectors in RT_PSP_HANDLER_SEG,
  * its parent RT_PARENT_PSP (the script's main build sets them apart, as under a loader).
@@ -297,6 +298,11 @@ static void test_exec(void)
     CHECK_EQ(rd16(lin(LOAD, 4)), 0x0012 + LOAD);
     CHECK_EQ(rt_entry_cs, LOAD);
     CHECK_EQ(rt_entry_ip, 0);
+#if RT_BIOS_DATA
+    CHECK_EQ(rd8(0x417), 0x00);     /* the shift state is bda[]'s: not listed, 00h */
+#else
+    CHECK_EQ(rd8(0x417), 0x20);     /* NumLock on */
+#endif
     CHECK_EQ(G_SS, LOAD + 0x10);
     CHECK_EQ(rt_r.sp, 0x0100);
     CHECK_EQ(rt_r.dx, PSP);

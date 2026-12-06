@@ -34,7 +34,9 @@ static uint8_t key_head;
 
 void rt_input_init(void)
 {
-    wr8(BDA_SHIFT, NUM);            /* reference: NumLock on */
+#if !RT_BIOS_DATA
+    wr8(BDA_SHIFT, NUM);            /* reference: NumLock on (with RT_BIOS_DATA, bda[]'s) */
+#endif
     wr16(BDA_HEAD, BUFFER_START);
     wr16(BDA_TAIL, BUFFER_START);
     wr16(BDA_START, BUFFER_START);
