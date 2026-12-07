@@ -733,6 +733,8 @@ with its own display owner overrides it, with FMODE 0 or its own measured window
 - No function-local statics: they need `__cxa_guard_*`, which the freestanding runtime lacks.
   Build with `-fcheck-new` so a failed `new` returns null.
 - A cross-object `bsr` is `R_68K_PC16`, which `elf2hunk` cannot represent; use `jsr`.
+- No undefined weak symbols: `elf2hunk` refuses them ("SHN_UNDEF symbol ..., type 1
+  unsupported"). For an optional hook, give the image without it an empty definition.
 - Every global a debugger reads must be kept from `--gc-sections` (a `PROBE_SYMS` list), or its
   symbol resolves into instruction bytes.
 - 4-byte alignment of globals (`aligned(4)`), the mul/div audit and the other link audits: [port toolchain](port-toolchain.md)
