@@ -251,7 +251,13 @@ CIA's level 6). While a restart waits, a later field may come: it updates the ar
 voice's pitch and level, and a second key-on on the voice arms it again in place of the
 first. A runtime of its own records its count of posted IRQ0 periods, whatever it calls it,
 at the point where it counts the edge. Check it with a count of restarts on their tick
-against late ones, and a plant that restarts at the field instead.
+against late ones, and a plant that restarts at the field instead. The late count depends
+on where `fm_field` runs: from the vertical blank the lag is bounded and a small delay
+leaves none late; from the first poll point after it (`rt_video_refresh`), main-thread work
+gives the lag a long tail (one port: most within 7 ticks of 291.3 Hz, some past 63). A
+larger delay there buys little and cuts more notes short by the next key-on, so take the
+bulk and bound the check at the measured ratio. A late restart starts when the field task
+sees it, no later than without the record.
 
 ### The port's own declarations
 
