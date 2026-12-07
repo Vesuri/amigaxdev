@@ -178,11 +178,16 @@ fsuae_stop() {
 
 # The checked-in .gdb scripts hardcode `target remote 127.0.0.1:2345`; run them
 # through this to get a copy that connects to $DEBUG_PORT instead.  Echoes the path.
+# The copy refuses memory writes after the connect: the stub ignores them and reports
+# success, so a `set var` would read back unchanged; this way it stops with "Writing to
+# memory is not allowed".  Breakpoints still insert.
 fsuae_gdb_script() {
   local src="$1" dst
   mkdir -p "$FSUAE_RUN"
   dst="$FSUAE_RUN/$(basename "$src")"
-  sed "s/127\.0\.0\.1:[0-9][0-9]*/127.0.0.1:$DEBUG_PORT/" "$src" > "$dst"
+  sed -e "s/127\.0\.0\.1:[0-9][0-9]*/127.0.0.1:$DEBUG_PORT/" \
+      -e '/^[[:space:]]*target remote/a\
+set may-write-memory off' "$src" > "$dst"
   echo "$dst"
 }
 

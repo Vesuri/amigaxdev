@@ -112,7 +112,7 @@ wait "$FSUAE_PID"
                 time.sleep(.2)
             else: raise AssertionError('OBS / LISTENER')
             script='set pagination off\nset confirm off\nset remotetimeout 120\nset stack-cache off\nset code-cache off\n'
-            script+=f'target remote 127.0.0.1:{port}\nmonitor fields 600\nmaintenance flush register-cache\n'
+            script+=f'target remote 127.0.0.1:{port}\nset may-write-memory off\nmonitor fields 600\nmaintenance flush register-cache\n'
             for phase in (1,2):
                 script+=f'if $d6 != {0x4f425330+phase:#x}\nquit 1\nend\n'
                 script+=f'printf "OBS {phase} d2=%lx d3=%lx cacr=%lx tc=%lx marker=%lx\\n",$d2,$d3,$d4,$d5,$d6\n'

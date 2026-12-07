@@ -79,6 +79,10 @@ class Gdb(_Reader):
         out = self.cmd(f'target remote 127.0.0.1:{port}', timeout=60)
         if 'Remote debugging' not in out and 'in ??' not in out and '0x' not in out:
             raise RuntimeError('connect failed:\n' + out)
+        # FS-UAE's stub ignores memory writes and reports success: refuse them, so a
+        # write fails with "Writing to memory is not allowed" instead of reading back
+        # unchanged. Breakpoints still insert.
+        self.cmd('set may-write-memory off')
 
     def cmd(self, text, timeout=30):
         # The pipe is unbuffered: a large script can be written in parts.

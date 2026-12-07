@@ -55,7 +55,7 @@ wait "$FSUAE_PID"
                 time.sleep(.2)
             else: raise AssertionError('OBS / LISTENER')
             script='set pagination off\nset confirm off\nset remotetimeout 120\n'
-            script+=f'target remote 127.0.0.1:{port}\nmonitor fields 600\nmaintenance flush register-cache\n'
+            script+=f'target remote 127.0.0.1:{port}\nset may-write-memory off\nmonitor fields 600\nmaintenance flush register-cache\n'
             script+='if $d6 != 0x43435231\nquit 1\nend\nset $table=$a3\n'
             for i in range(len(EXPECTED)):
                 script+=f'set $point=$table+*(short*)($table+{i*2})\nbreak *$point\ncontinue\nif $pc != $point\nquit 1\nend\ndelete breakpoints\n'

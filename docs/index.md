@@ -24,6 +24,7 @@ search for the affected option, helper or symptom before reading surrounding tex
 | Machine preset, CPU, RAM, ROM or MMU settings | [Named setups](reference/headless-fsuae.md#named-machine-setups) |
 | A data-cache option speeds up Chip RAM code on an MMU preset | [Chip RAM and the data cache](reference/headless-fsuae.md#chip-ram-and-the-data-cache-under-mmu-emulation) |
 | Emulator choice, debugger input, bounded field advancement | [Builds](reference/headless-fsuae.md#which-fs-uae), [harness commands](reference/headless-fsuae.md#harness-commands-native-builds) |
+| A gdb `set var` or fixture setting has no effect, or reads back unchanged | [The gdb stub](reference/headless-fsuae.md#the-gdb-stub): writes are dropped; `set may-write-memory off` makes them fail |
 | Window placement, sound or screenshots | [Window options](reference/headless-fsuae.md#sound-window-screenshots) |
 | Music loses notes or wobbles in tempo on a fast CPU; FS-UAE sounds right but hardware does not | [CPU-timed audio DMA waits](playbooks/new-game-playbook.md#8-baseline-profile), [Paula audio](reference/amiga-hardware.md#paula-audio), [FS-UAE's audio workaround](reference/headless-fsuae.md#sound-window-screenshots) |
 | Debugger RAM differs from CPU reads; stale flags | [Cache observer](reference/cache-observer.md), [register observer](reference/register-observer.md) |

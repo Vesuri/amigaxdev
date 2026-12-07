@@ -625,7 +625,10 @@ pitfalls: [headless FS-UAE](../reference/headless-fsuae.md); flags, audits and l
 - Every global a `.gdb` script reads must be kept by the linker (`PROBE_SYMS`); a collected symbol
   resolves into instruction bytes. A `.gdb` script aborts at the first unknown symbol.
 - The gdb stub serves reads and drops writes: inject test input from C (a `-D` flag and a VBI
-  window), and keep `.gdb` scripts read-only.
+  window), and keep `.gdb` scripts read-only. Put `set may-write-memory off` after `target
+  remote` in `debug.sh`'s preamble and run scripts with `-batch`, so a stray `set var` stops
+  the run with an error instead of reading back unchanged
+  ([the gdb stub](../reference/headless-fsuae.md#the-gdb-stub)).
 - Check that `.run/gdb-out.log` belongs to the current run and build before reading numbers.
 - No spaces anywhere on the build path (the LTO link spawns a path-encoded wrapper).
 

@@ -429,12 +429,19 @@ after `make setup` rebuilds it.
   emulated memory reads back unchanged, with no error, in ports and WHDLoad projects alike
   (`M`/`P`/`G` packets are ignored). Put every stimulus in the binary: a `-D` flag with a
   VBL-count window, a startup-sequence argument, or a slave option. `.gdb` scripts only read.
+  **Make a write fail loudly:** `set may-write-memory off` right after `target remote` turns
+  it into "Writing to memory is not allowed"; software breakpoints still insert and hit.
+  `amigaxdev.gdbserve`, the observer tests and `fsuae_gdb_script`'s copies of a checked-in
+  script set it; a port's own `debug.sh` preamble must too. Run a script with `-batch` (or
+  stdin from `/dev/null`): an error with stdin open leaves gdb at its prompt and the emulator
+  stopped at the breakpoint until the run is killed, instead of ending with an error status.
 - **Attach within `--remote_debugger=N` seconds** of launch (`DEBUG_WAIT`, default 20). Without
   a trigger the stub stops serving after that.
 - Connect to `127.0.0.1`, not `localhost` (IPv6). The stub accepts one client: wait for the
   port with `lsof -nP -iTCP:$DEBUG_PORT -sTCP:LISTEN`, never by connecting to it.
 - Run gdb with `-q -l 10`, `HOME` and `XDG_CACHE_HOME` pointing into `.run/`, and a preamble of
-  `set pagination off`, `set confirm off`, `set remotetimeout 90`, `target remote`. Pass the
+  `set pagination off`, `set confirm off`, `set remotetimeout 90`, `target remote`,
+  `set may-write-memory off` (above), and `-batch` for a script. Pass the
   timeout once on the command line (`-iex "set remotetimeout 90"`) rather than in every script:
   on a loaded host gdb's default 2 s expired during the handshake (`'vMustReplyEmpty': timeout`)
   in every script that lacked it.
