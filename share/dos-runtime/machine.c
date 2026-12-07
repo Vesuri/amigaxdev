@@ -982,6 +982,11 @@ uint32_t rt_irq_c(uint32_t d6, uint32_t ip)
                 rt_keyboard_latch(cs, (uint16_t)ip);   /* the handler reads 60h */
             }
 #endif
+#if RT_ASYNC_HANDLER_TABLE
+            if (vector == 8) {
+                ++rt_irq0_runs;     /* another handler's tick: an IRQ0 delivery all the same */
+            }
+#endif
             uint32_t frame = deliver(vector, cs, (uint16_t)ip);
             irq_settle();
             return frame;

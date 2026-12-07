@@ -78,6 +78,9 @@ A sixth build, the example with counter reads without a latch (RT_PIT_UNLATCHED)
   present with no rectangles, plat_crtc_start called with the start before it; the frame
   stays VGA memory from byte 0 (a store presented at its memory row); a start set back
   before a present passes nothing.
+- asynctable (RT_ASYNC_HANDLER_TABLE): a posted tick for the proved INT 08h handler runs
+  asynchronously, one for another handler is delivered at the poll; both count in
+  rt_irq0_runs.
 
 The files test also checks IOCTL 07h of a file (RT_DOS_STATUS_FILES), AH=0Eh
 (RT_DOS_SELECT_DRIVE) and AH=2Ah (RT_DOS_GET_DATE).
@@ -121,7 +124,7 @@ TESTS_EMS = ("emm",)
 # Run in a fifth build, the example with an EXEPACK root (EXEPACK below).
 TESTS_EXEPACK = ("exepack",)
 # Run in a sixth build, the example with counter reads without a latch (UNLATCHED below).
-TESTS_UNLATCHED = ("unlatched", "crtcplat")
+TESTS_UNLATCHED = ("unlatched", "crtcplat", "asynctable")
 M68K_CC = os.environ.get("M68K_CC", str(Path.home() / ".local/opt/bin/m68k-amiga-elf-gcc"))
 M68K_OBJDUMP = M68K_CC[:-3] + "objdump" if M68K_CC.endswith("gcc") else "m68k-amiga-elf-objdump"
 
@@ -233,6 +236,8 @@ PLANTS = [
     ("video.c", "#define START4() 0u\nstatic uint16_t presented_start;",
      "#define START4() ((uint32_t)rt_vga_regs.start * 4u)\nstatic uint16_t presented_start;", "crtcplat"),
     ("video.c", "        presented_start = start;\n", "", "crtcplat"),
+    ("machine.c", "                ++rt_irq0_runs;     /* another handler's tick", "                (void)0;     /* another handler's tick",
+     "asynctable"),
 ]
 
 # The main build's profile over the example: the shell's handlers in another segment than
@@ -254,8 +259,8 @@ EMS = {"RT_EMS": "1", "RT_DOS_EMM_DEVICE": "1"}
 EXEPACK = {"RT_EXEC_EXEPACK": "1"}
 # Counter reads without a latch over the example (the sixth build's profile), and an OPL3's
 # status port (no low bits), the BIOS INT 09h without INT 15h under the drain guard, and
-# the CRTC start passed to the platform.
-UNLATCHED = {"RT_PIT_UNLATCHED": "1", "RT_KEY_INT15": "0"}
+# the CRTC start passed to the platform, and the asynchronous IRQ0 for the proved handler alone.
+UNLATCHED = {"RT_PIT_UNLATCHED": "1", "RT_KEY_INT15": "0", "RT_ASYNC_HANDLER_TABLE": "1"}
 UNLATCHED_CONSTANTS = ["#define RT_OPL_STATUS_LOW 0x00", "#define RT_CRTC_START_PLATFORM 1"]
 # The segment window's frames (RT_VRAM_WINDOW: no graphics driver) over the example.
 VRAM_WINDOW = {"RT_VRAM_WINDOW": "1", "RT_VRAM_STRAY_AT": "0", "RT_PRESENT_WINDOW": "1", "RT_FRAME_MOUSE_POLL": "1",

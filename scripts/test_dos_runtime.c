@@ -1738,6 +1738,31 @@ static void test_unlatched(void)
 }
 #endif
 
+#if RT_ASYNC_HANDLER_TABLE
+const uint16_t irq0_async_handler[2] = {LOAD, 0x0010};
+
+/* RT_ASYNC_HANDLER_TABLE: a posted tick for the proved handler runs asynchronously
+ * (rt_irq_c 1); one for another guest handler is delivered at the poll as any guest
+ * vector. Both are IRQ0 deliveries in rt_irq0_runs (the frame logic's and the key-on
+ * record's tick count). */
+static void test_asynctable(void)
+{
+    start();
+    set_vector(8, LOAD, 0x0010);
+    rt_irq_post(8);
+    RT_RAISE_IRQ();
+    CHECK_EQ(deliver_posted(), 1);
+    CHECK_EQ(rt_irq0_runs, 1);
+    set_vector(8, LOAD, 0x0020);
+    rt_irq_post(8);
+    RT_RAISE_IRQ();
+    CHECK(rt_irq_c((uint32_t)LOAD << 16 | 1, 0x0200) != 1);
+    CHECK_EQ(rt_irq0_runs, 2);
+    puts("asynctable: the proved handler's tick asynchronous, another's delivered at the poll; "
+         "both counted");
+}
+#endif
+
 #if RT_CRTC_START_PLATFORM
 static void crtc_start(uint16_t start)
 {
@@ -1826,6 +1851,9 @@ static const struct { const char *name; void (*run)(void); } tests[] = {
 #endif
 #if RT_CRTC_START_PLATFORM
     {"crtcplat", test_crtcplat},
+#endif
+#if RT_ASYNC_HANDLER_TABLE
+    {"asynctable", test_asynctable},
 #endif
 };
 
