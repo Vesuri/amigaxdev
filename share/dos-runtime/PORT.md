@@ -243,6 +243,16 @@ interrupt; or, knowing when each tick ran in the field, it starts the DMA at the
 one field later (a copper interrupt or a CIA one-shot). A tick older than the field's (a
 restart for a new channel, not a key-on) starts at the field's start.
 
+The fixed number of ticks must cover the lag from a key-on to the field that arms its
+restart, measured (the field's work runs late on a slow CPU): at 65 Hz on a 68030, 3 (with 2,
+one restart in 70 came late); at 145.6 Hz, 5 held. A restart started from the tick interrupt brings its DMA-off wait into that
+interrupt (Paula idles only at a period's end: a busy wait of up to some 16 lines at the
+CIA's level 6). While a restart waits, a later field may come: it updates the armed
+voice's pitch and level, and a second key-on on the voice arms it again in place of the
+first. A runtime of its own records its count of posted IRQ0 periods, whatever it calls it,
+at the point where it counts the edge. Check it with a count of restarts on their tick
+against late ones, and a plant that restarts at the field instead.
+
 ### The port's own declarations
 
 `port_config.h` also declares the port data the runtime or the platform reads, such as a
