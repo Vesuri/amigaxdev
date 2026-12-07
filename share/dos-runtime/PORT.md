@@ -235,10 +235,13 @@ writes; any other value stops. Chained video also stops on a memory mode without
 the field's start plays a driver's faster timer (a beat every 29 or 30 ticks of 145.6 Hz)
 on field boundaries: beats of 10 or 11 fields, 20 ms of onset jitter. `rt_opl_keyon_at[ch]`
 (`runtime.h`) holds `rt_irq0_runs` at channel ch's last key-on edge. For a voice with
-`restart`, a platform that knows when each guest IRQ0 tick ran in the field can start its
-DMA at the same point one field later (a copper interrupt or a CIA one-shot), so the latency
-is constant and the rhythm the timer's. A tick older than the field's (a restart for a new
-channel, not a key-on) starts at the field's start.
+`restart`, a platform keeps the timer's rhythm with a constant latency in either of two
+ways: where the guest's IRQ0 comes from the platform's own timer interrupt (a CIA timer at
+the programmed rate), it arms the restart for the tick a fixed number of ticks after the
+key-on's (comparing `rt_irq0_runs` at each tick's entry) and starts the DMA from that tick's
+interrupt; or, knowing when each tick ran in the field, it starts the DMA at the same point
+one field later (a copper interrupt or a CIA one-shot). A tick older than the field's (a
+restart for a new channel, not a key-on) starts at the field's start.
 
 ### The port's own declarations
 
