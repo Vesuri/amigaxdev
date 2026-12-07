@@ -108,8 +108,14 @@ AmigaXDev installs these ([environment](../environment.md)):
     from `$38`/`$b0` with every sprite (checked in real video). The framework's AGA branch is an
     unmeasured pair. Derive the values for your width and validate the picture ([AGA display and
     palette](#aga-display-and-palette));
-  - coarser hardware scrolling: at 64-bit fetch a smooth horizontal scroll needs the extra AGA
-    scroll bits in `BPLCON1` and a fetch window that starts earlier;
+  - coarser hardware scrolling: at 64-bit fetch the pointers move in 8-byte (64-pixel) steps,
+    so a smooth horizontal scroll needs the AGA delay bits in `BPLCON1` ([AGA display and
+    palette](#aga-display-and-palette)) and a fetch window one 64-bit fetch earlier. A recipe
+    checked in real video for a lores 8-plane left scroll by s pixels: `DDFSTRT` `$18` with
+    `DDFSTOP` `$b0` (one fetch more than `$38`/`$b0`; check what the earlier start costs the
+    sprites, below), each modulo 8 bytes less than without the extra fetch, pointer = plane +
+    ceil64(s) / 8 − 8, delay ceil64(s) − s on both playfields, and 8 bytes of padding before
+    each plane for the fetch at s = 0;
   - an OCS/ECS path that writes FMODE 0 (detect AGA as in [Targets](#targets));
   - when an original's screens move to an 8-byte boundary, every reference to them moves
     too, data tables of line addresses included (a gauge marker drawn from such a table
@@ -298,7 +304,8 @@ re-inserts the system copper list after every `WaitTOF`.
 - **Hardware scrolling by pointer**: a circular bitplane whose pointers advance each line scrolls
   vertically with no copying; refill hidden lookahead rows in blocks.
 - **Screen shake is a display scroll, not a repaint.** Shift right with the `BPLCON1` delay;
-  shift left by fetching one word further on (`BPLxPT` + 2) and delaying by the rest; move the
+  shift left by fetching one fetch unit further on (`BPLxPT` + 2 at FMODE 0, + 8 at FMODE 3:
+  [FMODE 3](#the-chip-bus)'s scrolling recipe) and delaying by the rest; move the
   hardware sprites by the same amount. Clip retained content a few pixels wider than the
   window so the exposed edge columns hold real pixels. One game saved about 39 ms of
   blitter-bound repaint per shaken update.
@@ -381,6 +388,16 @@ re-inserts the system copper list after every `WaitTOF`.
   remaps every pen) and the sprite bank bits 7–0 as the sprites need: the system's `$0011`
   puts sprites at COLOR16–31 ([Sprites](#sprites)); `BPLCON4` 0 moves them to COLOR00–15. The
   system's `BPLCON2` is `$0024` ([Write-only registers](#write-only-registers)).
+- **AGA `BPLCON1` (`$102`) delays in 35 ns (super-hires) units, its new bits apart from the
+  old ones.** Per playfield the delay is 8 bits: PF1H7–6 in bits 11–10, PF1H5–2 (the OCS lores
+  pixels 0–15) in bits 3–0, PF1H1–0 (quarter lores pixels) in bits 9–8; PF2 likewise in bits
+  15–14, 7–4 and 13–12 (AGA Guide, `BPLCON1`). A lores delay d of 0–63 is d bits 3–0 in bits
+  3–0 and d bits 5–4 in bits 11–10 (PF1), 7–4 and 15–14 (PF2). Putting the 16- and 32-pixel
+  bits into 13–12 scrolls the even planes by quarter pixels (12.75 instead of 60).
+- **Check a hardware scroll in real video, not only through a model of the registers you
+  wrote.** A copper-list decoder that shares the author's misreading of a register passes;
+  the emulator's screenshot of the field does not. Prove that the real-video check sees what a
+  decoder cannot with a plant only the picture shows (a `BPLCON4` XOR value).
 - **Interleave the bitmap so chunky and planar share the row offset** (`y * 320`): one multiply
   serves both.
 - **A 24-bit colour is two MOVEs**: high nibbles, then `BPLCON3` LOCT (`$0200`) low nibbles, with
