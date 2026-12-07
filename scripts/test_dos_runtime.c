@@ -772,6 +772,14 @@ static void test_chained(void)
     mark(1, 0, 320);
     rt_video_flush();
     CHECK_EQ(last_frame[199 * 320 + 319], 0x67);
+    int seen = presents;
+    wr8(0xa0000 + 25, 0x89);            /* row 198's wrapped half: its group presented */
+    mark(0, 0, 32);
+    rt_video_flush();
+    CHECK_EQ(presents, seen + 1);
+    CHECK(last_n == 1 && last_rects[0].y0 == 198 && last_rects[0].y1 == 199 && last_rects[0].x0 == 192 &&
+          last_rects[0].x1 == 224);
+    CHECK_EQ(last_frame[198 * 320 + 201], 0x89);
     out8(0x3d4, 0x0c);
     out8(0x3d5, 0x00);
     out8(0x3d4, 0x0d);
