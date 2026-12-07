@@ -265,6 +265,15 @@ DRIVE_LOG = "start\n" + "".join(f"line {i}\n" for i in range(DRIVE_LINES))
 DRIVE_FIELDS, DRIVE_STEPS = 25, 40
 
 
+def fast_base(e):
+    """The Fast RAM's base: Zorro II at 200000h, or Zorro III (a1200-040: no Zorro II Fast
+    RAM), where the stub answers a read instead of an error."""
+    for base in (0x200000, 0x40000000, 0x10000000):
+        if not e.send(f"m{base:x},4").startswith("E"):
+            return base
+    raise AssertionError("no Fast RAM answers at 200000h, 40000000h or 10000000h")
+
+
 def drive_sequence(fsuae, setup):
     """A directory-drive boot on a data-cache setup (indirect UAE board): the startup-sequence
     writes DH0:log a line at a time, then DH0:ok. `fields 25` until DH0:ok exists, then two
@@ -287,7 +296,7 @@ def drive_sequence(fsuae, setup):
             rec["log"] = digest((e.dh0 / "log").read_bytes()) if (e.dh0 / "log").exists() else None
             after = after if after is not None or not rec["ok"] else i + 2
             if after is not None and i == after:
-                rec["fast"] = digest(e.mem(0x200000, 0x800000))
+                rec["fast"] = digest(e.mem(fast_base(e), 0x800000))
                 break
         else:
             run.failures.append(f"DH0:ok missing after {DRIVE_STEPS * DRIVE_FIELDS} fields")
