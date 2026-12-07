@@ -179,6 +179,17 @@ void plat_present(const uint8_t *frame, const struct plat_rect *rects, int32_t n
     memcpy(last_rects, rects, (size_t)n * sizeof *rects);
 }
 void plat_palette(const uint8_t *dac) { (void)dac; ++palettes; }
+#if RT_CRTC_START_PLATFORM
+static int crtc_starts;         /* plat_crtc_start calls, the presents at the last one */
+static int crtc_start_presents;
+static uint16_t last_crtc_start;
+void plat_crtc_start(uint16_t start)
+{
+    ++crtc_starts;
+    crtc_start_presents = presents;
+    last_crtc_start = start;
+}
+#endif
 #if RT_DEV_EGA
 static uint8_t last_colours[16 * 3];
 void plat_present_ega(const uint8_t *planes, const struct plat_rect *rects, int32_t n)
@@ -1727,6 +1738,68 @@ static void test_unlatched(void)
 }
 #endif
 
+#if RT_CRTC_START_PLATFORM
+static void crtc_start(uint16_t start)
+{
+    out8(0x3d4, 0x0c);
+    out8(0x3d5, (uint8_t)(start >> 8));
+    out8(0x3d4, 0x0d);
+    out8(0x3d5, (uint8_t)start);
+}
+
+/* RT_CRTC_START_PLATFORM: a start change marks no row but brings a present with no rects,
+ * the start passed to plat_crtc_start before it; the frame stays VGA memory from byte 0
+ * (a store presented at its memory row); an unchanged start presents nothing more, a
+ * start back to the presented one before a present passes nothing. */
+static void test_crtcplat(void)
+{
+    start();
+    rt_r.ax = 0x0013;
+    rt_int10();
+    rt_video_flush();
+    wr8(0xa0000 + 3 * 320 + 5, 0x44);
+    mark(3, 0, 32);
+    rt_video_flush();
+    int seen = presents;
+    CHECK_EQ(last_frame[3 * 320 + 5], 0x44);
+    CHECK_EQ(crtc_starts, 0);
+    crtc_start(0xf0);                   /* the measured shake's first step: 3 rows */
+    for (int r = 0; r < 200; ++r) {
+        CHECK_EQ(rt_vram_rows[r].hi, 0);
+    }
+    rt_video_flush();
+    CHECK_EQ(presents, seen + 1);
+    CHECK_EQ(last_n, 0);
+    CHECK_EQ(crtc_starts, 1);
+    CHECK_EQ(last_crtc_start, 0xf0);
+    CHECK_EQ(crtc_start_presents, seen);        /* before its present */
+    CHECK_EQ(last_frame[3 * 320 + 5], 0x44);
+    CHECK_EQ(last_frame[0 * 320 + 5], 0x00);
+    rt_video_flush();
+    CHECK_EQ(presents, seen + 1);
+    wr8(0xa0000 + 10 * 320 + 33, 0x55);
+    mark(10, 32, 64);
+    rt_video_flush();
+    CHECK_EQ(presents, seen + 2);
+    CHECK_EQ(crtc_starts, 1);
+    CHECK(last_n == 1 && last_rects[0].y0 == 10 && last_rects[0].y1 == 11 && last_rects[0].x0 == 32);
+    CHECK_EQ(last_frame[10 * 320 + 33], 0x55);
+    crtc_start(0x50);
+    crtc_start(0xf0);                   /* back before a present: nothing to pass */
+    rt_video_flush();
+    CHECK_EQ(presents, seen + 2);
+    CHECK_EQ(crtc_starts, 1);
+    crtc_start(0);
+    rt_video_flush();
+    CHECK_EQ(presents, seen + 3);
+    CHECK_EQ(crtc_starts, 2);
+    CHECK_EQ(last_crtc_start, 0);
+    CHECK_EQ(last_n, 0);
+    puts("crtcplat: a CRTC start change marks no row, presents once with no rects after "
+         "plat_crtc_start; the frame from byte 0");
+}
+#endif
+
 static const struct { const char *name; void (*run)(void); } tests[] = {
     {"exec", test_exec}, {"pit", test_pit}, {"irq0", test_irq0}, {"kbc", test_kbc},
     {"gameport", test_gameport}, {"opl", test_opl}, {"dac", test_dac},
@@ -1750,6 +1823,9 @@ static const struct { const char *name; void (*run)(void); } tests[] = {
 #endif
 #if RT_PIT_UNLATCHED
     {"unlatched", test_unlatched},
+#endif
+#if RT_CRTC_START_PLATFORM
+    {"crtcplat", test_crtcplat},
 #endif
 };
 

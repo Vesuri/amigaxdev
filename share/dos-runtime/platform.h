@@ -103,6 +103,14 @@ void plat_present(const uint8_t *view, const struct plat_rect *rects, int32_t n,
 #else
 void plat_present(const uint8_t *frame, const struct plat_rect *rects, int32_t n);
 #endif
+#if RT_CRTC_START_PLATFORM
+/* RT_CRTC_START_PLATFORM: chained mode 13h's CRTC start changed (a word address: the
+ * shown picture begins at VGA memory byte start * 4, wrapping at 64 KiB), called in a
+ * present before its plat_present, which then comes even with n 0; the frame passed is
+ * VGA memory from byte 0 whatever the start. The platform shows the start with that
+ * present (a start it cannot show stops by name). */
+void plat_crtc_start(uint16_t start);
+#endif
 /* The DAC changed (256 x 6-bit R, G, B). */
 void plat_palette(const uint8_t *dac);
 #if RT_DEV_EGA

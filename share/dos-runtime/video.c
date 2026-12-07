@@ -17,7 +17,9 @@
  *   platform at the next present or at a blank with no rows to show.
  * - RT_FRAME_CRTC_START: a CRTC start address write (a page flip) presents at once.
  * - Chained mode 13h (RT_VIDEO_PLANAR 0) shows VGA memory from byte CRTC start * 4 on,
- *   wrapping at 64 KiB; a start change shows every row at the next present.
+ *   wrapping at 64 KiB; a start change shows every row at the next present. With
+ *   RT_CRTC_START_PLATFORM the frame is VGA memory from byte 0 and the next present passes
+ *   a changed start to plat_crtc_start (no row reconverted).
  * - A screen drawn or faded without a flip is shown at the boundary after a vertical blank,
  *   or as it stands at a vertical blank after a field with no boundary, unless a driver
  *   call published within RT_FRAME_UNFLIPPED_FIELDS fields.
@@ -708,8 +710,21 @@ static void present_rows(void)
 
 #else
 /* The CRTC start in chained mode 13h: the shown frame is VGA memory from byte start * 4
- * on, wrapping at 64 KiB (the doubleword display address); the marks are memory rows. */
-#if RT_DEV_VGA
+ * on, wrapping at 64 KiB (the doubleword display address); the marks are memory rows.
+ * With RT_CRTC_START_PLATFORM the frame stays VGA memory from byte 0 and the platform
+ * shows the start (plat_crtc_start). */
+#if RT_DEV_VGA && RT_CRTC_START_PLATFORM
+#define START4() 0u
+static uint16_t presented_start;    /* the start of the last present (plat_crtc_start) */
+
+/* vga.c: the CRTC start changed in chained mode 13h; shown at the next present. No row is
+ * marked: rows due with none marked bring a present, which takes the start. */
+void rt_video_start_moved(void)
+{
+    rt_vram_top = 0;
+    rt_vram_bottom = rt_vram_bottom ? rt_vram_bottom : 1;
+}
+#elif RT_DEV_VGA
 #define START4() ((uint32_t)rt_vga_regs.start * 4u)
 static uint8_t start_moved;     /* the start changed since the last present: every row */
 
@@ -802,7 +817,7 @@ static uint16_t changed_groups(int r, uint16_t x0, uint16_t x1)
     uint32_t o = (uint32_t)r * 320u + x0;
     uint32_t src = (o + START4()) & 0xffffu;
     uint32_t *h = frame + (o + x1 - x0) / 4;
-#if RT_DEV_VGA
+#if RT_DEV_VGA && !RT_CRTC_START_PLATFORM
     if (src + (uint32_t)(x1 - x0) > 0x10000u) {
         return changed_groups_wrapped(src, h, x0, x1);
     }
@@ -837,7 +852,14 @@ static void present_rows(void)
     }
 #endif
     int shown = rd8(BDA_MODE) == 0x13;
-#if RT_DEV_VGA
+#if RT_DEV_VGA && RT_CRTC_START_PLATFORM
+    uint16_t start = rt_vga_regs.start;
+    int moved = shown && start != presented_start;
+    if (moved) {
+        presented_start = start;
+        plat_crtc_start(start);
+    }
+#elif RT_DEV_VGA
     if (start_moved) {
         start_moved = 0;            /* every row marked (rt_video_start_moved) */
     } else if (shown && rt_vga_regs.start != 0) {
@@ -914,7 +936,11 @@ static void present_rows(void)
         }
     }
 #endif
+#if RT_DEV_VGA && RT_CRTC_START_PLATFORM
+    if (n || moved) {           /* a start change presents even with no rows */
+#else
     if (n) {
+#endif
         rt_present_due = 0;
         plat_present((const uint8_t *)frame, rects, n);
     }
@@ -1406,6 +1432,9 @@ int rt_video_fields(rt_field_fn *f, void *ctx, int saving)
 #if !RT_VIDEO_PLANAR && !RT_PRESENT_WINDOW && !RT_PRESENT_PATCH
     f(ctx, "video.whole", &whole, sizeof whole);
     f(ctx, "video.frame", frame, sizeof frame);
+#if RT_DEV_VGA && RT_CRTC_START_PLATFORM
+    f(ctx, "video.presented_start", &presented_start, sizeof presented_start);
+#endif
 #elif RT_PRESENT_WINDOW && !RT_VRAM_WINDOW
     f(ctx, "video.raw", raw, sizeof raw);
 #elif RT_PRESENT_PATCH && RT_DEV_EGA

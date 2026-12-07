@@ -619,7 +619,11 @@
  *                          flag of the record at linear a; default 16 bytes, the flags word's
  *                          bit 15 (rd16(a) & 8000h)
  * RT_OPL_STATUS_LOW        with RT_DEV_OPL_TIMERS: the status port's bits 0-6 under the
- *                          timer flags; default 06h (an OPL2), 00h for an OPL3 */
+ *                          timer flags; default 06h (an OPL2), 00h for an OPL3
+ * RT_CRTC_START_PLATFORM   1 (with RT_DEV_VGA, chained mode 13h presented from the frame):
+ *                          the CRTC start goes to the platform (platform.h plat_crtc_start)
+ *                          with the next present, the frame staying VGA memory from byte 0
+ *                          (no row reconverted); default 0, the frame shown from start * 4 */
 #ifndef RT_FILE_READ_HOOK
 #define RT_FILE_READ_HOOK(p, n) ((void)0)
 #endif
@@ -637,6 +641,13 @@
 #endif
 #ifndef RT_OPL_STATUS_LOW
 #define RT_OPL_STATUS_LOW 0x06
+#endif
+#ifndef RT_CRTC_START_PLATFORM
+#define RT_CRTC_START_PLATFORM 0
+#endif
+#if RT_CRTC_START_PLATFORM && (!RT_DEV_VGA || RT_VIDEO_PLANAR || RT_PRESENT_WINDOW || RT_PRESENT_PATCH || \
+                               RT_VRAM_WINDOW)
+#error "RT_CRTC_START_PLATFORM needs RT_DEV_VGA and excludes RT_VIDEO_PLANAR, RT_PRESENT_WINDOW, RT_PRESENT_PATCH and RT_VRAM_WINDOW"
 #endif
 
 #if RT_POINTER_SPRITE && (!defined(RT_POINTER_TRANSPARENT) || !defined(RT_POINTER_FILL) || \
