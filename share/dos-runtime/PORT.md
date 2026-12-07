@@ -258,9 +258,12 @@ against late ones, and plants that restart at the field, one tick early, and nev
 host test of the arming catches all three). The late count depends
 on where `fm_field` runs: from the vertical blank the lag is bounded and a small delay
 leaves none late; from the first poll point after it (`rt_video_refresh`), main-thread work
-gives the lag a long tail (one port: most within 7 ticks of 291.3 Hz, some past 63). A
-larger delay there buys little and cuts more notes short by the next key-on, so take the
-bulk and bound the check at the measured ratio. A late restart starts when the field task
+gives the lag a long tail (one port: most within 7 ticks of 291.3 Hz, some past 63;
+another at 256 Hz on a 68030: 42% on their tick at 4, 76% at 6, about 90% at 8, about 95%
+at 10). A larger delay there buys little and cuts more notes short by the next key-on, so
+take the bulk and bound the check at the measured ratio. The delay must stay below the
+music's shortest gap between key-ons on one channel (measure it): a key-on inside the
+delay re-arms the voice before the armed note starts, and that note is lost. A late restart starts when the field task
 sees it, no later than without the record.
 
 ### The port's own declarations
