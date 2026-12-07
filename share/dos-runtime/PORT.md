@@ -249,9 +249,13 @@ one restart in 70 came late); at 145.6 Hz, 5 held. A restart started from the ti
 interrupt (Paula idles only at a period's end: a busy wait of up to some 16 lines at the
 CIA's level 6). While a restart waits, a later field may come: it updates the armed
 voice's pitch and level, and a second key-on on the voice arms it again in place of the
-first. A runtime of its own records its count of posted IRQ0 periods, whatever it calls it,
+first. An armed restart that no tick reaches within a few fields (a build without the
+timer, a held timer) starts at the field, so a voice is never armed forever. Ticks that
+catch up in a burst after the timer was held arrive late whatever the delay. A runtime of
+its own records its count of posted IRQ0 periods, whatever it calls it,
 at the point where it counts the edge. Check it with a count of restarts on their tick
-against late ones, and a plant that restarts at the field instead. The late count depends
+against late ones, and plants that restart at the field, one tick early, and never (a
+host test of the arming catches all three). The late count depends
 on where `fm_field` runs: from the vertical blank the lag is bounded and a small delay
 leaves none late; from the first poll point after it (`rt_video_refresh`), main-thread work
 gives the lag a long tail (one port: most within 7 ticks of 291.3 Hz, some past 63). A
