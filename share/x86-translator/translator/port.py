@@ -120,6 +120,8 @@ VARIANT_DEFAULTS: dict = {
                                     # unrolled up to UNROLL counts
     "irq_narrow": True,             # a low byte's compare bounds its word; a fixed-class word
                                     # compared as a number
+    "irq_if_kept_pairs": False,     # a flags.csv pair's POPF that restores the IF it finds (no
+                                    # instruction between can change IF) is no sync point
     # sem.py (and lineage_b lower.py)
     "far_pointer_unwrapped": False, # far CALL/JMP [m]: the segment word at linear offset+2
     # lineage_b only: the default is the lineage's own (its later) behaviour

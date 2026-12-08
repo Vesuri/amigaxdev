@@ -21,6 +21,15 @@ is no effect: the native reproduces the device model's state."""
             effect(p, n, device) and not (ports and port_write(p, n)))
 
 
+def admitted(p, row, n):
+    """hle.csv syncs: a sync access the owner admitted in this row, in its root flow only,
+and nothing else forbidden there (the reference takes no interrupt inside the row once
+re-recorded)."""
+    return (n in getattr(p, 'compute_syncs', {}).get(row, ()) and
+            getattr(p, 'sync', {}).get(n) == 'access' and not effect(p, n) and
+            n not in p.diagnostic_hooks and n not in getattr(p, 'diagnostic_reps', {}))
+
+
 def port_write(p, n):
     """OUT DX,AL, the one effect a row declaring `ports` (hle.csv) may hold
 in its root. The native declines unless DX is a declared port and makes the
@@ -145,7 +154,8 @@ OUT is admitted anywhere in the body (forbidden).
                 raise LowerError(f'compute: unresolved flow {n}')
             if root and (n[0] != first[0] or not low <= n[1] < limit):
                 raise LowerError(f'compute: flow outside the declared range at {n}')
-            if forbidden(p, n, root and ports, device) or n in p.hle and n != first or n in getattr(p, 'entry_of', {}) \
+            if forbidden(p, n, root and ports, device) and not (root and admitted(p, first, n)) \
+                    or n in p.hle and n != first or n in getattr(p, 'entry_of', {}) \
                     and p.entry_of[n][0] != first:
                 raise LowerError(f'compute: sync point, hook or external effect at {n}')
             nodes.add(n)
