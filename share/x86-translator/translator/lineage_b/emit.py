@@ -1362,7 +1362,9 @@ class Program:
         they now fall into the next run."""
         u = self.units[mod]
         pos = {o: k for k, o in enumerate(run)}
-        offs = self.offsets.setdefault(mod, sorted(u.insns))
+        if mod not in self.offsets:     # once per module (setdefault would sort each call)
+            self.offsets[mod] = sorted(u.insns)
+        offs = self.offsets[mod]
         nxt = bisect.bisect_right(offs, run[-1])
         place = {}
         if u.insns[run[-1]].op in TERMINAL and nxt < len(offs):
