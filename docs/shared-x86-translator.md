@@ -203,6 +203,15 @@ built for that from the start, and the new port uses them from its first generat
   versions, its command line) and skips a check whose key has a recorded pass. It records each
   pass's CPU time and bounds a run by CPU time, never wall-clock time, so load from other work
   can't fail a check. `affected` lists the checks a rerun would run.
+  - A declaration is checked against what the run reads: with `--watch PATH`, every Python
+    process the check starts logs the files under PATH it reads, and a read no `--input`
+    covers fails the run. Watch the inputs checks choose among (`annotations/`, `build/gen`),
+    so each check can name the annotation tables it reads instead of all of them, and an
+    edit to one table stales only its readers.
+  - A check that reads generated code declares `build/gen` and runs with
+    `--tool "python3 -m translator.gen --fresh"`: that exits 1 unless every module's
+    `; inputs` line is the generator's digest of the current inputs, so a stale `build/gen`
+    stops the check instead of letting it pass on old code.
 - **Generation is incremental and parallel.**
   - Each function's generated body is cached under a key of the translator tree, the options,
     the function's bytes and the annotations it reads; an unchanged function is not lowered

@@ -17,8 +17,15 @@ failure when it spins past twice its last pass's CPU time (at least LIMIT_FLOOR 
 record, --limit seconds at $AMIGA_JOBS cores), when its CPU time stops growing and it starts no
 process for --idle seconds, or when its log stops growing for --stall seconds (where asked).
 
+With --watch PATH, the run keeps a read log: every Python process it starts logs the files
+under PATH it opens for reading or names to a subprocess (amigaxdev/readlog), and a run that
+read one no --input covers fails (RUN / UNDECLARED INPUT) and records nothing. So a check
+whose declaration leaves out a file it reads cannot stand while that file changes. Watch
+what checks select among (annotation tables, generated code); a read by a process that is
+not Python is not seen. The log is LOGS/NAME.reads.
+
     python3 -m amigaxdev.ledger [--root DIR] run NAME [--input PATH]... [--tool CMD]...
-            [--limit S] [--idle S] [--stall S] -- CMD...
+            [--watch PATH]... [--limit S] [--idle S] [--stall S] -- CMD...
     python3 -m amigaxdev.ledger [--root DIR] affected     the recorded checks whose keys changed
     python3 -m amigaxdev.ledger [--root DIR] forget NAME  drop one record
 
@@ -46,6 +53,7 @@ SKIP = {'__pycache__', '.DS_Store'}
 LIMIT_FLOOR = 30.0          # CPU seconds
 CPU_POLL = 2.0              # seconds between samples of the group's CPU time
 JOBS = int(os.environ.get('AMIGA_JOBS') or max(1, (os.cpu_count() or 2) // 2))
+READLOG = Path(__file__).resolve().parent / 'readlog'
 _cache: dict[str, list] | None = None
 
 
@@ -120,6 +128,22 @@ def digest(inputs: list[str], tools: list[str], command: list[str], base: Path |
     return h.hexdigest()
 
 
+def keyed(command: list[str], watch: list[str]) -> list[str]:
+    """The command as keyed: a run with other watched paths is another run."""
+    return command + (['\0watch'] + sorted(watch) if watch else [])
+
+
+def undeclared(reads: list[str], inputs: list[str], base: Path) -> list[str]:
+    """The logged paths no input covers (the input itself, or a file under it)."""
+    covers = [os.path.realpath(base / spec) for spec in inputs]
+    out = set()
+    for line in reads:
+        p = line.split(' ', 1)[1] if ' ' in line else line
+        if not any(p == c or p.startswith(c.rstrip('/') + '/') for c in covers):
+            out.add(os.path.relpath(p, os.path.realpath(base)))
+    return sorted(out)
+
+
 def record_path(name: str) -> Path:
     return results() / f'{name}.ok'
 
@@ -163,9 +187,10 @@ def group_cpu(pgid: int, seen: dict[int, float]) -> float:
 
 
 def run(name: str, inputs: list[str], tools: list[str], command: list[str], limit: float,
-        stall: float, base: Path | None = None, idle: float = 600.0) -> int:
+        stall: float, base: Path | None = None, idle: float = 600.0, watch: list[str] | None = None) -> int:
     base = base or ROOT
-    key = digest(inputs, tools, command, base)
+    watch = watch or []
+    key = digest(inputs, tools, keyed(command, watch), base)
     previous = load(name)
     if previous and previous.get('key') == key:
         print(f"ok    {name} (ledger: inputs unchanged; passed in {previous['seconds']:.1f} s)")
@@ -174,11 +199,19 @@ def run(name: str, inputs: list[str], tools: list[str], command: list[str], limi
     logs().mkdir(parents=True, exist_ok=True)
     log = logs() / f'{name}.log'
     wrap = ['caffeinate', '-i'] if shutil.which('caffeinate') else []
+    env = None
+    reads = logs() / f'{name}.reads'
+    reads.unlink(missing_ok=True)
+    if watch:
+        env = dict(os.environ, AMIGA_LEDGER_READS=str(reads),
+                   AMIGA_LEDGER_WATCH=':'.join(os.path.realpath(base / w) for w in watch),
+                   PYTHONPATH=os.pathsep.join([str(READLOG)] + ([os.environ['PYTHONPATH']]
+                                                                if os.environ.get('PYTHONPATH') else [])))
     start = time.monotonic()
     why = None
     with log.open('wb') as out:
         proc = subprocess.Popen(wrap + command, cwd=base, stdout=out, stderr=subprocess.STDOUT,
-                                start_new_session=True)
+                                start_new_session=True, env=env)
         size, grew = 0, start
         seen: dict[int, float] = {}
         cpu, sampled, busy, busy_cpu = 0.0, start, start, 0.0
@@ -205,6 +238,12 @@ def run(name: str, inputs: list[str], tools: list[str], command: list[str], limi
                 break
     seconds = time.monotonic() - start
     cpu = group_cpu(proc.pid, seen) if not why else cpu
+    if watch and not why and not proc.returncode:
+        extra = undeclared(reads.read_text().splitlines() if reads.exists() else [], inputs, base)
+        if extra:
+            why = f"RUN / UNDECLARED INPUT {', '.join(extra[:5])}{' ...' if len(extra) > 5 else ''}"
+            with log.open('a') as out:
+                out.writelines(f'ledger: {name} read an undeclared input: {x}\n' for x in extra)
     if why or proc.returncode:
         print(f"FAIL  {name} ({why or f'exit {proc.returncode}'}; {log})")
         sys.stdout.write(''.join(log.read_text(errors='replace').splitlines(True)[-15:]))
@@ -213,7 +252,7 @@ def run(name: str, inputs: list[str], tools: list[str], command: list[str], limi
     tail = log.read_text(errors='replace').splitlines()[-3:]
     record_path(name).write_text(json.dumps(dict(
         key=key, seconds=round(seconds, 2), cpu=round(cpu, 1), inputs=sorted(inputs), tools=sorted(tools),
-        command=command, when=time.strftime('%Y-%m-%d %H:%M:%S'), tail=tail), indent=1) + '\n')
+        command=command, watch=sorted(watch), when=time.strftime('%Y-%m-%d %H:%M:%S'), tail=tail), indent=1) + '\n')
     print(f'ok    {name} ({seconds:.1f} s, {cpu:.0f} CPU s)')
     return 0
 
@@ -223,7 +262,7 @@ def affected(base: Path | None = None) -> int:
     for p in sorted(results().glob('*.ok')):
         r = json.loads(p.read_text())
         try:
-            same = digest(r['inputs'], r['tools'], r['command'], base) == r['key']
+            same = digest(r['inputs'], r['tools'], keyed(r['command'], r.get('watch', [])), base) == r['key']
         except KeyError:
             same = False          # an incomplete record never stands
         except SystemExit as e:
@@ -248,6 +287,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument('name', nargs='?')
     ap.add_argument('--input', action='append', default=[])
     ap.add_argument('--tool', action='append', default=[])
+    ap.add_argument('--watch', action='append', default=[],
+                    help='fail a run whose Python processes read a file under PATH no --input covers')
     ap.add_argument('--limit', type=float, default=3600.0,
                     help='bound with no recorded pass: wall seconds at $AMIGA_JOBS cores, in CPU time')
     ap.add_argument('--idle', type=float, default=600.0, help='stop when the CPU time stops growing (s)')
@@ -264,7 +305,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if not command:
         ap.error('run needs -- CMD')
-    return run(a.name, a.input, a.tool, command, a.limit, a.stall, idle=a.idle)
+    return run(a.name, a.input, a.tool, command, a.limit, a.stall, idle=a.idle, watch=a.watch)
 
 
 if __name__ == '__main__':

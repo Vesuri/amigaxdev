@@ -90,7 +90,9 @@ before running them; broaden when memory, flags, control flow or interrupt contr
 Keep every selected check, oracle and tolerance: scope by dependency, never by whether a test
 passes. Green results for unchanged inputs stand, mechanically: run each check through
 `amigaxdev.ledger` with its inputs named, so an unchanged check prints its recorded pass
-instead of running. A project states the rule in its `AGENTS.md`.
+instead of running, and with `--watch` over the inputs checks choose among, so a check that
+reads one it doesn't declare fails instead of standing while that input changes. A project
+states the rule in its `AGENTS.md`.
 
 ## 3. Routine differentials
 

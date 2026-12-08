@@ -17,12 +17,20 @@ In a scratch directory, a check that counts its own runs:
   affected   `affected` lists exactly the checks whose inputs changed
   cache      an input rewritten with the same size and its mtime set back still reruns
              (the digest cache keys on ctime too); control: the cache holds the file
+  watch      with --watch: a read of an undeclared watched file fails the run
+             (RUN / UNDECLARED INPUT) and records nothing; so does one under a sibling
+             whose name starts with a declared input's (in2/ against in), and one named to
+             a subprocess (cat w/x.txt); controls: a declared read passes, a write to a
+             watched file passes (writes are not inputs), and a sitecustomize already on
+             PYTHONPATH still runs
 
 --sabotage plants each defect in turn and requires the checks to fail:
   names-only (the key hashes file names, not content), no-tools (tool output ignored),
   record-failures (a failing run is recorded), no-bound (the limit is never enforced),
   wall-bound (the group's CPU time counted as wall time), no-idle (idle never enforced),
-  stat-only (the digest cache trusts size and mtime alone).
+  stat-only (the digest cache trusts size and mtime alone), no-readlog (the read log not
+  loaded), loose-prefix (an input covers any path starting with its name), no-args
+  (subprocess arguments not logged), writes-read (writes logged as reads).
 """
 from __future__ import annotations
 
@@ -31,6 +39,7 @@ import contextlib
 import io
 import os
 import itertools
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -39,13 +48,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'share' / 'pylib
 from amigaxdev import ledger as L  # noqa: E402
 
 REAL = dict(file_digest=L.file_digest, digest=L.digest, run=L.run, bound=L.bound, group_cpu=L.group_cpu,
-            stat_key=L.stat_key)
+            stat_key=L.stat_key, READLOG=L.READLOG, undeclared=L.undeclared)
 
 
-def quiet(fn, *args):
+def quiet(fn, *args, **kw):
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
-        rc = fn(*args)
+        rc = fn(*args, **kw)
     return rc, out.getvalue()
 
 
@@ -132,6 +141,43 @@ def checks() -> list[str]:
         listed = set(out.split())
         if listed != {'c', 'quick', 'slow', 'waits', 'churn'}:   # slow: an incomplete record never stands
             fails.append(f'affected: listed {sorted(listed)}, expected c, quick, slow, waits and churn')
+
+        for d, f in (('w', 'x.txt'), ('in2', 'b.txt')):
+            (base / d).mkdir()
+            (base / d / f).write_text('data\n')
+
+        def watched(name, code, watch):
+            rc, out = quiet(L.run, name, ['in'], [], [sys.executable, '-c', code], 60.0, 0.0, base, 0.0,
+                            watch=watch)
+            return rc, out, (L.RESULTS / f'{name}.ok').exists()
+
+        for name, code, watch, bad in (
+                ('r-undeclared', "open('w/x.txt').read()", ['w'], 'w/x.txt'),
+                ('r-prefix', "open('in2/b.txt').read()", ['in2'], 'in2/b.txt'),
+                ('r-arg', "import subprocess; subprocess.run(['cat', 'w/x.txt'], capture_output=True)", ['w'],
+                 'w/x.txt')):
+            rc, out, ok = watched(name, code, watch)
+            if rc != 1 or f'UNDECLARED INPUT {bad}' not in out or ok:
+                fails.append(f'watch: {name}: rc={rc}, recorded={ok}, {out.strip()[:100]}')
+        for name, code, watch in (('r-declared', "open('in/a.txt').read()", ['in', 'w']),
+                                  ('r-write', "open('w/out.txt', 'w').write('x')", ['w'])):
+            rc, out, ok = watched(name, code, watch)
+            if rc != 0 or not ok:
+                fails.append(f'watch control: {name}: rc={rc}, {out.strip()[:100]}')
+        theirs = base / 'theirs'
+        theirs.mkdir()
+        (theirs / 'sitecustomize.py').write_text('print("their sitecustomize")\n')
+        old = os.environ.get('PYTHONPATH')
+        os.environ['PYTHONPATH'] = str(theirs)
+        try:
+            rc, out, ok = watched('r-chain', 'pass', ['w'])
+        finally:
+            if old is None:
+                del os.environ['PYTHONPATH']
+            else:
+                os.environ['PYTHONPATH'] = old
+        if rc != 0 or 'their sitecustomize' not in (L.LOGS / 'r-chain.log').read_text():
+            fails.append(f'watch control: an existing sitecustomize did not run: rc={rc}')
     return fails
 
 
@@ -141,9 +187,31 @@ PLANTS = {
     'record-failures': lambda: setattr(L, 'run', _record_always),
     'no-bound': lambda: setattr(L, 'bound', lambda prev, lim: 1e9),
     'wall-bound': lambda: setattr(L, 'group_cpu', _wall_clock()),
-    'no-idle': lambda: setattr(L, 'run', lambda *a: REAL['run'](*a[:7], 0.0)),
+    'no-idle': lambda: setattr(L, 'run', lambda *a, **k: REAL['run'](*a[:7], 0.0, **k)),
     'stat-only': lambda: setattr(L, 'stat_key', lambda p: [p.stat().st_size, p.stat().st_mtime_ns]),
+    'no-readlog': lambda: setattr(L, 'READLOG', Path('/nonexistent')),
+    'loose-prefix': lambda: setattr(L, 'undeclared', _loose),
+    'no-args': lambda: setattr(L, 'READLOG', _readlog_copy('elif event == "subprocess.Popen":', 'elif False:')),
+    'writes-read': lambda: setattr(L, 'READLOG', _readlog_copy('def _reading(mode, flags) -> bool:',
+                                                               'def _reading(mode, flags) -> bool:\n    return True')),
 }
+_copies = []
+
+
+def _readlog_copy(old, new):
+    """The read log with one edit, in a scratch directory."""
+    d = Path(tempfile.mkdtemp())
+    _copies.append(d)
+    text = (REAL['READLOG'] / 'sitecustomize.py').read_text()
+    assert text.count(old) == 1, old
+    (d / 'sitecustomize.py').write_text(text.replace(old, new))
+    return d
+
+
+def _loose(reads, inputs, base):
+    covers = [os.path.realpath(base / spec) for spec in inputs]
+    return sorted({os.path.relpath(r.split(' ', 1)[1], os.path.realpath(base)) for r in reads
+                   if not any(r.split(' ', 1)[1].startswith(c) for c in covers)})
 
 
 def _wall_clock():
@@ -152,8 +220,8 @@ def _wall_clock():
     return lambda pgid, seen: next(ticks) * L.CPU_POLL
 
 
-def _record_always(name, inputs, tools, command, limit, stall, base, idle=600.0):
-    rc = REAL['run'](name, inputs, tools, command, limit, stall, base, idle)
+def _record_always(name, inputs, tools, command, limit, stall, base, idle=600.0, watch=None):
+    rc = REAL['run'](name, inputs, tools, command, limit, stall, base, idle, watch)
     if rc:
         L.RESULTS.mkdir(parents=True, exist_ok=True)
         L.record_path(name).write_text('{"key": "x", "seconds": 1}\n')
@@ -163,6 +231,8 @@ def _record_always(name, inputs, tools, command, limit, stall, base, idle=600.0)
 def restore():
     for k, v in REAL.items():
         setattr(L, k, v)
+    while _copies:
+        shutil.rmtree(_copies.pop(), ignore_errors=True)
     L.LIMIT_FLOOR, L.CPU_POLL = 30.0, 2.0
 
 

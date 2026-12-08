@@ -51,7 +51,10 @@ installed shared index, are in [a project's agent instructions](../environment.m
   positive pass condition (a probe at a named state), not only the absence of a stop.
 - **Bound runs by CPU time or emulated time.** A wall-clock limit only catches a stuck run:
   under load from other projects it fails good checks. Count the CPU time of the run's
-  process group, emulators included.
+  process group, emulators included. An in-process emulator's own time limit or stall
+  watchdog counts the process's CPU time too (Python's `time.process_time()`). An
+  emulated-instruction count isn't free there: Unicorn's count hooks every instruction, and
+  a whole-game lockstep run took 2.5 times the CPU time with it (measured).
 - **No performance claim without a measurement** from the right instrument on matched
   workloads ([measurement method](../reference/measurement-method.md)).
 - **Never `pkill fs-uae` or `pkill gdb`** (nor MAME, DOSBox, jsbeeb): projects share the host.
