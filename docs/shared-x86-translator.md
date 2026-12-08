@@ -202,7 +202,9 @@ built for that from the start, and the new port uses them from its first generat
   (`amigaxdev.ledger`) keys every check by the digest of its declared inputs (files, tool
   versions, its command line) and skips a check whose key has a recorded pass. It records each
   pass's CPU time and bounds a run by CPU time, never wall-clock time, so load from other work
-  can't fail a check. `affected` lists the checks a rerun would run.
+  can't fail a check. `affected` lists the checks a rerun would run. An in-process
+  emulator's limit is a watcher thread on `time.process_time()` that stops the one run,
+  never a run resumed in slices ([the port playbook](playbooks/new-port-playbook.md)).
   - A declaration is checked against what the run reads: with `--watch PATH`, every Python
     process the check starts logs the files under PATH it reads, and a read no `--input`
     covers fails the run. Watch the inputs checks choose among (`annotations/`, `build/gen`),

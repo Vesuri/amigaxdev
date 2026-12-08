@@ -54,7 +54,12 @@ installed shared index, are in [a project's agent instructions](../environment.m
   process group, emulators included. An in-process emulator's own time limit or stall
   watchdog counts the process's CPU time too (Python's `time.process_time()`). An
   emulated-instruction count isn't free there: Unicorn's count hooks every instruction, and
-  a whole-game lockstep run took 2.5 times the CPU time with it (measured).
+  a whole-game lockstep run took 2.5 times the CPU time with it (measured). Nor is a run
+  cut into wall-clock slices that resume at the saved pc the same run: Unicorn keeps state
+  across a stop that one start does not, and a sliced lockstep run diverged where the
+  unsliced one matched (measured). Run it with no timeout, and stop it from a watcher
+  thread that polls `time.process_time()` and calls `uc_emu_stop` once the limit passes
+  (Unicorn's ctypes call releases the GIL while it emulates, so the thread runs).
 - **No performance claim without a measurement** from the right instrument on matched
   workloads ([measurement method](../reference/measurement-method.md)).
 - **Never `pkill fs-uae` or `pkill gdb`** (nor MAME, DOSBox, jsbeeb): projects share the host.
