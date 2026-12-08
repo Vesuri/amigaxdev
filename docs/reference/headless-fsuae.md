@@ -653,9 +653,15 @@ the server's socket as usual.
   a planted display fault patched in by GDB "escapes" every gate. Build plants into the binary
   (a `-D` define per plant, own build directory) and assert the gate catches them (a make
   target such as `make test-plant`).
-- Keyboard joystick: `keyboard_key_*` is ignored by these builds; `--joystick_port_1=keyboard`
-  gives arrows plus right Ctrl/Alt. `JOY1=none` also sets the port's mode to nothing, which
-  keeps the host mouse out of a capture.
+- Joystick ports (`patches/fsuae-input-ports.patch`): `joystick_port_N` (the launcher's
+  `JOYn`) chooses the host device: `keyboard` (arrows plus right Ctrl/Alt; `keyboard_key_*`
+  is ignored by these builds), `mouse`, a controller's name, or `none` for no host device,
+  which keeps the host mouse out of a capture while `monitor mouse` and `monitor input` still
+  reach the port. A set port keeps its device when a controller is connected later. Unset (or
+  `auto`), a connected controller or the mouse fills it, never the keyboard, so a
+  keyboard-driven game keeps its cursor keys; upstream put the keyboard into an empty joystick
+  port whatever the options said. `joystick_port_N_mode` (`joystick`, `mouse`, `cd32 gamepad`,
+  `nothing`) sets the Amiga side; the default is a mouse in port 0 and a joystick in port 1.
 
 ## Machines, warp and determinism
 

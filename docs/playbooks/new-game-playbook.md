@@ -439,10 +439,9 @@ buffers in chip RAM can hold pieces of the executable that outvote nothing and g
    demo differ on every boot. Remove them in a **VERIFY build only**, gated by a `CUSTOMn`
    option. A game that reads the port-0 mouse counters (JOY0DAT) every frame sees a raw value
    that differs between boots. The host mouse feeds port 0 even with input grab off, so a mouse moving
-   over the window injects input. Capture with nothing in port 0: **`joystick_port_0=none` is not
-   enough in FS-UAE**: it unplugs the host device but the port's *mode* stays `mouse` (the
-   default for port 0) and the host mouse still moves its counters. Also pass
-   `--joystick_port_0_mode=nothing` (the shared launcher's `JOY0=none` does both). With that,
+   over the window injects input. Capture with no host device in port 0
+   (`JOY0=none`, `--joystick_port_0=none`): the Amiga mouse stays plugged in for
+   `monitor mouse`, and the host mouse no longer moves its counters. With that,
    two captures become identical in every register and DMA record. And people watching
    the emulator window can touch it: tell them, or treat a touched run as void.
 2. Boot with `DETERMINISTIC=1`.

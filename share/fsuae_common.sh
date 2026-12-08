@@ -43,8 +43,9 @@
 #     ordinary runs unchanged; empty: off)
 #   NTSC=1 (NTSC timing: --ntsc_mode=1 and --uae_ntsc=true)
 #   DEBUG=1 (gdb stub, waits $DEBUG_WAIT s, default 20), DETERMINISTIC=1, RECORD=FILE
-#   JOY0, JOY1 (an FS-UAE device name; "none" also sets the port's mode to nothing, which is
-#     what keeps the host mouse out of a capture)
+#   JOY0, JOY1 (an FS-UAE device name: keyboard, mouse, a controller's name, or none for no
+#     host device, which keeps the host mouse out of a capture; unset, a connected controller
+#     or the mouse fills the port, never the keyboard)
 #   SOUND=1|0 (default 1, 0 for debug runs; SILENT=1 means SOUND=0)
 #   WINDOW=front|back|none (default front, back for debug runs).  back keeps the window
 #     behind the active one (SDL_MAC_BACKGROUND_APP); none runs with no window at all
@@ -299,7 +300,6 @@ fsuae_options() {
     eval "dev=\${JOY$n:-}"
     [ -n "$dev" ] || continue
     FSUAE_ARGS+=(--joystick_port_$n="$dev")
-    [ "$dev" = none ] && FSUAE_ARGS+=(--joystick_port_${n}_mode=nothing)
   done
   [ "$sound" = 0 ]      && FSUAE_ARGS+=(--audio_driver=dummy)
   [ "$window" = none ]  && FSUAE_ARGS+=(--video_driver=null)

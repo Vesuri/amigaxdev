@@ -1,0 +1,227 @@
+diff --git a/fsemu/src/fsemu-input.c b/fsemu/src/fsemu-input.c
+index fd838d95..992ad999 100644
+--- a/fsemu/src/fsemu-input.c
++++ b/fsemu/src/fsemu-input.c
+@@ -601,17 +601,9 @@ static fsemu_inputdevice_t *fsemu_input_find_available_device(bool mouse)
+         }
+     }
+ 
+-    if (mouse) {
+-        return NULL;
+-    }
+-
+-    // This time also allow for keyboard devices.
+-    for (int i = 0; i < FSEMU_INPUT_MAX_DEVICES; i++) {
+-        fsemu_inputdevice_t *device = fsemu_input_get_device(i);
+-        if (device && device->port_index == -1) {
+-            return device;
+-        }
+-    }
++    // Keyboard devices are never autofilled: an empty joystick port would
++    // take the cursor keys from keyboard-driven games. A port gets the
++    // keyboard when the configuration names it (joystick_port_N=keyboard).
+     return NULL;
+ }
+ 
+@@ -626,6 +618,10 @@ void fsemu_input_autofill_devices(void)
+             // Already has device inserted
+             continue;
+         }
++        if (port->no_autofill) {
++            // The configuration chose this port's device
++            continue;
++        }
+ 
+         bool mouse = false;
+         if (strcmp(fsemu_inputport_mode_name(port), "Mouse") == 0) {
+diff --git a/fsemu/src/fsemu-inputport.c b/fsemu/src/fsemu-inputport.c
+index aedbdda9..3b9d22b0 100644
+--- a/fsemu/src/fsemu-inputport.c
++++ b/fsemu/src/fsemu-inputport.c
+@@ -159,6 +159,16 @@ void fsemu_inputport_add_mode(fsemu_inputport_t *port, fsemu_inputmode_t *mode)
+                     fsemu_inputport_name(port));
+ }
+ 
++bool fsemu_inputport_autofill(fsemu_inputport_t *port)
++{
++    return !port->no_autofill;
++}
++
++void fsemu_inputport_set_autofill(fsemu_inputport_t *port, bool autofill)
++{
++    port->no_autofill = !autofill;
++}
++
+ void fsemu_inputport_set_mode_index(fsemu_inputport_t *port, int mode_index)
+ {
+     fsemu_input_log("fsemu_inputport_set_mode_index %d for port: %s\n",
+diff --git a/fsemu/src/fsemu-inputport.h b/fsemu/src/fsemu-inputport.h
+index 817dce8f..d7632487 100644
+--- a/fsemu/src/fsemu-inputport.h
++++ b/fsemu/src/fsemu-inputport.h
+@@ -50,6 +50,11 @@ void fsemu_inputport_set_device(fsemu_inputport_t *port,
+ void fsemu_inputport_set_device_by_index(fsemu_inputport_t *port,
+                                          int device_index);
+ 
++// A port whose device the configuration chose (none included): autofill
++// leaves it alone, also when a controller is connected later.
++bool fsemu_inputport_autofill(fsemu_inputport_t *port);
++void fsemu_inputport_set_autofill(fsemu_inputport_t *port, bool autofill);
++
+ #ifdef FSEMU_INTERNAL
+ 
+ // void fsemu_inputport_set_index(fsemu_inputport_t *port, int index);
+@@ -62,7 +67,7 @@ struct fsemu_inputport {
+     fsemu_inputmode_t *modes[FSEMU_INPUTPORT_MAX_MODES];
+     int mode_index;
+     // Automatically add controller to this port when connected?
+-    // bool autofill_controller;
++    bool no_autofill;
+ 
+     // This field will be filled when the port is added
+     int index;
+diff --git a/src/fsuae/fsuae-inputport.c b/src/fsuae/fsuae-inputport.c
+index 506e4f0c..d2f34137 100644
+--- a/src/fsuae/fsuae-inputport.c
++++ b/src/fsuae/fsuae-inputport.c
+@@ -7,6 +7,10 @@
+ #include "fsuae-action.h"
+ #include "fsuae-options.h"
+ 
++#include <fs/conf.h>
++#include <glib.h>
++#include <string.h>
++
+ static struct {
+     fsemu_inputport_t *joystick_port_1;
+     fsemu_inputport_t *joystick_port_0;
+@@ -240,6 +244,89 @@ enum {
+     FSUAE_JOYSTICK_PORT_MODE_CD32,
+ };
+ 
++// joystick_port_N_mode, or mode when it is absent or unknown.
++static int configured_mode(int num, int mode)
++{
++    gchar *key = g_strdup_printf("joystick_port_%d_mode", num);
++    const char *value = fs_config_get_const_string(key);
++    g_free(key);
++    if (value == NULL) {
++        return mode;
++    }
++    if (g_ascii_strcasecmp(value, "nothing") == 0 ||
++        g_ascii_strcasecmp(value, "none") == 0) {
++        return FSUAE_JOYSTICK_PORT_MODE_NONE;
++    } else if (g_ascii_strcasecmp(value, "mouse") == 0) {
++        return FSUAE_JOYSTICK_PORT_MODE_MOUSE;
++    } else if (g_ascii_strcasecmp(value, "joystick") == 0 ||
++               g_ascii_strcasecmp(value, "custom") == 0) {
++        return FSUAE_JOYSTICK_PORT_MODE_JOYSTICK;
++    } else if (g_ascii_strcasecmp(value, "cd32 gamepad") == 0) {
++        return FSUAE_JOYSTICK_PORT_MODE_CD32;
++    }
++    fsuae_log("[INPUT] Unknown %s mode: %s\n", num ? "port 1" : "port 0", value);
++    return mode;
++}
++
++static int find_device(const char *name)
++{
++    for (int i = 0; i < FSEMU_INPUT_MAX_DEVICES; i++) {
++        fsemu_inputdevice_t *device = fsemu_input_get_device(i);
++        if (device &&
++            g_ascii_strcasecmp(fsemu_inputdevice_name(device), name) == 0) {
++            return i;
++        }
++    }
++    return -1;
++}
++
++// The device and mode joystick_port_N and joystick_port_N_mode choose. With
++// no joystick_port_N (or auto), autofill picks the device: a controller, or
++// the mouse in a mouse port, never the keyboard. Any other value fixes the
++// port's device, also against controllers connected later. Returns the mode
++// index.
++static int configure_port(fsemu_inputport_t *port, int num, int mode)
++{
++    gchar *key = g_strdup_printf("joystick_port_%d", num);
++    const char *value = fs_config_get_const_string(key);
++    g_free(key);
++    if (value == NULL || g_ascii_strcasecmp(value, "auto") == 0) {
++        return configured_mode(num, mode);
++    }
++    int device_index = -1;
++    if (g_ascii_strcasecmp(value, "nothing") == 0 ||
++        g_ascii_strcasecmp(value, "none") == 0) {
++        // No host device; the port keeps its mode, so input injected into
++        // the emulated port still arrives (joystick_port_N_mode=nothing
++        // empties the port).
++    } else if (g_ascii_strcasecmp(value, "dummy mouse") == 0) {
++        mode = FSUAE_JOYSTICK_PORT_MODE_MOUSE;
++    } else if (g_ascii_strcasecmp(value, "dummy joystick") == 0) {
++        mode = FSUAE_JOYSTICK_PORT_MODE_JOYSTICK;
++    } else {
++        device_index = find_device(value);
++        if (device_index == -1) {
++            fsuae_log("[INPUT] No input device %s for port %d; autofill\n",
++                      value,
++                      num);
++            return configured_mode(num, mode);
++        }
++        if (g_ascii_strcasecmp(value, "mouse") == 0) {
++            mode = FSUAE_JOYSTICK_PORT_MODE_MOUSE;
++        } else if (mode == FSUAE_JOYSTICK_PORT_MODE_MOUSE) {
++            mode = FSUAE_JOYSTICK_PORT_MODE_JOYSTICK;
++        }
++    }
++    fsemu_inputport_set_autofill(port, false);
++    fsemu_inputport_set_device_by_index(port, device_index);
++    mode = configured_mode(num, mode);
++    fsuae_log("[INPUT] Port %d: device %s, mode %d (configured)\n",
++              num,
++              device_index == -1 ? "none" : value,
++              mode);
++    return mode;
++}
++
+ void fsuae_inputport_init(void)
+ {
+     fsuae_action_init();
+@@ -249,23 +336,20 @@ void fsuae_inputport_init(void)
+     fsuae_inputport.joystick_port_0 = fsemu_inputport_new();
+     configure_joystick_port(fsuae_inputport.joystick_port_0, 0);
+ 
+-    fsemu_inputport_set_mode_index(fsuae_inputport.joystick_port_1,
+-                                   FSUAE_JOYSTICK_PORT_MODE_JOYSTICK);
+-
+-    fsemu_inputport_set_mode_index(fsuae_inputport.joystick_port_0,
+-                                   FSUAE_JOYSTICK_PORT_MODE_MOUSE);
+-
+-    // int action = INPUTEVENT_AMIGA_JOYPORT_MODE_0_NONE + modes * i +
+-    //                 port->new_mode;
+-    // fs_emu_queue_action(ACTION_PORT0_MOUSEMODE, 1);
+-    // fs_emu_queue_action(ACTION_PORT0_MOUSEMODE, 0);
+-    // fsemu_action_queue(ACTION_PORT0_MOUSEMODE, 1)
+-
+-    // FSEMU port 0 is Amiga port 1 - set to joystick mode (2) by default.
+-    fsemu_input_process_action(FSEMU_ACTION_PORT0TYPE2, 1);
+-    // FSEMU port 1 is Amiga port 0 - set to mouse mode (1) by default.
+-    fsemu_input_process_action(FSEMU_ACTION_PORT1TYPE1, 1);
+-
+-    // FIXME: Remove
+-    // fsemu_input_process_action(ACTION_PORT0_MOUSEMODE, 1);
++    int mode1 = configure_port(fsuae_inputport.joystick_port_1,
++                               1,
++                               FSUAE_JOYSTICK_PORT_MODE_JOYSTICK);
++    int mode0 = configure_port(fsuae_inputport.joystick_port_0,
++                               0,
++                               FSUAE_JOYSTICK_PORT_MODE_MOUSE);
++
++    fsemu_inputport_set_mode_index(fsuae_inputport.joystick_port_1, mode1);
++    fsemu_inputport_set_mode_index(fsuae_inputport.joystick_port_0, mode0);
++    fsuae_log("[INPUT] Port modes: 0=%d 1=%d\n", mode0, mode1);
++
++    // FSEMU port 0 is Amiga port 1 (joystick mode by default), FSEMU port 1
++    // is Amiga port 0 (mouse mode by default). The actions set the modes in
++    // the emulated machine.
++    fsemu_input_process_action(FSEMU_ACTION_PORT0TYPE0 + mode1, 1);
++    fsemu_input_process_action(FSEMU_ACTION_PORT1TYPE0 + mode0, 1);
+ }
