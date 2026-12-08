@@ -26,13 +26,14 @@ R_00003:\t; 0000:0003 ret
 R_00001_np:
 \tjsr rt_poll{stub}
 \tbra R_00003
+{end}\tsection\t.text,code
 """
 
 
-def tree(root, stub='', support='\trts\n', inputs='a'):
+def tree(root, stub='', support='\trts\n', inputs='a', end=''):
     g = root / 'build/gen'
     g.mkdir(parents=True)
-    (g / 'T.EXE.s').write_text(MOD.format(stub=stub, inputs=inputs))
+    (g / 'T.EXE.s').write_text(MOD.format(stub=stub, inputs=inputs, end=end))
     (g / 'T.EXE.ir').write_text(f'listing {stub}\n')
     (g / 'support.s').write_text(support)
     return g
@@ -64,18 +65,25 @@ def main():
         base = tree(t / 'a')
         cases = [
             ('an identical tree with another inputs line', dict(inputs='b'),
-             ['0 changed instructions', 'clear hot', 'clear cold']),
+             ['0 changed instructions', 'clear hot', 'clear cold'], set()),
             ('a stub of instruction 1 changed', dict(stub=' ; changed'),
-             ['1 changed instructions', 'affected hot (1 changed', 'clear cold']),
+             ['1 changed instructions', 'affected hot (1 changed', 'clear cold'], {1}),
+            ('a label added at the end, before the closing section', dict(end='R_00004:\t; 0000:0004 ret\n\trts\n'),
+             ['1 changed instructions', 'clear hot', 'clear cold'], {4}),
+            ('a section split before the closing one', dict(end='\tsection\t.text.T1,code\n'),
+             ['0 changed instructions', 'clear hot', 'clear cold'], set()),
             ('the support code changed', dict(support='\tnop\n\trts\n'),
-             ['contract: support.s', 'affected hot (contract', 'affected cold (contract']),
+             ['contract: support.s', 'affected hot (contract', 'affected cold (contract'], None),
         ]
-        for i, (what, kw, want) in enumerate(cases):
+        for i, (what, kw, want, offsets) in enumerate(cases):
             new = tree(t / f'n{i}', **kw)
             out = run(base, new, traces)
             missing = [w for w in want if w not in out]
             if missing:
                 sys.exit(f'FAIL: {what}: missing {missing} in\n{out}')
+            got = A.changes(base, new)[0].get('T.EXE', set())
+            if offsets is not None and got != offsets:
+                sys.exit(f'FAIL: {what}: changed offsets {sorted(got)}, expected {sorted(offsets)}')
         # record and plan: each check against the code it passed on, and its other inputs
         os.environ['AMIGA_LEDGER_DIR'] = str(t / 'results')
         rest = t / 'harness.py'
@@ -94,7 +102,8 @@ def main():
         if f'run   cold (inputs: {rest}' not in out:
             sys.exit(f'FAIL: plan after another input changed:\n{out}')
     print(f'AFFECTED PASS: {len(cases)} comparisons (header-only change clear, a stub attributed to its '
-          'instruction and selected by the executed bitmap, a support change contract-wide); '
+          'instruction and selected by the executed bitmap, a label added at the end and a section split '
+          'leaving the code around them clear, a support change contract-wide); '
           'plan from per-check records: executed changes, unexecuted ones clear, a missing record, '
           'a changed other input, make goals and the block list')
 

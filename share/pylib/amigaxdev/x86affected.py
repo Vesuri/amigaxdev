@@ -15,7 +15,10 @@
 In a module file (a G1 file whose header names `; module NAME`), every line belongs to the guest
 instruction of the last label above it: `PREFIX_OFFSET:` and its out-of-line stubs
 `PREFIX_OFFSET_tag:` (OFFSET hex). Lines under other labels (`R_rm0:`) belong to the label
-before them. An instruction changed if its lines changed. A trace (a DOSBox-X trace directory
+before them. The generator's code-section starts (`\tsection\t.text...,code`, placed by line
+count, and the module's closing one) and blank lines belong to no instruction: a label added
+at the end, or a section split that moves, leaves the instructions around it unchanged (a
+branch across a moved split changes its own text). An instruction changed if its lines changed. A trace (a DOSBox-X trace directory
 with executed-MODULE.bin) is affected if it executed a changed instruction. A change anywhere
 else in the generated directory (support code, equates, the program file, side tables) is a
 contract change and affects every check.
@@ -37,6 +40,7 @@ from pathlib import Path
 
 LABEL = re.compile(rb'^([A-Za-z][A-Za-z0-9]*)_([0-9A-F]{4,6})(?:_[A-Za-z0-9_]+)?:')
 MODULE = re.compile(rb'^; module (\S+)$', re.M)
+SECTION = re.compile(rb'^\tsection\t\.text[A-Za-z0-9_.]*,code$')
 
 
 def index(path: Path) -> tuple[str | None, dict]:
@@ -49,6 +53,8 @@ def index(path: Path) -> tuple[str | None, dict]:
     blocks: dict[int, list[bytes]] = defaultdict(list)
     owner = -1
     for line in body:
+        if not line.strip() or SECTION.match(line):
+            continue
         lm = LABEL.match(line)
         if lm:
             owner = int(lm.group(2), 16)
