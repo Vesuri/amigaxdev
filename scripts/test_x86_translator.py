@@ -509,9 +509,10 @@ def cache_checks(base: Path) -> list[str]:
     """The footprint proof's cache (translator/irqcache.py): a planted entry (an extra
     footprint row) is used while nothing the proof reads changed, which shows the
     cache is consulted, and refused once an input changed (an annotation the proof
-    reads, irq-ports.csv); the program part of the key covers the program's data
-    (a changed edge changes it), and the proof cannot read a program attribute
-    the key leaves out."""
+    reads, irq-ports.csv); the key covers the driver segments the proof names classes by
+    (emit.DRIVER_SEG, from modules.csv, which the code digest does not read); the program
+    part of the key covers the program's data (a changed edge changes it), and the proof
+    cannot read a program attribute the key leaves out."""
     import pickle
     bad = []
     w = export(base, "cache")
@@ -544,7 +545,14 @@ def cache_checks(base: Path) -> list[str]:
     cwd = os.getcwd()
     try:
         os.chdir(w)
-        from translator import cfg, emit, irqcache
+        from translator import cfg, emit, irq, irqcache
+        extra = irq.cache_extra()
+        saved, emit.DRIVER_SEG = emit.DRIVER_SEG, {**emit.DRIVER_SEG, "PLANT.DRV": 0x8040}
+        try:
+            if irq.cache_extra() == extra:
+                bad.append("cache: a changed driver segment (modules.csv driver_seg) left the key unchanged")
+        finally:
+            emit.DRIVER_SEG = saved
         prog = emit.Program(cfg.build(), sync={})
         before = irqcache.program_digest(irqcache.View(prog))
         n = next(iter(prog.succ))

@@ -3150,7 +3150,12 @@ def proof_program():
 
 
 _PROGRAM = None
-CACHE_EXTRA = (CC_READS, LOADSEG)    # the values the proof takes from lower
+def cache_extra() -> tuple:
+    """The values the proof takes from other modules than irqcache.code_digest covers:
+    lower's, and emit.DRIVER_SEG (modules.csv's driver segments, which name a driver's
+    classes: seg_name)."""
+    from .emit import DRIVER_SEG
+    return (CC_READS, LOADSEG, tuple(sorted(DRIVER_SEG.items())))
 
 
 def _handler_job(entry) -> dict:
@@ -3176,8 +3181,9 @@ def footprints(prog, entries, gen):
     code = irqcache.code_digest(sys.modules[__name__]) if irqcache.enabled() else None
     if code is not None:
         digest = irqcache.program_digest(irqcache.View(prog))
+        extra = cache_extra()
         for e in entries:
-            keys[e] = irqcache.key(code, digest, e, CACHE_EXTRA)
+            keys[e] = irqcache.key(code, digest, e, extra)
             got[e] = irqcache.load(e, keys[e])
     todo = [e for e in entries if got.get(e) is None]
     m, results = jobs.run(main, [(_handler_job, e) for e in todo])
