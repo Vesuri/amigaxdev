@@ -508,8 +508,11 @@ def guest_calls(work: Path, plant: bool = False) -> tuple[list[str], int]:
 def cache_checks(base: Path) -> list[str]:
     """The footprint proof's cache (translator/irqcache.py): a planted entry (an extra
     footprint row) is used while nothing the proof reads changed, which shows the
-    cache is consulted, and refused once an input changed (an annotation the proof
-    reads, irq-ports.csv); the key covers the driver segments the proof names classes by
+    cache is consulted, and refused once an input changed (an annotation the irq module
+    reads on import, irq-ports.csv); an entry records the tables its run read: an edit
+    of one (irq-bounds.csv) is a miss, an edit of a table only the proof around the
+    runs reads (entries.csv) a hit; a run that raises stores nothing; a load is a copy
+    a consumer's change does not reach; the key covers lower's values (LOADSEG) and the driver segments the proof names classes by
     (emit.DRIVER_SEG, from modules.csv, which the code digest does not read); the program
     part of the key covers the program's data (a changed edge changes it), and the proof
     cannot read a program attribute the key leaves out."""
@@ -526,10 +529,21 @@ def cache_checks(base: Path) -> list[str]:
     if r.returncode or "irq cache: 0 of" in r.stdout or footprint.read_bytes() != first:
         bad.append("cache: an unchanged project's second generation did not reuse every run "
                    "or changed the footprint")
+    for f in cache.glob("*.pickle"):
+        k, reads, data = pickle.loads(f.read_bytes())
+        if "irq-bounds.csv" not in reads or "entries.csv" in reads:
+            bad.append(f"cache: {f.name} records the reads {reads}: irq-bounds.csv, not entries.csv")
+    for name, hit in (("entries.csv", True), ("irq-bounds.csv", False)):
+        t = w / "annotations" / name     # a blank line: the same rows, other bytes
+        t.write_text(t.read_text() + "\n")
+        r = gen(w)
+        reused = "irq cache: 2 of 2 handler runs reused" in r.stdout
+        if r.returncode or reused != hit or footprint.read_bytes() != first:
+            bad.append(f"cache: an edit of {name} {'missed' if hit else 'hit'} (rc {r.returncode})")
     for f in cache.glob("*.pickle"):    # the plant: a row no handler access gives
-        k, data = pickle.loads(f.read_bytes())
+        k, reads, data = pickle.loads(f.read_bytes())
         data["mem"][("STALE", 0, 1, "w")] = {"PLANT+00000"}
-        f.write_bytes(pickle.dumps((k, data)))
+        f.write_bytes(pickle.dumps((k, reads, data)))
     r = gen(w)
     if r.returncode or "STALE" not in footprint.read_text():
         bad.append("cache: the planted entry was not used while nothing changed")
@@ -547,6 +561,12 @@ def cache_checks(base: Path) -> list[str]:
         os.chdir(w)
         from translator import cfg, emit, irq, irqcache
         extra = irq.cache_extra()
+        saved, irq.LOADSEG = irq.LOADSEG, irq.LOADSEG + 0x10
+        try:
+            if irq.cache_extra() == extra:
+                bad.append("cache: a changed load segment (lower's LOADSEG) left the key unchanged")
+        finally:
+            irq.LOADSEG = saved
         saved, emit.DRIVER_SEG = emit.DRIVER_SEG, {**emit.DRIVER_SEG, "PLANT.DRV": 0x8040}
         try:
             if irq.cache_extra() == extra:
@@ -564,6 +584,35 @@ def cache_checks(base: Path) -> list[str]:
             bad.append("cache: the proof's program view exposes an attribute the key leaves out")
         except AttributeError:
             pass
+        code = irqcache.code_digest(irq)
+        digest = irqcache.program_digest(irqcache.View(prog))
+        e = sorted(irq.handler_entries())[0]
+        irqcache.store(e, code, digest, extra, ["irq-bounds.csv"], {"mem": {("A", 0, 1, "r"): {"S"}}})
+        got = irqcache.load(e, code, digest, extra)
+        got["mem"][("PLANT", 0, 1, "w")] = {"PLANT+00000"}     # a consumer's change
+        if irqcache.load(e, code, digest, extra) != {"mem": {("A", 0, 1, "r"): {"S"}}}:
+            bad.append("cache: a consumer's change to a loaded entry reached the next load")
+        for f in cache.glob("*.pickle"):
+            f.unlink()
+
+        def fails(*_):
+            raise RuntimeError("plant: the handler run fails")
+        saved_run, irq.Handler.run = irq.Handler.run, fails
+        jobs_env = os.environ.get("AMIGA_JOBS")
+        os.environ["AMIGA_JOBS"] = "1"          # the runs here, where the plant is
+        try:
+            irq.footprints(prog, [e], True)
+            bad.append("cache: a failing handler run did not fail the proof")
+        except RuntimeError:
+            pass
+        finally:
+            irq.Handler.run = saved_run
+            if jobs_env is None:
+                os.environ.pop("AMIGA_JOBS")
+            else:
+                os.environ["AMIGA_JOBS"] = jobs_env
+        if list(cache.glob("*.pickle")):
+            bad.append("cache: a failing handler run stored an entry")
     finally:
         os.chdir(cwd)
         sys.path.remove(str(w))

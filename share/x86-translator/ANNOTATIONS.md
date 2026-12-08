@@ -260,7 +260,9 @@ device), `irq-bounds.csv`, `irq-sync.csv`, `irq-stops.csv`, `irq-hooks.csv` (abo
 - The generator writes `build/gen`.
 - It keeps the footprint proof's handler runs in `build/irq-cache` (`translator/irqcache.py`):
   a run is reused only when everything it reads is unchanged (the proof's code, the port's
-  sources and model, the annotations the proof names, the root image and the program's
-  data). `X86TR_IRQ_CACHE=0` turns it off. The handlers run in worker processes, within
+  sources and model, the annotations the irq module reads on import and those the run
+  itself read, the root image and the program's data). A table only the proof around the
+  runs reads (a compute row's checks) does not rerun them; in lineage_b a run does not read
+  `hle.csv`'s rows either (their hooks are added after it). `X86TR_IRQ_CACHE=0` turns it off. The handlers run in worker processes, within
   `$AMIGA_JOBS` (default: half the logical CPUs) and at nice 10 at least, beside the main
   analysis (`translator/jobs.py`); the result is the same as in one process.

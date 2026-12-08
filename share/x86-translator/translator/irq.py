@@ -3158,10 +3158,11 @@ def cache_extra() -> tuple:
     return (CC_READS, LOADSEG, tuple(sorted(DRIVER_SEG.items())))
 
 
-def _handler_job(entry) -> dict:
-    """A handler's footprint as plain data (jobs.run): through irqcache.View, the
-    program's parts the cache key covers."""
-    return jobs.plain(Handler(irqcache.View(proof_program()), entry).run())
+def _handler_job(entry):
+    """A handler's footprint as plain data (jobs.run), with the tables the run read
+    (irqcache.run): through irqcache.View, the program's parts the cache key covers."""
+    view = irqcache.View(proof_program())      # built outside the recording: the key's
+    return irqcache.run(lambda: jobs.plain(Handler(view, entry).run()))   # program part
 
 
 def footprints(prog, entries, gen):
@@ -3177,20 +3178,19 @@ def footprints(prog, entries, gen):
         return fps, main(), ""
     global _PROGRAM
     _PROGRAM = prog
-    got, keys = {}, {}
+    got = {}
     code = irqcache.code_digest(sys.modules[__name__]) if irqcache.enabled() else None
     if code is not None:
         digest = irqcache.program_digest(irqcache.View(prog))
         extra = cache_extra()
         for e in entries:
-            keys[e] = irqcache.key(code, digest, e, extra)
-            got[e] = irqcache.load(e, keys[e])
+            got[e] = irqcache.load(e, code, digest, extra)
     todo = [e for e in entries if got.get(e) is None]
     m, results = jobs.run(main, [(_handler_job, e) for e in todo])
-    for e, data in zip(todo, results):
+    for e, (data, reads) in zip(todo, results):
         got[e] = data
-        if e in keys:
-            irqcache.store(e, keys[e], data)
+        if code is not None:
+            irqcache.store(e, code, digest, extra, reads, data)
     note = (f"irq cache: {len(entries) - len(todo)} of {len(entries)} handler runs reused"
             if code is not None else "irq cache: off")
     return {e: jobs.restore(Footprint, got[e]) for e in entries}, m, note
