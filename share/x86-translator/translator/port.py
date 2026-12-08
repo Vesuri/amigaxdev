@@ -213,6 +213,10 @@ def check(p) -> list[str]:
     lineage = lineage if isinstance(lineage, tuple) else ()
     only = {n for m, names in CANONICAL_MODEL_NAMES.items() if m in lineage for n in names}
     bad += [f"port.MODEL.{n}" for n in MODEL_NAMES if n not in only and not hasattr(model, n)]
+    for n in ("SCOPE", "X86_SCOPE", "OUT_OF_SCOPE"):      # module names, a list or a tuple
+        v = getattr(model, n, [])
+        if not isinstance(v, (list, tuple)) or not all(isinstance(m, str) for m in v):
+            bad.append(f"port.MODEL.{n} = {v!r} (a list or tuple of module names)")
     for m in lineage:
         names = LINEAGE_B_NAMES.get(m, ()) + (LINEAGE_B_DRIVER_NAMES.get(m, ()) if opts.get("drivers") else ())
         bad += [f"port.{n} (lineage_b {m})" for n in names if not hasattr(p, n)]

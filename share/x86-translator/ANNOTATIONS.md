@@ -110,7 +110,9 @@ Every model gives:
   - `ROOT`: the main program's module name;
   - `SCOPE`: the modules generated as 68020 code;
   - `X86_SCOPE`: the modules decoded and lifted;
-  - `OUT_OF_SCOPE`.
+  - `OUT_OF_SCOPE`;
+
+  each a list or tuple of module names.
 - **The installed program:**
   - `REF`: the directory of the installed program;
   - `module_path(name)`;
