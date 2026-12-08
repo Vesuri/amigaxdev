@@ -21,7 +21,9 @@ vendored as translator/), the test
 5. runs each guest-calls.csv entry (gc_NAME: a near call, a far call, `push cs; call near`)
    on Unicorn 68020 from outside its site against the site's call on Unicorn x86-16, and
    compares registers, segment registers and guest RAM;
-6. plants, each of which must fail: an 80186 form (push imm) under cpu=8086 stops
+6. checks `translator.gen --fresh`: clear on the tree it generated, stale after an annotation
+   edit, clear again when it is undone, and never on a directory with no modules;
+7. plants, each of which must fail: an 80186 form (push imm) under cpu=8086 stops
    generation; a missing required port name (VERSION) stops it; a missing required
    annotation file (modules.csv) stops it; a 68k block with its last store dropped differs;
    a guest-call entry pushing another return IP stops at rt_ret_mismatch; a guest-calls.csv
@@ -84,6 +86,37 @@ def gen(work: Path, plant: str = "") -> subprocess.CompletedProcess:
     env.pop("X86TR_PORT", None)
     return subprocess.run([sys.executable, "-m", "translator.gen"], cwd=work, env=env,
                           capture_output=True, text=True)
+
+
+def freshness(work: Path) -> list[str]:
+    """`translator.gen --fresh`: clear on the tree it generated; an annotation edited since
+    stales it, and the edit undone clears it again; a directory with no modules is not fresh."""
+    def fresh(out: Path | None = None):
+        cmd = [sys.executable, "-m", "translator.gen", "--fresh"] + (["--out", str(out)] if out else [])
+        r = subprocess.run(cmd, cwd=work, capture_output=True, text=True,
+                           env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
+        return r.returncode, r.stdout
+    bad = []
+    ann = work / "annotations/entries.csv"
+    text = ann.read_text()
+    rc, out = fresh()
+    if rc or "generated from the current inputs" not in out:
+        bad.append(f"gen --fresh: the tree just generated is not fresh: {out[-300:]}")
+    ann.write_text(text + "\n")
+    try:
+        rc, out = fresh()
+        if rc != 1 or "TP.EXE.s: generated from other inputs" not in out:
+            bad.append(f"gen --fresh: an edited annotation left the tree fresh: rc={rc} {out[-300:]}")
+    finally:
+        ann.write_text(text)
+    rc, _ = fresh()
+    if rc:
+        bad.append("gen --fresh: the annotation restored, the tree is still stale")
+    (work / "tmp-empty").mkdir(exist_ok=True)
+    rc, out = fresh(work / "tmp-empty")
+    if rc != 1 or "no generated modules" not in out:
+        bad.append(f"gen --fresh: an empty directory passed: rc={rc} {out[-200:]}")
+    return bad
 
 
 def check_outputs(work: Path, exact: bool = True) -> list[str]:
@@ -556,6 +589,7 @@ def main(argv: list[str]) -> int:
             print(f"guest calls: {len(GUEST_CALLS)} entries, {cases} cases on Unicorn x86-16 and 68020")
             planted, _ = guest_calls(work, plant=True)
             bad += planted
+            bad += freshness(work)
         # the other side of every transitional variant, with the es-guard EMS model
         w = export(base, "other")
         (w / "annotations/guest-calls.csv").unlink()     # refused under es-guard (plant below)
