@@ -229,7 +229,13 @@ built for that from the start, and the new port uses them from its first generat
   - a whole-program run (host lockstep, an emulator milestone) runs only if its reference trace
     executed a changed function, which the traces' executed bitmaps say;
   - a change to a contract (the ABI, an option's semantics, the decoder or the IR) widens the
-    selection to everything that consumes it.
+    selection to everything that consumes it;
+  - this holds only for a check that reaches the translator through generated code it reads.
+    A run that uses a second image (a diagnostic build of the same modules) reads it as a
+    build product, generated before the run into its own directory and named with a second
+    `--gen` on `affected record` and `plan`. A run that calls the generator itself declares
+    the translator, the port package and the annotations as inputs (`--rest`, and the
+    ledger's `--input` with `--watch`): `--watch annotations/` shows such a run.
 
   The selection keeps every selected check's oracle and tolerance; it never drops a check
   because it passes.

@@ -3,10 +3,10 @@
 
     python3 -m amigaxdev.x86tr affected OLD NEW [--trace NAME=DIR]... [--list]
         compare two generated directories (build/gen)
-    python3 -m amigaxdev.x86tr affected record NAME [--gen DIR] [--rest PATH]...
+    python3 -m amigaxdev.x86tr affected record NAME [--gen DIR]... [--rest PATH]...
         after check NAME passes: keep the generated code it passed on and the digests of its
         other inputs (the runtime, the harness, the Makefile, its reference trace, ...)
-    python3 -m amigaxdev.x86tr affected plan NAME[=TRACE]... [--gen DIR] [--make PREFIX]
+    python3 -m amigaxdev.x86tr affected plan NAME[=TRACE]... [--gen DIR]... [--make PREFIX]
             [--blocks FILE] [--block-trace DIR]...
         for each check: `run NAME (why)` or `clear NAME`; with --make, the goals PREFIX+NAME of
         the checks to run; with --blocks, the changed instructions any --block-trace (or any
@@ -23,7 +23,13 @@ with executed-MODULE.bin) is affected if it executed a changed instruction. A ch
 else in the generated directory (support code, equates, the program file, side tables) is a
 contract change and affects every check.
 
-A check is compared against the code it last passed on, so checks can stand at different
+A check that runs more than one generated image of the same modules (the build's and a
+diagnostic one) names each directory with its own --gen, and the image is a build product
+the check only reads: the directories are compared one by one, in the order given, an
+instruction changed in any of them is changed, and a check recorded with another number
+of directories runs. A check that
+runs the generator itself has the translator and the annotations as inputs (--rest), not
+generated code. A check is compared against the code it last passed on, so checks can stand at different
 records after a partial run. A check with no record runs. Records go to RESULTS/affected/
 (RESULTS as for amigaxdev.ledger: $AMIGA_LEDGER_DIR or tmp/results), as gzipped JSON.
 """
@@ -149,21 +155,42 @@ def rest_digests(paths: list[str]) -> dict[str, str]:
     return out
 
 
-def record(name: str, gen: Path, rest: list[str]) -> int:
+def snapshots(rec: dict) -> list:
+    """A record's [(generated directory, snapshot)], in --gen order (a record of one
+    directory: 'gen', 'snapshot')."""
+    return rec['gens'] if 'gens' in rec else [(rec['gen'], rec['snapshot'])]
+
+
+def compare_all(old: list, new: list) -> tuple[dict[str, set], list[str]]:
+    """compare() of each directory with the one in its place: changes united, contract
+    changes by directory."""
+    per_module: dict[str, set] = defaultdict(set)
+    contract = [f'{len(old)} generated directories recorded, {len(new)} given'] if len(old) != len(new) else []
+    for (_, a), (d, b) in zip(old, new):
+        pm, c = compare(a, b)
+        for m, o in pm.items():
+            per_module[m] |= o
+        contract += [f'{d}: {x}' for x in c] if len(new) > 1 else c
+    return per_module, contract
+
+
+def record(name: str, gens: list[Path], rest: list[str]) -> int:
     d = records()
     d.mkdir(parents=True, exist_ok=True)
-    rec = {'gen': str(gen), 'snapshot': snapshot(gen), 'rest': rest_digests(rest)}
+    rec = {'gens': [(str(g), snapshot(g)) for g in gens], 'rest': rest_digests(rest)}
     tmp = d / f'{name}.json.gz.tmp'
     with gzip.open(tmp, 'wt') as f:
         json.dump(rec, f)
     tmp.replace(d / f'{name}.json.gz')
-    print(f'recorded {name}: {sum(len(v) for v in rec["snapshot"]["modules"].values())} instructions, '
+    n = sum(len(v) for _, s in rec['gens'] for v in s['modules'].values())
+    print(f'recorded {name}: {n} instructions in {len(gens)} generated directories, '
           f'{len(rest)} other inputs')
     return 0
 
 
-def plan(names: list[str], gen: Path, make: str | None, blocks: Path | None, block_traces: list[Path]) -> int:
-    now = snapshot(gen)
+def plan(names: list[str], gens: list[Path], make: str | None, blocks: Path | None,
+         block_traces: list[Path]) -> int:
+    now = [(str(g), snapshot(g)) for g in gens]
     goals, block_set, traces = [], set(), list(block_traces)
     any_changed: dict[str, set] = defaultdict(set)
     for spec in names:
@@ -177,7 +204,7 @@ def plan(names: list[str], gen: Path, make: str | None, blocks: Path | None, blo
             continue
         with gzip.open(p, 'rt') as f:
             rec = json.load(f)
-        per_module, contract = compare(rec['snapshot'], now)
+        per_module, contract = compare_all(snapshots(rec), now)
         for m, o in per_module.items():
             any_changed[m] |= o
         rest_now = rest_digests(list(rec['rest']))
@@ -214,19 +241,19 @@ def main(argv: list[str]) -> int:
     if argv[:1] == ['record']:
         ap = argparse.ArgumentParser(prog='python3 -m amigaxdev.x86tr affected record')
         ap.add_argument('name')
-        ap.add_argument('--gen', type=Path, default=Path('build/gen'))
+        ap.add_argument('--gen', type=Path, action='append')
         ap.add_argument('--rest', action='append', default=[])
         a = ap.parse_args(argv[1:])
-        return record(a.name, a.gen, a.rest)
+        return record(a.name, a.gen or [Path('build/gen')], a.rest)
     if argv[:1] == ['plan']:
         ap = argparse.ArgumentParser(prog='python3 -m amigaxdev.x86tr affected plan')
         ap.add_argument('names', nargs='+')
-        ap.add_argument('--gen', type=Path, default=Path('build/gen'))
+        ap.add_argument('--gen', type=Path, action='append')
         ap.add_argument('--make')
         ap.add_argument('--blocks', type=Path)
         ap.add_argument('--block-trace', type=Path, action='append', default=[])
         a = ap.parse_args(argv[1:])
-        return plan(a.names, a.gen, a.make, a.blocks, a.block_trace)
+        return plan(a.names, a.gen or [Path('build/gen')], a.make, a.blocks, a.block_trace)
     ap = argparse.ArgumentParser(prog='python3 -m amigaxdev.x86tr affected', description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('old', type=Path)

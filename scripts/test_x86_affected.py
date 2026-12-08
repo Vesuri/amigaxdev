@@ -101,11 +101,31 @@ def main():
         out = quiet(lambda: A.main(['plan', f'cold={cold}', '--gen', str(base)]))
         if f'run   cold (inputs: {rest}' not in out:
             sys.exit(f'FAIL: plan after another input changed:\n{out}')
+        # two images of the same modules (the build's and a diagnostic one): a change in
+        # either is a change, a directory dropped from the plan runs the check
+        diag = tree(t / 'd')
+        quiet(lambda: A.main(['record', 'two', '--gen', str(base), '--gen', str(diag)]))
+        diag2 = tree(t / 'd2', stub=' ; changed')
+        diag.parent.parent.rename(t / 'd-old')
+        diag2.parent.parent.rename(t / 'd')
+        out = quiet(lambda: A.main(['plan', f'two={hot}', '--gen', str(base), '--gen', str(diag)]))
+        if 'run   two (1 changed instructions executed)' not in out:
+            sys.exit(f'FAIL: plan after a change in the second image only:\n{out}')
+        out = quiet(lambda: A.main(['plan', f'two={hot}', '--gen', str(base)]))
+        if 'run   two (contract: 2 generated directories recorded, 1 given' not in out:
+            sys.exit(f'FAIL: plan without a recorded image:\n{out}')
+        import gzip, json    # a record in the one-directory form ('gen', 'snapshot')
+        with gzip.open(A.records() / 'old.json.gz', 'wt') as f:
+            json.dump({'gen': str(base), 'snapshot': A.snapshot(base), 'rest': {}}, f)
+        out = quiet(lambda: A.main(['plan', f'old={hot}', '--gen', str(stub)]))
+        if 'run   old (1 changed instructions executed)' not in out:
+            sys.exit(f'FAIL: a record in the one-directory form:\n{out}')
     print(f'AFFECTED PASS: {len(cases)} comparisons (header-only change clear, a stub attributed to its '
           'instruction and selected by the executed bitmap, a label added at the end and a section split '
           'leaving the code around them clear, a support change contract-wide); '
           'plan from per-check records: executed changes, unexecuted ones clear, a missing record, '
-          'a changed other input, make goals and the block list')
+          'a changed other input, make goals and the block list; two generated images, a change in '
+          'the second only selected, a recorded image missing from the plan run, a one-directory record')
 
 
 if __name__ == '__main__':
