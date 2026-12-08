@@ -1464,15 +1464,47 @@ void rt_unsupported(const char *what, uint16_t vector, uint16_t cs, uint16_t ip)
     plat_exit(2);
 }
 
+/* A port's call of generated guest code (the translator's guest-calls.csv entries,
+ * gc_NAME) from C with rt_r and the state block current (a hook reached through
+ * PORT_HLE_CALL_CODE): the entry runs on the guest registers rt_r holds, and rt_r and the
+ * state block (flags, segments, IF) are back as they were after it; G_IRQ is re-armed
+ * from what is posted, as after a handler (a tick posted meanwhile is not lost). The
+ * callee's guest registers are dropped; its memory stores stay. Ticks run in the call as
+ * in any generated code when the caller holds no rt_irq_mask. No resume is saved while
+ * one runs (rt_guest_calls). */
+volatile uint8_t rt_guest_calls;
+
+#if !RT_EMS_GUARDS && !RT_EMS_MERGED_ALIASES
+void rt_call_guest(void (*entry)(void))
+{
+    uint8_t state[RT_STATE_BYTES];
+    struct rt_regs regs = rt_r;
+    for (unsigned k = 0; k < RT_STATE_BYTES; ++k) {
+        state[k] = rt_guest[1 + k];
+    }
+    ++rt_guest_calls;
+    rt_call_guest_regs(entry);
+    --rt_guest_calls;
+    for (unsigned k = 0; k < RT_STATE_BYTES; ++k) {
+        rt_guest[1 + k] = state[k];
+    }
+    rt_r = regs;
+#if RT_EMS && !RT_EMS_MAP_COPY
+    rt_ems_segments();      /* the caller's ES, DS and SS are back; maps may have run */
+#endif
+    *(volatile uint8_t *)&G_IRQ = G_IF && rt_irq_pending;
+}
+#endif
+
 #ifdef RT_RESUME
-/* The module's state for a resume (runtime.h rt_field_fn, snapshot.c): none while a handler
- * or a service runs, a stop is pending or an IRQ 7 is posted. */
+/* The module's state for a resume (runtime.h rt_field_fn, snapshot.c): none while a handler,
+ * a service or a guest call runs, a stop is pending or an IRQ 7 is posted. */
 int rt_machine_fields(rt_field_fn *f, void *ctx, int saving)
 {
     if (saving && irq_stop_what) {
         return RT_UNSAVED_STOP;
     }
-    if (saving && (rt_irq0_running || rt_irq_mask || rt_irq_interrupting)) {
+    if (saving && (rt_irq0_running || rt_irq_mask || rt_irq_interrupting || rt_guest_calls)) {
         return RT_UNSAVED_HANDLER;
     }
 #if RT_DSP_CARD

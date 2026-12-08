@@ -1738,6 +1738,70 @@ static void test_unlatched(void)
 }
 #endif
 
+/* The generated entry rt_call_guest runs (rt_entry.s rt_call_guest_regs on the Amiga): a
+ * callee that changes the guest registers, flags, DS and IF, stores to guest memory and
+ * meets a posted tick. */
+static int guest_call_runs;
+static uint16_t guest_call_sp;
+void rt_call_guest_regs(void (*entry)(void))
+{
+    ++guest_call_runs;
+    CHECK_EQ(rt_guest_calls, 1);
+    guest_call_sp = rt_r.sp;
+    entry();
+}
+
+static void guest_callee(void)
+{
+    rt_r.ax = 0x1234;
+    rt_r.sp = (uint16_t)(rt_r.sp - 6);
+    G_CCR = 0x0f;
+    G_DS = 0x2345;
+    G_IF = 0;
+    wr8(0x500, 0x77);
+    RT_RAISE_IRQ();
+}
+
+#if !RT_EMS_GUARDS && !RT_EMS_MERGED_ALIASES
+/* rt_call_guest: the callee runs on the caller's guest registers; rt_r and the state block
+ * are back after it, its memory store stays, and a tick posted in it re-arms G_IRQ (with
+ * IF set at the call; with it clear the tick stays posted, G_IRQ clear). */
+static void test_guestcall(void)
+{
+    start();
+    rt_r.ax = 0x1111;
+    rt_r.sp = 0x0200;
+    G_DS = 0x0700;
+    G_CCR = 0;
+    G_IF = 1;
+    *(volatile uint8_t *)&G_IRQ = 0;
+    rt_irq_pending = 0;
+    uint8_t before[RT_STATE_BYTES];
+    memcpy(before, rt_guest + 1, RT_STATE_BYTES);
+    rt_call_guest(guest_callee);
+    CHECK_EQ(guest_call_runs, 1);
+    CHECK_EQ(guest_call_sp, 0x0200);
+    CHECK_EQ(rt_guest_calls, 0);
+    CHECK_EQ(rt_r.ax, 0x1111);
+    CHECK_EQ(rt_r.sp, 0x0200);
+    CHECK_EQ(G_DS, 0x0700);
+    CHECK_EQ(G_CCR, 0);
+    CHECK_EQ(G_IF, 1);
+    CHECK_EQ(rd8(0x500), 0x77);
+    CHECK_EQ(G_IRQ, 1);
+    before[8] = 1;                      /* G_IRQ (rt_guest[9]) the one byte changed */
+    CHECK(!memcmp(before, rt_guest + 1, RT_STATE_BYTES));
+    G_IF = 0;
+    *(volatile uint8_t *)&G_IRQ = 0;
+    rt_call_guest(guest_callee);
+    CHECK_EQ(G_IF, 0);
+    CHECK_EQ(G_IRQ, 0);
+    CHECK_EQ(rt_irq_pending, 1);
+    puts("guestcall: the caller's registers and state block back after the callee, its store "
+         "kept, a tick posted in it re-arms G_IRQ only with IF set");
+}
+#endif
+
 #if RT_ASYNC_HANDLER_TABLE
 const uint16_t irq0_async_handler[2] = {LOAD, 0x0010};
 
@@ -1831,6 +1895,9 @@ static const struct { const char *name; void (*run)(void); } tests[] = {
     {"chained", test_chained}, {"frame", test_frame}, {"files", test_files}, {"memory", test_memory},
     {"int20", test_int20}, {"fmfx", test_fmfx}, {"filebuf", test_filebuf}, {"palrows", test_palrows},
     {"fmloops", test_fmloops}, {"cursor", test_cursor},
+#if !RT_EMS_GUARDS && !RT_EMS_MERGED_ALIASES
+    {"guestcall", test_guestcall},
+#endif
 #if RT_IRQ0_BIOS_TICK && RT_IRQ_POST_RAISES
     {"biostick", test_biostick},
 #endif

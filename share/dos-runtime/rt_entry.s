@@ -96,6 +96,7 @@ VIDEO_DEVICE	macro
 	PORT_HLE_LATE_XDEF
 	endif
 	xdef	rt_run_guest
+	xdef	rt_call_guest_regs
 	ifmacrod RT_VIDEO_PLANAR
 	xdef	rt_ega_read8,rt_ega_read16,rt_ega_write8,rt_ega_write16,rt_ega_string
 	endif
@@ -1320,6 +1321,21 @@ rt_run_guest:
 	moveq	#0,d7
 	move.w	rt_entry_ip,d7
 	jsr	rt_dispatch_far
+	movem.l	(a7)+,d2-d7/a2-a6
+	rts
+
+; A guest call's entry (the translator's guest-calls.csv, gc_NAME) from C
+; (machine.c rt_call_guest): the guest registers loaded from rt_r and the
+; state block, the entry run, the C registers kept. What the callee leaves in
+; the guest registers is dropped; rt_call_guest restores rt_r and the state block.
+rt_call_guest_regs:
+	movem.l	d2-d7/a2-a6,-(a7)
+	movea.l	48(a7),a0		; the entry (after 11 registers and the return)
+	movea.l	rt_guest,a6
+	move.l	a0,-(a7)
+	bsr	load_regs
+	movea.l	(a7)+,a0
+	jsr	(a0)
 	movem.l	(a7)+,d2-d7/a2-a6
 	rts
 

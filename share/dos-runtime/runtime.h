@@ -409,6 +409,14 @@ void rt_irq_abort(void) __attribute__((noreturn));
  * state block and rt_r are restored after it. */
 extern uint8_t rt_irq_saved[RT_STATE_BYTES + sizeof(struct rt_regs)];
 
+/* A guest call (machine.c rt_call_guest; the translator's guest-calls.csv entries): from C
+ * with rt_r and the state block current; both are restored after it. rt_call_guest_regs
+ * (rt_entry.s) only loads the guest registers and runs the entry. Not with RT_EMS_GUARDS
+ * or RT_EMS_MERGED_ALIASES. */
+extern volatile uint8_t rt_guest_calls;
+void rt_call_guest(void (*entry)(void));
+void rt_call_guest_regs(void (*entry)(void));
+
 /* Frame bench: set by the platform at startup, never in release or fixture runs. PIT ticks
  * then follow guest progress instead of a timer, so every build does the same guest work:
  * - RT_BENCH_FRAME_TICKS per RT_BENCH_FRAME_SERVICES runtime services, spread over them;

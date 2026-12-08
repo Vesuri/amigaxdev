@@ -114,7 +114,7 @@ CC = os.environ.get("CC", "cc")
 CFLAGS = ["-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror"]
 JOBS = max(1, int(os.environ.get("AMIGA_JOBS") or (os.cpu_count() or 2) // 2))
 TESTS = ("exec", "pit", "irq0", "kbc", "gameport", "opl", "dac", "chained", "frame", "files",
-         "memory", "int20", "fmfx", "filebuf", "palrows", "fmloops", "cursor", "biostick")
+         "memory", "int20", "fmfx", "filebuf", "palrows", "fmloops", "cursor", "guestcall", "biostick")
 # Run in a second build, the example with the EGA version's options (EGA below).
 TESTS_EGA = ("ega", "egamouse", "patch")
 # Run in a third build, the example with the DSP's base model (DSP below).
@@ -236,6 +236,11 @@ PLANTS = [
     ("video.c", "#define START4() 0u\nstatic uint16_t presented_start;",
      "#define START4() ((uint32_t)rt_vga_regs.start * 4u)\nstatic uint16_t presented_start;", "crtcplat"),
     ("video.c", "        presented_start = start;\n", "", "crtcplat"),
+    ("machine.c", "    rt_r = regs;\n", "    (void)regs;\n", "guestcall"),
+    ("machine.c", "        rt_guest[1 + k] = state[k];\n", "", "guestcall"),
+    ("machine.c", "    *(volatile uint8_t *)&G_IRQ = G_IF && rt_irq_pending;\n}\n#endif\n\n#ifdef RT_RESUME",
+     "}\n#endif\n\n#ifdef RT_RESUME", "guestcall"),
+    ("machine.c", "    ++rt_guest_calls;\n", "", "guestcall"),
     ("machine.c", "                ++rt_irq0_runs;     /* another handler's tick", "                (void)0;     /* another handler's tick",
      "asynctable"),
 ]

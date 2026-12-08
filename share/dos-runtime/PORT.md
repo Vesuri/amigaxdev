@@ -338,5 +338,45 @@ The generated program gives `dispatch_table`, `dispatch_count`, `load_segment`,
 with `RT_POINTER_SPRITE` `pointer_guest`, with `RT_DOS_LOAD_OVERLAY` `driver_name` and
 `driver_segment`, and with `RT_ASYNC_HANDLER_TABLE` `irq0_async_handler` (CS, IP; the lineage_b emitter only).
 
+### Guest calls from a port's code
+
+A port's code may run a translated guest routine and get control back (drawing extra
+frames between a game's own passes, say) through the translator's `guest-calls.csv`: each
+row's entry `gc_NAME` runs the call at its site as the site runs it. There are two ways in:
+
+- From C with `rt_r` and the state block current (an entry of `PORT_HLE_CALL_CODE`, which
+  saves the guest registers into `rt_r`): `rt_call_guest(gc_NAME)` (`runtime.h`). The
+  callee runs on the guest registers `rt_r` holds. Afterwards `rt_r` and the state block
+  (flags, segments, IF) are as they were, its memory stores stay, and `G_IRQ` is re-armed
+  from what is posted (`G_IF && rt_irq_pending`, as after a handler), so a tick posted in
+  the call is not lost. Not with `RT_EMS_GUARDS` or `RT_EMS_MERGED_ALIASES` (the
+  translator refuses the rows under `ems="es-guard"`); with another EMS model the
+  caller's segments' pages are mapped again (`rt_ems_segments`).
+- From assembly in the generated-code ABI (a `kind` `hook` service, guest registers live):
+  `jsr gc_NAME`. It clobbers d6 and d7 and returns the callee's guest registers, with
+  segment bases matching the state block's segments. The caller saves what it keeps: d0-d5
+  and a1-a5, and the state block's 16 bytes (`1(a6)`..`16(a6)`, as `rt_irq_async` does). It
+  then re-arms `G_IRQ` as `rt_call_guest` does, and saves `rt_r` if C reads it afterwards:
+  any service the callee reaches overwrites it.
+
+The rules for either way:
+
+- **The callee's inputs.** It runs on the registers it is given, not the site's: each
+  register it reads (DS, ES, BP, SI) must hold what the site gives it. Of the flags it
+  leaves, only those live at the site's return are kept.
+- **Stack.** The entry pushes the site's return (CS first for a far form) at SS:SP, so the
+  guest stack below SP must be free. The callee's native frames add to the hook's 68k
+  stack depth, one per guest call level plus the services it reaches.
+- **Interrupts.** With `rt_irq_mask` at 0 (a hook that holds no service mask), ticks run in
+  the call as in any generated code. Asynchronous IRQ0 saves and restores around it
+  (`rt_irq_interrupt`); a sync build takes ticks at the callee's poll points, on the guest
+  stack below SP. The callee is main code whose accesses the footprint proof covers as at
+  its site, and the host IRQ monitor needs nothing more. But a handler run in the call sees
+  what the hook wrote: an input the hook changed that a handler reads (an
+  `irq-footprint.csv` row) needs ticks held across the call (`rt_irq_mask`), or must not be
+  changed. A sync build that takes a tick in the call runs the handler where the reference
+  never did, so a lockstep against a reference without the calls holds ticks across them.
+- **Resume.** No resume is saved while a call runs (`rt_guest_calls`).
+
 A behaviour the tree does not model stops (`rt_stop`, `rt_unsupported`): the port's
 reference had an answer the runtime cannot give, which is a finding for this tree.
