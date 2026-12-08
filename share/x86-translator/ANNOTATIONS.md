@@ -96,6 +96,7 @@ The second lineage's own variants: the default is its later behaviour.
 | `far_complete_stops` | `True` | `False`: a far indirect transfer with a proved target set falls back to the runtime dispatcher, not a stop |
 | `smc_window` | `True` | `False`: the cell cache's segment check is the limit alone, a dropped cache is cleared whole, form compares after the first fall through to the next form, and the hooks take no dropped-cache test |
 | `module_sections` | `True` | `False`: `program.s` keeps the modules in one code section |
+| `assembly_units` | `False` | every generated `.s` file is an assembly unit of its own: the equates, its own code section, and imports and exports found by identifier scan in its head (the cell walk's entry aliases in its module's file); `program.s` holds no module includes, and alignment pads are sized per file. The port assembles the units apart (a cache per unit's text) and links them in module order, `program.s` last |
 | `async_handler_table` | `True` | `False`: no `irq0_async_handler` in `program.s` |
 | `compute_resume_reach` | `False` | every resume of a compute row joins its hook's flag liveness, also those its body reaches |
 | `irq_huge_pointers` | `True` | `False`: in the footprint proof a segment plus a carry is no segment of its class |
@@ -247,7 +248,7 @@ device), `irq-bounds.csv`, `irq-sync.csv`, `irq-stops.csv`, `irq-hooks.csv` (abo
 | `ret-jumps.csv` | module, offset, target | near RETs that pop a continuation the routine pushed itself: the target's offset |
 | `vram-ds.csv` | module, first, last, kind | kind `mark`, in `VRAM_MODULES` code only: code whose stores through DS mark display rows; elsewhere a DS load meeting the frame marks it whole |
 | `ems-ds.csv` | module, first, last, kind | as above, and kind `keep`: code that keeps the DS guard's pages |
-| `hle.csv` | as above | an exit followed by `+`: the native may also run past it (`compute.validate` `through`). Kind `device`: a compute row in a `FRAME_DRIVERS` module whose body may OUT to the device model (`compute.validate` `device`) |
+| `hle.csv` | as above | an exit followed by `+`: the native may also run past it (`compute.validate` `through`). `stops` (with a `+` exit): `MODULE+OFFSET` nodes the native never runs, because it stops at a run-through exit first; the admission walk ends there and they stay generated outside the body. Kind `device`: a compute row in a `FRAME_DRIVERS` module whose body may OUT to the device model (`compute.validate` `device`) |
 | `runtime.csv` | module, offset, name | the INT 00h handler, when `entries.csv` has no `INT 00h` row: the row named `__cintDIV` |
 
 ### The project files the generator reads besides annotations

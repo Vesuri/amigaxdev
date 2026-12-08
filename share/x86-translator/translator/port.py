@@ -134,6 +134,9 @@ VARIANT_DEFAULTS: dict = {
     "smc_window": True,             # the cell cache: a segment window (low and limit), the
                                     # clear over the decoded extent, hooks skip a dropped cache
     "module_sections": True,        # one code section per module in program.s
+    "assembly_units": False,        # every generated .s file an assembly unit of its own (equates,
+                                    # section, imports and exports in its head), program.s without
+                                    # the module includes: the port assembles and links them apart
     "async_handler_table": True,    # program.s irq0_async_handler (the proved INT 08h handler)
     "compute_resume_reach": False,  # only a compute row's resumes its body does not reach
                                     # join the hook's flag liveness

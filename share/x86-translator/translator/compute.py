@@ -79,7 +79,7 @@ class Region(NamedTuple):
 
 
 def validate(p, first, resume, end=None, endpoint=False, exits=(), entries=(), ports=False, start=None,
-             through=(), device=False):
+             through=(), device=False, stops=()):
     """Prove a compute region: resolved flow, no effects, transitively.
 
 Nothing observes a row's intermediate state, so loops are allowed; their heads
@@ -105,8 +105,11 @@ a callee, or any other effect, still rejects. `start` (hex, inclusive; default
 loop bodies lie before it (its RET and its span routines below the entry);
 `first` stays the one hook. An exit in `through` is one the native may also run
 past (it stops there only when it declines what follows): the walk goes on past it,
-so the body holds the code the native runs beyond it. `device` (a device row):
-OUT is admitted anywhere in the body (forbidden).
+so the body holds the code the native runs beyond it. A `stops` node (callees
+included) is one the native never runs: wherever the guest would reach it, the native
+has stopped at a run-through exit before (its oracle's check); the walk ends there, so
+its code stays generated and outside the body. `device` (a device row): OUT is
+admitted anywhere in the body (forbidden).
     """
     tail = p.node_insn(resume)
     if first == resume or tail is None or (not endpoint and tail.op not in RETURNS):
@@ -122,6 +125,12 @@ OUT is admitted anywhere in the body (forbidden).
     through = set(through)
     if through - set(exits):
         raise LowerError('compute: a run-through exit is no exit')
+    stops = set(stops)
+    if stops and not through:
+        raise LowerError('compute: stops need a run-through exit')
+    if stops & ({first, resume, *exits, *entries}):
+        raise LowerError('compute: a stop is the row\'s entry, endpoint or re-entry')
+    stopped = set()
     for target in exits:
         insn = p.node_insn(target)
         if target == first or target[0] != first[0] or insn is None or insn.op in RETURNS:
@@ -148,6 +157,9 @@ OUT is admitted anywhere in the body (forbidden).
                     continue
             if endpoint and not root and n in endpoints:
                 raise LowerError(f'compute: continuation endpoint in callee {n}')
+            if n in stops:
+                stopped.add(n)
+                continue
             if n in nodes:
                 continue
             if not isinstance(n, tuple) or n not in p.succ or p.node_insn(n) is None:
@@ -196,6 +208,8 @@ OUT is admitted anywhere in the body (forbidden).
         root |= function(entry, True, frozenset())
     if endpoint and reached != endpoints:
         raise LowerError('compute: continuation endpoint is unreachable')
+    if stopped != stops:
+        raise LowerError(f'compute: stop is unreachable: {sorted(stops - stopped)}')
     body = frozenset(root.union(*(c for c in callees.values() if c)))
     return Region(body, tuple(sorted(rets)), tuple(sorted(root & set(getattr(p, 'loops', ())))),
                   tuple(sorted(walks)), tuple(sorted(outs)))
@@ -215,8 +229,10 @@ def resume_dispatch(dispatch, resumes, ip):
     root loop heads); any other value stops loudly."""
     if len(resumes) >= 5:
         # PC-relative long offsets: constant time for any resume id.
+        # bhi.s reaches past the table while it is under 30 entries (4 bytes each)
+        bhi = 'bhi.s' if len(resumes) < 30 else 'bhi'
         out = [f'{dispatch}:', '\tsubq.l #1,d7', f'\tcmp.l #{len(resumes)-1},d7',
-               f'\tbhi.s {dispatch}u', f'\tmove.l ({dispatch}t,pc,d7.w*4),d7',
+               f'\t{bhi} {dispatch}u', f'\tmove.l ({dispatch}t,pc,d7.w*4),d7',
                f'\tjmp ({dispatch}t,pc,d7.l)',
                f'{dispatch}t:'] + [f'\tdc.l {t}-{dispatch}t' for t in resumes] + [f'{dispatch}u:']
         return out + [f'\tmove.l #{ip},d7', '\tjmp rt_stop_unknown']
