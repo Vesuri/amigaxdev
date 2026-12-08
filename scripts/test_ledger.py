@@ -15,6 +15,8 @@ In a scratch directory, a check that counts its own runs:
              control: one that keeps starting short processes is not
   stall      a run whose log stops growing is stopped (RUN / NO PROGRESS)
   affected   `affected` lists exactly the checks whose inputs changed
+  parallel   threads saving the digest cache at once all succeed, and leave a readable
+             cache and no temporary file
   cache      an input rewritten with the same size and its mtime set back still reruns
              (the digest cache keys on ctime too); control: the cache holds the file
   watch      with --watch: a read of an undeclared watched file fails the run
@@ -30,7 +32,8 @@ In a scratch directory, a check that counts its own runs:
   wall-bound (the group's CPU time counted as wall time), no-idle (idle never enforced),
   stat-only (the digest cache trusts size and mtime alone), no-readlog (the read log not
   loaded), loose-prefix (an input covers any path starting with its name), no-args
-  (subprocess arguments not logged), writes-read (writes logged as reads).
+  (subprocess arguments not logged), writes-read (writes logged as reads), shared-tmp (every
+  cache writer uses one temporary name).
 """
 from __future__ import annotations
 
@@ -39,15 +42,17 @@ import contextlib
 import io
 import os
 import itertools
+import json
 import shutil
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'share' / 'pylib'))
 from amigaxdev import ledger as L  # noqa: E402
 
-REAL = dict(file_digest=L.file_digest, digest=L.digest, run=L.run, bound=L.bound, group_cpu=L.group_cpu,
+REAL = dict(save_cache=L.save_cache, file_digest=L.file_digest, digest=L.digest, run=L.run, bound=L.bound, group_cpu=L.group_cpu,
             stat_key=L.stat_key, READLOG=L.READLOG, undeclared=L.undeclared)
 
 
@@ -178,6 +183,29 @@ def checks() -> list[str]:
                 os.environ['PYTHONPATH'] = old
         if rc != 0 or 'their sitecustomize' not in (L.LOGS / 'r-chain.log').read_text():
             fails.append(f'watch control: an existing sitecustomize did not run: rc={rc}')
+
+        # parallel: concurrent saves of the digest cache neither fail nor leave a broken
+        # or stray file.
+        errors = []
+
+        def saves():
+            try:
+                for _ in range(40):
+                    L.save_cache()
+            except Exception as e:
+                errors.append(repr(e))
+        threads = [threading.Thread(target=saves) for _ in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        try:
+            json.loads((L.results() / '.digests.json').read_text())
+        except (OSError, ValueError) as e:
+            errors.append(f'cache unreadable: {e!r}')
+        stray = sorted(p.name for p in L.results().glob('*.tmp'))
+        if errors or stray:
+            fails.append(f'parallel: concurrent cache saves: {(errors + stray)[:2]}')
     return fails
 
 
@@ -192,6 +220,7 @@ PLANTS = {
     'no-readlog': lambda: setattr(L, 'READLOG', Path('/nonexistent')),
     'loose-prefix': lambda: setattr(L, 'undeclared', _loose),
     'no-args': lambda: setattr(L, 'READLOG', _readlog_copy('elif event == "subprocess.Popen":', 'elif False:')),
+    'shared-tmp': lambda: setattr(L, 'save_cache', _shared_tmp),
     'writes-read': lambda: setattr(L, 'READLOG', _readlog_copy('def _reading(mode, flags) -> bool:',
                                                                'def _reading(mode, flags) -> bool:\n    return True')),
 }
@@ -212,6 +241,15 @@ def _loose(reads, inputs, base):
     covers = [os.path.realpath(base / spec) for spec in inputs]
     return sorted({os.path.relpath(r.split(' ', 1)[1], os.path.realpath(base)) for r in reads
                    if not any(r.split(' ', 1)[1].startswith(c) for c in covers)})
+
+
+def _shared_tmp():
+    """One fixed temporary name for every writer."""
+    if L._cache is not None:
+        L.results().mkdir(parents=True, exist_ok=True)
+        tmp = L._cache_file().with_suffix('.tmp')
+        tmp.write_text(json.dumps(L._cache))
+        tmp.replace(L._cache_file())
 
 
 def _wall_clock():

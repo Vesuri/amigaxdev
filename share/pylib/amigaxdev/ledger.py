@@ -43,6 +43,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -95,11 +96,19 @@ def file_digest(path: Path) -> str:
 
 
 def save_cache() -> None:
+    """Write the digest cache through a temporary file of this process's own: ledger runs in
+    parallel each replace the cache whole (the last one wins, a lost entry is only rehashed),
+    and none can rename or truncate another's half-written file."""
     if _cache is not None:
         results().mkdir(parents=True, exist_ok=True)
-        tmp = _cache_file().with_suffix('.tmp')
-        tmp.write_text(json.dumps(_cache))
-        tmp.replace(_cache_file())
+        fd, name = tempfile.mkstemp(prefix=_cache_file().name + '.', suffix='.tmp', dir=results())
+        try:
+            with os.fdopen(fd, 'w') as f:
+                f.write(json.dumps(_cache))
+            os.replace(name, _cache_file())
+        except BaseException:
+            Path(name).unlink(missing_ok=True)
+            raise
 
 
 def tree(path: Path) -> list[Path]:
