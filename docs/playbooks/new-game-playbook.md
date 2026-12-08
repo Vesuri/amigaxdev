@@ -39,7 +39,10 @@ Patches come after all of that.
   checks concurrently, within `$AMIGA_JOBS` jobs (the shared `env.sh` sets it to half the
   logical CPUs): `make -j"$AMIGA_JOBS"`, worker pools of that size, never a bare `-j` or one
   job per core. Every compiler, emulator and pool worker this session starts, in the
-  background too, counts against it. Start them at low priority so the user's foreground
+  background too, counts against it. A pool inside a make job shares that job's budget: size it from
+  `$AMIGA_JOBS` less the jobs beside it (or run it as its own step), never `os.cpu_count()`.
+  A cache that parallel jobs write goes through a per-process temporary name and `os.replace`,
+  so no job reads another's half-written file. Start them at low priority so the user's foreground
   work stays smooth: `amiga_run CMD` (nice 10) for every test, validation and build.
   Never the macOS background class (`taskpolicy -b`): under load it starves the work. Parallel emulator runs from one checkout each need their
   own run directory and debugger port ([headless FS-UAE](../reference/headless-fsuae.md)).
