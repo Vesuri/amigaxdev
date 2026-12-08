@@ -445,9 +445,11 @@ def fleet(tree: Tree, candidate: Path, baselines: list[Path], overlays: dict[str
 
 # -- command line ----------------------------------------------------------------------------
 
-def main(tree: Tree, argv: list[str] | None = None) -> int:
+def main(tree: Tree, argv: list[str] | None = None, epilog: str | None = None) -> int:
+    """`epilog`: the tool's commands outside this module, for --help."""
     ap = argparse.ArgumentParser(prog=f'python3 -m amigaxdev.{tree.tool}',
-                                 description=__doc__.split('\n')[0])
+                                 description=__doc__.split('\n')[0], epilog=epilog,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest='action', required=True)
     p = sub.add_parser('verify'); p.add_argument('project', type=Path)
     p = sub.add_parser('diff'); p.add_argument('project', type=Path); p.add_argument('--from', dest='src')

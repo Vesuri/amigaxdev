@@ -14,4 +14,5 @@ if __name__ == '__main__':
     if sys.argv[1:2] == ['affected']:
         from .x86affected import main as affected
         sys.exit(affected(sys.argv[2:]))
-    sys.exit(main(TREE))
+    sys.exit(main(TREE, epilog="other commands:\n  affected            the checks a change of the "
+                  "generated code reaches (amigaxdev.x86affected; affected --help)"))
