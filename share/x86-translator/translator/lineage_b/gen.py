@@ -307,7 +307,13 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, default=OUT)
     ap.add_argument("--no-coverage", action="store_true")
+    ap.add_argument("--fresh", action="store_true",
+                    help="generate nothing: exit 1 unless every module in --out is generated from the "
+                         "current inputs (a ledger --tool: a stale build/gen stops a check)")
     args = ap.parse_args()
+    if args.fresh:
+        from . import fresh
+        return fresh.main(args.out, inputs_digest)
     units, total, per = generate(args.out)
     failed = audit(total, per)
     if args.no_coverage:

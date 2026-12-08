@@ -383,21 +383,6 @@ def coverage(units: dict[str, cfg.Unit]) -> int:
     return bad
 
 
-def stale(out: Path) -> list[str]:
-    """The generated modules (G1 files with a `; module` header) whose `; inputs` line is
-    not inputs_digest of their module now, and a note for a directory with none."""
-    found, bad = 0, []
-    for f in sorted(out.glob("*.s")):
-        head = f.read_text(errors="replace").split("\n", 4)[:4]
-        if len(head) < 3 or not head[1].startswith("; module ") or not head[2].startswith("; inputs "):
-            continue
-        found += 1
-        module = head[1].split(maxsplit=2)[2]
-        if head[2].split()[2] != inputs_digest(module):
-            bad.append(f"{f.name}: generated from other inputs than the current ones")
-    return bad if found else [f"{out}: no generated modules"]
-
-
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, default=OUT)
@@ -407,12 +392,8 @@ def main() -> int:
                          "current inputs (a ledger --tool: a stale build/gen stops a check)")
     args = ap.parse_args()
     if args.fresh:
-        bad = stale(args.out)
-        for msg in bad:
-            print(msg)
-        if not bad:
-            print(f"{args.out}: generated from the current inputs")
-        return 1 if bad else 0
+        from . import fresh
+        return fresh.main(args.out, inputs_digest)
     units, total, per = generate(args.out)
     failed = audit(total, per)
     if args.no_coverage:
