@@ -120,6 +120,11 @@ request, and asynchronous delivery is priced later. For DOS:
 - Timer periods that end while one is held are counted, one delivery each.
 - A guarded self-modified region whose reference took IRQ0 inside it polls before its
   guard.
+- **A tracer ends an interrupt where its frame is popped, not at the next label.** A
+  handler that leaves by a far jump to the vector it replaced (chaining INT 08h every few
+  ticks) comes back through the chain's IRET inside the interrupted translated block,
+  before its next label. A tracer that ends the interrupt at that label credits the
+  interrupted code's accesses to the handler. End it at the pop of the 6-byte frame.
 - The PIC model keeps IRR, ISR, the mask, fixed priority and both EOI forms: one game's
   IRQ0 handler sent a specific EOI (60h), its IRQ 7 handler a non-specific one.
 
