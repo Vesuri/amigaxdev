@@ -99,6 +99,11 @@ VARIANT_DEFAULTS: dict = {
     "outline_unfused": False,       # outline-sites.csv without the jcc fused over a jump
     # lower.py
     "lower_rep_short": False,       # REP MOVS/STOS up to REP_SHORT run the element body
+    "ems_write_bits": False,        # ems="loads": each segment load's entry says whether a store
+                                    # may go through the register before its next load
+                                    # (rt_ems_{ds,ss,es}_{w,r}, for write-backs of written pages
+                                    # only); the loads in ems-deferred.csv re-checked at their
+                                    # routines' return sites (emit.seg_liveness)
     # irq.py, the handler footprint proof
     "irq_ctx_limit": 16,            # exact input contexts per function before one joined one
     "irq_joined_consts": True,      # constant arguments split a joined context (CTX_LIMIT times)

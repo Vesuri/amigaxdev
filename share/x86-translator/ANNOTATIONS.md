@@ -74,6 +74,7 @@ synthetic test port generates with every one away from its default as well as at
 | `sync_sizes` | `False` | unsized branches take the sizes vasm chose assembling the sync image |
 | `outline_unfused` | `False` | `outline-sites.csv` leaves out a jcc fused over the jump after it |
 | `lower_rep_short` | `False` | REP MOVS and STOS with a count up to `lower.REP_SHORT` run the element body |
+| `ems_write_bits` | `False` | `ems="loads"`: each segment load's entry says whether a store may go through the register before its next load (`rt_ems_ds_w` or `rt_ems_ds_r`, and the SS and ES pairs, in place of `rt_ems_seg`), so the runtime writes a frame page back at a map only when it may have been written; the loads in `ems-deferred.csv` re-checked at their routines' return sites. Refuses `seg-repeat.csv` rows on checked loads |
 | `far_pointer_unwrapped` | `False` | far CALL/JMP [m] reads the segment word at linear base+offset+2, not at offset+2 modulo 64 KiB (LES/LDS still wrap) |
 | `irq_ctx_limit` | `16` | exact input contexts per function in the footprint proof before one joined one |
 | `irq_joined_consts` | `True` | `False`: constant arguments do not split a joined context |
@@ -175,7 +176,7 @@ of every generated file.
 | `push-calls.csv` | module, offset | direct near calls that push a continuation |
 | `far-jumps.csv` | module, offset | RETFs that are far jumps (push seg/push off/retf) |
 | `far-aliases.csv` | module, offset, cs | a far entry also reached under another CS: a second dispatch row |
-| `frame-pops.csv` | module, offset | POPs that discard the innermost call's return IP |
+| `frame-pops.csv` | module, offset | POPs, or an `add sp,imm` (imm at least 2), that discard the innermost call's return IP |
 | `flags.csv` | module, save, restore | PUSHF/POPF pairs that only save and restore FLAGS |
 
 ### Self-modified code
@@ -203,6 +204,7 @@ of every generated file.
 | `align.csv` | label, residue | a generated label aligned to a residue mod 4 |
 | `outline.csv` | label | forward jccs whose fall-through range goes out of line |
 | `seg-repeat.csv` | label | segment loads that usually repeat the value held |
+| `ems-deferred.csv` | module, offset | `ems_write_bits` only: segment loads whose write bit leaves out their routine's returns (a load of the segment the caller passed, whose callers differ); the return sites they reach re-check the register where a store may follow |
 | `bp-regions.csv` | module, writer | BP writes whose components get a guarded copy |
 
 ### The interrupt proof (`interrupts="async"`)
