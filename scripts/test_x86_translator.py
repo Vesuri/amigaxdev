@@ -18,9 +18,14 @@ vendored as translator/), the test
    or INT) on Unicorn x86-16 and its test-mode 68020 lowering on Unicorn 68020 (the shared
    build, $AMIGA_UNICORN), over the same guest RAM and registers, and compares registers,
    segment registers, CF/OF/ZF/SF/PF and guest RAM;
-5. plants, each of which must fail: an 80186 form (push imm) under cpu=8086 stops
+5. runs each guest-calls.csv entry (gc_NAME: a near call, a far call, `push cs; call near`)
+   on Unicorn 68020 from outside its site against the site's call on Unicorn x86-16, and
+   compares registers, segment registers and guest RAM;
+6. plants, each of which must fail: an 80186 form (push imm) under cpu=8086 stops
    generation; a missing required port name (VERSION) stops it; a missing required
-   annotation file (modules.csv) stops it; a 68k block with its last store dropped differs.
+   annotation file (modules.csv) stops it; a 68k block with its last store dropped differs;
+   a guest-call entry pushing another return IP stops at rt_ret_mismatch; a guest-calls.csv
+   row at no call, a repeated name, or under the es-guard EMS model stops generation.
 """
 
 from __future__ import annotations
@@ -29,6 +34,7 @@ import ast
 import ctypes as C
 import os
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -381,6 +387,91 @@ def blocks(work: Path, plant_drop: bool = False) -> tuple[list[str], int]:
     return bad, cases
 
 
+# guest-calls.csv: the name, where the x86 side starts (a far form's `push cs`), the return IP
+GUEST_CALLS = (("fill_near", 0x30, 0x33), ("add_far", 0x33, 0x38), ("far_near", 0x1B4, 0x1B8))
+
+
+def guest_calls(work: Path, plant: bool = False) -> tuple[list[str], int]:
+    """Each guest-calls.csv entry (gc_NAME) on Unicorn 68020, from outside its site, against
+    the site's call on Unicorn x86-16 over the same guest RAM and registers: registers,
+    segment registers and guest RAM (the flags the callee leaves are only those live at the
+    site's return). The module text is assembled whole; the runtime symbols it reaches are
+    stops. The plant pushes another return IP: the entry must stop at rt_ret_mismatch."""
+    sys.path.insert(0, str(work))
+    from translator import cfg, port, support      # noqa: E402
+    units = cfg.build()
+    u = units[port.MODEL.ROOT]
+    loadseg = port.LOADSEG
+    data = bytearray(u.module.data)
+    for p in sorted(u.module.fixups):               # the x86 side runs the relocated bytes
+        v = int.from_bytes(data[p:p + 2], "little") + loadseg
+        data[p:p + 2] = (v & 0xFFFF).to_bytes(2, "little")
+    sys.path.remove(str(work))
+    module = (work / "build/gen/TP.EXE.s").read_text()
+    rng = random.Random(11)
+    bad, cases = [], 0
+    extra = []
+    for name, site, ret in GUEST_CALLS:
+        text = module
+        if plant:   # the entry's pushed return IP, one more
+            at = text.index(f"gc_{name}:")
+            push = f"\tmove.w #${ret:x},-1(a2,d4.w)\n\tjsr"
+            k = text.index(push, at)
+            text = text[:k] + push.replace(f"#${ret:x}", f"#${ret + 1:x}") + text[k + len(push):]
+        image = None
+        for _ in range(8):      # undefined runtime symbols become stops
+            src = [support.equates()]
+            src += [f"{n}\tequ\t${a:x}" for n, a in STUB_AT.items()]
+            src += [f"\torg\t${CODE:x}", f"\tjmp gc_{name}", text, support.HELPERS]
+            s = work / "tmp-gc.s"
+            s.write_text("\n".join(src) + "\n")
+            r = subprocess.run([vasm(), "-quiet", "-m68020", "-Fbin", "-nowarn=62", "-o",
+                                str(work / "tmp-gc.bin"), str(s)], capture_output=True, text=True)
+            if not r.returncode:
+                image = (work / "tmp-gc.bin").read_bytes()
+                break
+            missing = sorted(set(re.findall(r'undefined symbol <([A-Za-z_][A-Za-z0-9_]*)>',
+                                            r.stdout + r.stderr)) - set(STUB_AT))
+            if not missing:
+                bad.append(f"guest call {name}: vasm: {(r.stdout + r.stderr)[-500:]}")
+                break
+            for n in missing:
+                STUB_AT[n] = STUB + 4 * len(STUB_AT)
+                extra.append(n)
+        if image is None:
+            if not bad:
+                bad.append(f"guest call {name}: vasm kept finding undefined symbols")
+            continue
+        cs = loadseg + u.cs[site]
+        call = bytes(data[site:ret])
+        for _ in range(4):
+            cases += 1
+            regs, flags = state(rng, loadseg)
+            bg = bytearray(rng.randrange(256) for _ in range(0x1000)) * (RAM // 0x1000)
+            bg[loadseg * 16:loadseg * 16 + len(data)] = data       # guest RAM holds the image
+            bg = bytes(bg)
+            xerr, xout, _, xmem = run_x86(bg, cs * 16 + u.ip_of(site), call, cs, u.ip_of(site),
+                                          regs, flags)
+            merr, stop, mout, _, mmem = run_68k(bg, image, regs, flags)
+            if plant:
+                if stop != ["rt_ret_mismatch"]:
+                    bad.append(f"plant: guest call {name} with another return IP stopped at {stop}")
+                break
+            why = []
+            if xerr or merr or stop != ["T_RET"]:
+                why.append(f"errors x86 {xerr} 68k {merr} stop {stop}")
+            why += [f"{r} {xout[r]:04x} vs {mout[r]:04x}" for r in xout if xout[r] != mout[r]]
+            if xmem != mmem:
+                d = [a for a in range(RAM) if xmem[a] != mmem[a]]
+                why.append(f"{len(d)} guest bytes differ, first {d[0]:05X}")
+            if why:
+                bad.append(f"guest call {name}: " + "; ".join(why))
+                break
+    for n in extra:
+        del STUB_AT[n]
+    return bad, cases
+
+
 def cache_checks(base: Path) -> list[str]:
     """The footprint proof's cache (translator/irqcache.py): a planted entry (an extra
     footprint row) is used while nothing the proof reads changed, which shows the
@@ -460,8 +551,14 @@ def main(argv: list[str]) -> int:
             planted, _ = blocks(work, plant_drop=True)
             if not planted:
                 bad.append("plant: a 68k block with its last store dropped passed the differential")
+            diffs, cases = guest_calls(work)
+            bad += diffs
+            print(f"guest calls: {len(GUEST_CALLS)} entries, {cases} cases on Unicorn x86-16 and 68020")
+            planted, _ = guest_calls(work, plant=True)
+            bad += planted
         # the other side of every transitional variant, with the es-guard EMS model
         w = export(base, "other")
+        (w / "annotations/guest-calls.csv").unlink()     # refused under es-guard (plant below)
         with open(w / "port/__init__.py", "a") as f:
             f.write(f"\nOPTIONS = dict(OPTIONS, ems=\"es-guard\")\nVARIANTS = {other_variants()!r}\n")
         r = gen(w)
@@ -514,9 +611,20 @@ def main(argv: list[str]) -> int:
                                   ("entrymid", "entrymid", "TP.EXE+00154 is no decoded instruction start"),
                                   ("noexcept", "noexcept", "into bounded 0020:01F0"),
                                   ("badexcept", "badexcept", "except 0x04: not a 8-bit value outside 0..8"),
+                                  ("gcnotcall", "", "TP.EXE+0x00047: mov is not a direct call"),
+                                  ("gcname", "", "name 'fill_near' is not a unique identifier"),
+                                  ("gcems", "", "guest calls under ems=\"es-guard\""),
                                   ("noannotation", "", "a required annotation file is missing"),
                                   ("nowriters", "", "no column 'writers' (its columns: module, first, last, kind, form)")):
             w = export(base, f"plant-{name}", plant)
+            calls = w / "annotations/guest-calls.csv"
+            if name == "gcnotcall":     # a guest call at an instruction that is no call
+                calls.write_text(calls.read_text() + "plain,TP.EXE,0x00047,the plant\n")
+            if name == "gcname":        # two entries of one name
+                calls.write_text(calls.read_text() + "fill_near,TP.EXE,0x00033,the plant\n")
+            if name == "gcems":
+                with open(w / "port/__init__.py", "a") as f:
+                    f.write('\nOPTIONS = dict(OPTIONS, ems="es-guard")\n')
             if name == "noannotation":
                 (w / "annotations/modules.csv").unlink()
             if name == "nowriters":     # a data byte listed, without the writers column

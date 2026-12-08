@@ -3,3 +3,4 @@ TP.EXE,0x0004f,interrupt handler
 TP.EXE,0x00061,interrupt handler
 TP.EXE,0x0007f,far routine after the exit call's padding
 TP.EXE,0x00078,exit path
+TP.EXE,0x001b4,guest-calls.csv test: push cs; call near of a far routine

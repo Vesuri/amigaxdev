@@ -62,6 +62,8 @@ there (the monitor stops it) and the store is not in the footprint, only a runti
 Then DI loaded from the word DSEG:01E0, 0 (idle) or 0A80h..0A9Fh (irq-bounds.csv: a
 sentinel apart from the bound, the load their hull), `or di,di; je`, and a store at
 DSEG:0000+DI on the not-0 edge, which narrows DI to the bound (DSEG:0A80..0A9F).
+Last, a routine only an entries.csv seed reaches, `push cs; call` of a far routine
+after it, then `ret`: guest-calls.csv's far form of a near call.
 """
 
 from __future__ import annotations
@@ -304,6 +306,12 @@ def main_code() -> Asm:
     a.raw(0xBB, 0xFF, 0xFF)                     # mov bx,0FFFFh
     a.at("flagdone")
     a.raw(0xC3)                                 # ret
+    a.at("pushcall")                            # an entries.csv seed (guest-calls.csv's far form)
+    a.raw(0x0E)                                 # push cs
+    a.rel16(0xE8, "farret")                     # call farret: it returns far
+    a.raw(0xC3)                                 # ret
+    a.at("farret")
+    a.raw(0xA1, 0x04, 0x00, 0xCB)               # mov ax,[4]; retf
     return a
 
 

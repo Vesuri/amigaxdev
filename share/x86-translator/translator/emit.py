@@ -759,6 +759,7 @@ class Program:
                            if n in self.far_calls and self.overlay(*n) is not None}
         self.dispatch |= self.trap_sites
         self.far_rows |= self.trap_sites
+        self.guest_calls = self.read_guest_calls()
         # Poll points: where tests and the reference take a pending hardware
         # interrupt (production: at the CIA tick). The sync points and, so the
         # reference keeps the original's timing, the loop heads:
@@ -869,6 +870,76 @@ class Program:
         mod, _, off = site.partition("+")
         i = self.units[mod].insns.get(int(off, 16)) if mod in self.units else None
         return bool(i) and i.op in ("jmp", "call")
+
+    def read_guest_calls(self) -> dict[str, list[tuple[str, int]]]:
+        """guest-calls.csv: name, module, offset (a direct call site), reason. Each row
+        is an entry `gc_NAME` a port's code calls (jsr) with the generated-code ABI
+        live: it runs the call at the site as the site runs it (its pushes, the callee,
+        the return check) and returns (rts) with the guest registers the callee left. A
+        return to another IP (CS:IP) stops by name. Per module: [(name, offset)]."""
+        out: dict[str, list[tuple[str, int]]] = {}
+        names = set()
+        for r in image.rows("guest-calls.csv"):
+            name, m, where = r["name"], r["module"], f"guest-calls.csv: {r['module']}+{r['offset']}"
+            if not r["reason"].strip():
+                raise LowerError(f"{where}: no reason")
+            if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", name) or name in names:
+                raise LowerError(f"{where}: name {name!r} is not a unique identifier")
+            names.add(name)
+            o = int(r["offset"], 16)
+            i = self.units[m].insns.get(o) if m in self.units else None
+            if i is None:
+                raise LowerError(f"{where}: not a translated instruction")
+            t = i.operands[0] if i.operands else None
+            if not (i.op == "call" and isinstance(t, Rel) or i.op == "callf" and isinstance(t, Far)):
+                raise LowerError(f"{where}: {i.op} is not a direct call")
+            if (m, o) in self.push_calls:
+                raise LowerError(f"{where}: a call that pushes a continuation (push-calls.csv) never returns")
+            if self.overlay(m, o) is not None:
+                raise LowerError(f"{where}: a call in overlay code (a dynamic CS)")
+            if EMS_GUARD:
+                raise LowerError(f"{where}: guest calls under ems=\"es-guard\" (an entry from "
+                                 "outside guarded code)")
+            out.setdefault(m, []).append((name, o))
+        return out
+
+    def guest_call_text(self, mod: str, stats: Counter) -> list[str]:
+        """The entries of guest-calls.csv rows in `mod` (read_guest_calls)."""
+        u = self.units[mod]
+        lines = []
+        for name, off in sorted(self.guest_calls.get(mod, ()), key=lambda x: x[1]):
+            i = u.insns[off]
+            c = self.ctx(mod, off, Counter())
+            ret = i.next_ip
+            lab = f"gc_{name}"
+            lines += [f"{lab}:\t; guest call (guest-calls.csv): the call at {mod}+{off:05X} as it runs there"]
+            far = i.op == "callf" or c.far_return
+            if far:     # CS, then IP: the site's `push cs` (or the far call's own push)
+                lines += ["\taddq.w #2,d4", f"\tmove.w #{c.cs},-1(a2,d4.w)"]
+            lines += ["\taddq.w #2,d4", f"\tmove.w #{hx(ret)},-1(a2,d4.w)"]
+            if i.op == "callf":
+                t = i.operands[0]
+                seg = f"LOADSEG+{hx(t.seg)}" if i.size - 2 in c.reloc else hx(t.seg)
+                target = c.far((seg, t.off))
+                what = f"{seg}:{t.off:04X}"
+            else:
+                target = c.near(i.operands[0].target)
+                what = f"{i.operands[0].target:04X}"
+            if not target:
+                raise LowerError(f"guest-calls.csv: {mod}+{off:05X}: callee {what} unresolved")
+            if c.driver_call:   # as op_callf: the outermost return publishes the frame
+                lines += ["\taddq.w #1,rt_vdrv_depth", f"\tjsr {target}", "\tjsr rt_vdrv_return"]
+            else:
+                lines.append(f"\tjsr {target}")
+            if far:
+                lines += [f"\tcmp.l #(({c.cs})<<16)|{hx(ret)},d7", f"\tbne.s {lab}_x", "\trts",
+                          f"{lab}_x:", "\tmove.l d7,d6", "\tswap d6"]
+            else:
+                lines += [f"\tcmp.w #{hx(ret)},d7", f"\tbne.s {lab}_x", "\trts",
+                          f"{lab}_x:", f"\tmove.l #{c.cs},d6"]
+            lines.append("\tjmp rt_ret_mismatch")   # a stop, never a redirect
+            stats["guest call entry"] += 1
+        return lines
 
     def far_call(self, n) -> bool:
         """A call that pushes CS:IP: callf, or a near call right after `push cs`
@@ -1314,6 +1385,7 @@ class Program:
                   "\txdef\tsmc_hi", "\txdef\tsmc_seg_limit"]
         if len(self.cells) == 1:
             lines += ["\txdef\t" + a for a, _ in WALK_ALIASES]
+        lines += [f"\txdef\tgc_{n}" for rows in self.guest_calls.values() for n, _ in sorted(rows)]
         lines += ["\tsection\t.text,code"]
         lines += [f'\tinclude\t"{f}"' for f in files]
         code, data = self.smc_text()
@@ -2070,6 +2142,7 @@ class Program:
         for (m, lo, hi), forms in sorted(self.smc_cells.items()):
             if m == mod:
                 lines += self.cells_text(mod, lo, hi, forms, stats)
+        lines += self.guest_call_text(mod, stats)
         stops = {w.strip("()") for x in lines for w in x.replace(",", " ").split()
                  if w.endswith("_stop")}
         for s in sorted(stops):

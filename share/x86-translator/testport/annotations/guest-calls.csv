@@ -1,0 +1,4 @@
+name,module,offset,reason
+fill_near,TP.EXE,0x00030,the test: a near call run from outside its site
+add_far,TP.EXE,0x00033,the test: a far call run from outside its site
+far_near,TP.EXE,0x001b5,the test: push cs; call near of a far routine, run from outside its site
