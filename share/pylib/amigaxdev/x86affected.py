@@ -174,7 +174,14 @@ def compare_all(old: list, new: list) -> tuple[dict[str, set], list[str]]:
     return per_module, contract
 
 
-def record(name: str, gens: list[Path], rest: list[str]) -> int:
+def gen_dirs(gens) -> list[Path]:
+    """gens as a list: one directory (a str or Path, the form before several images) or a
+    sequence of them."""
+    return [Path(gens)] if isinstance(gens, (str, os.PathLike)) else [Path(g) for g in gens]
+
+
+def record(name: str, gens, rest: list[str]) -> int:
+    gens = gen_dirs(gens)
     d = records()
     d.mkdir(parents=True, exist_ok=True)
     rec = {'gens': [(str(g), snapshot(g)) for g in gens], 'rest': rest_digests(rest)}
@@ -188,8 +195,9 @@ def record(name: str, gens: list[Path], rest: list[str]) -> int:
     return 0
 
 
-def plan(names: list[str], gens: list[Path], make: str | None, blocks: Path | None,
+def plan(names: list[str], gens, make: str | None, blocks: Path | None,
          block_traces: list[Path]) -> int:
+    gens = gen_dirs(gens)
     now = [(str(g), snapshot(g)) for g in gens]
     goals, block_set, traces = [], set(), list(block_traces)
     any_changed: dict[str, set] = defaultdict(set)

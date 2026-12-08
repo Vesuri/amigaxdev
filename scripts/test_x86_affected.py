@@ -120,12 +120,18 @@ def main():
         out = quiet(lambda: A.main(['plan', f'old={hot}', '--gen', str(stub)]))
         if 'run   old (1 changed instructions executed)' not in out:
             sys.exit(f'FAIL: a record in the one-directory form:\n{out}')
+        # a caller of record and plan passing one directory, as before several images
+        quiet(lambda: A.record('single', base, []))
+        out = quiet(lambda: A.plan([f'single={hot}'], stub, None, None, []))
+        if 'run   single (1 changed instructions executed)' not in out:
+            sys.exit(f'FAIL: record and plan given one directory:\n{out}')
     print(f'AFFECTED PASS: {len(cases)} comparisons (header-only change clear, a stub attributed to its '
           'instruction and selected by the executed bitmap, a label added at the end and a section split '
           'leaving the code around them clear, a support change contract-wide); '
           'plan from per-check records: executed changes, unexecuted ones clear, a missing record, '
           'a changed other input, make goals and the block list; two generated images, a change in '
-          'the second only selected, a recorded image missing from the plan run, a one-directory record')
+          'the second only selected, a recorded image missing from the plan run, a one-directory record, '
+          'record and plan called with one directory')
 
 
 if __name__ == '__main__':
