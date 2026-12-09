@@ -115,7 +115,7 @@ port-specific tools come from `Brewfile.extras`. `make check` verifies them.
 | `ADCD`, `AGA_GUIDE` | Hardware Reference Manual, RKMs, autodocs, AGA registers |
 | Ghidra (`~/.local/share/ghidra`), openjdk@21 | headless static analysis (§5) |
 | MAME, DOSBox-X, DOSBox Staging, atari800, volta (jsbeeb) | reference emulators (§4) |
-| Unicorn (`AMIGA_UNICORN`, patched for arm64), capstone | host-side x86/68k oracles and decoders |
+| Unicorn (`AMIGA_UNICORN`, patched: arm64, indexed code hooks), capstone | host-side x86/68k oracles and decoders |
 | hfsutils, unar/lsar, lhasa, 7zz, ffmpeg, amitools (`xdftool`) | extracting originals, decoding captures (§3) |
 | Python 3.12 + Pillow, numpy, capstone, amitools | the tools; first on `PATH` after the shared `env.sh` |
 | SDL2 (`sdl2-compat`, `sdl2_image`), libsndfile | the host build (§8) |

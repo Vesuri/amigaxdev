@@ -1,0 +1,209 @@
+diff -ru a/include/uc_priv.h b/include/uc_priv.h
+--- a/include/uc_priv.h
++++ b/include/uc_priv.h
+@@ -432,6 +432,9 @@
+     bool thread_executable_entry;
+     bool current_executable;
+     bool skip_sync_pc_on_exit;
++    // AmigaXDev: the code hooks' index (uc.c code_index_get), rebuilt when
++    // a hook list changed
++    void *code_index;
+ };
+ 
+ // Metadata stub for the variable-size cpu context used with uc_context_*()
+diff -ru a/uc.c b/uc.c
+--- a/uc.c
++++ b/uc.c
+@@ -32,6 +32,7 @@
+ #include "qemu-common.h"
+ 
+ static void clear_deleted_hooks(uc_engine *uc);
++static void code_index_free(struct uc_struct *uc);
+ static uc_err uc_snapshot(uc_engine *uc);
+ static uc_err uc_restore_latest_snapshot(uc_engine *uc);
+ 
+@@ -73,12 +74,29 @@
+ }
+ #endif
+ 
++// AmigaXDev: hooks_gen_global counts hook list changes for the code hooks'
++// index; the lists are only changed through these and clear_deleted_hooks.
++// It is shared by every engine, and engines may run on separate threads, so
++// it moves atomically: a lost increment would leave an index stale.
++static uint64_t hooks_gen_global;
++
++static void hooks_gen_bump(void)
++{
++    __atomic_add_fetch(&hooks_gen_global, 1, __ATOMIC_RELAXED);
++}
++
++static uint64_t hooks_gen(void)
++{
++    return __atomic_load_n(&hooks_gen_global, __ATOMIC_RELAXED);
++}
++
+ static void *hook_insert(struct list *l, struct hook *h)
+ {
+     void *item = list_insert(l, (void *)h);
+     if (item) {
+         h->refs++;
+     }
++    hooks_gen_bump();
+     return item;
+ }
+ 
+@@ -88,6 +106,7 @@
+     if (item) {
+         h->refs++;
+     }
++    hooks_gen_bump();
+     return item;
+ }
+ 
+@@ -511,6 +530,7 @@
+     if (uc->release) {
+         uc->release(uc->tcg_ctx);
+     }
++    code_index_free(uc);
+     g_free(uc->tcg_ctx);
+ 
+     // Cleanup CPU.
+@@ -1070,6 +1090,7 @@
+     }
+ 
+     list_clear(&uc->hooks_to_del);
++    hooks_gen_bump();
+ }
+ 
+ UNICORN_EXPORT
+@@ -2094,6 +2115,83 @@
+     }
+ }
+ 
++/* AmigaXDev: the code hooks' index. helper_uc_tracecode walked every code hook
++ * at every hooked instruction, so a run with thousands of single-address hooks
++ * spent microseconds an instruction in the walk. The index holds the hooks of
++ * one address (begin == end) sorted by address and list position, and the
++ * others (ranges, begin > end: everywhere) in list order; a hooked instruction
++ * calls the same hooks in the same (list) order as the walk did. It is rebuilt
++ * when any hook list changed (hooks_gen), at the next hooked
++ * instruction: a hook a callback adds takes part from then on (the walk could
++ * reach one appended at the same address in the same instruction); one it
++ * deletes is skipped at once (to_delete), and is freed only after the run. */
++struct code_entry {
++    uint64_t addr;
++    size_t pos;
++    struct hook *hook;
++};
++
++struct code_index {
++    uint64_t gen;
++    size_t n_exact, n_range;
++    struct code_entry *exact; // by address, then position
++    struct code_entry *range; // by position
++};
++
++static int code_entry_cmp(const void *a, const void *b)
++{
++    const struct code_entry *x = a, *y = b;
++    if (x->addr != y->addr) {
++        return x->addr < y->addr ? -1 : 1;
++    }
++    return x->pos < y->pos ? -1 : x->pos > y->pos;
++}
++
++static void code_index_free(struct uc_struct *uc)
++{
++    struct code_index *ci = uc->code_index;
++    if (ci) {
++        g_free(ci->exact);
++        g_free(ci->range);
++        g_free(ci);
++        uc->code_index = NULL;
++    }
++}
++
++static struct code_index *code_index_get(struct uc_struct *uc)
++{
++    struct code_index *ci = uc->code_index;
++    struct list_item *cur;
++    size_t n = 0, pos = 0;
++
++    uint64_t gen = hooks_gen();
++
++    if (ci && ci->gen == gen) {
++        return ci;
++    }
++    code_index_free(uc);
++    for (cur = uc->hook[UC_HOOK_CODE_IDX].head; cur != NULL; cur = cur->next) {
++        n++;
++    }
++    ci = g_new0(struct code_index, 1);
++    ci->gen = gen;
++    ci->exact = g_new0(struct code_entry, n ? n : 1);
++    ci->range = g_new0(struct code_entry, n ? n : 1);
++    for (cur = uc->hook[UC_HOOK_CODE_IDX].head; cur != NULL;
++         cur = cur->next, pos++) {
++        struct hook *hook = (struct hook *)cur->data;
++        struct code_entry e = {hook->begin, pos, hook};
++        if (hook->begin == hook->end) {
++            ci->exact[ci->n_exact++] = e;
++        } else {
++            ci->range[ci->n_range++] = e;
++        }
++    }
++    qsort(ci->exact, ci->n_exact, sizeof(*ci->exact), code_entry_cmp);
++    uc->code_index = ci;
++    return ci;
++}
++
+ void helper_uc_tracecode(int32_t size, uc_hook_idx index, void *handle,
+                          int64_t address);
+ void helper_uc_tracecode(int32_t size, uc_hook_idx index, void *handle,
+@@ -2125,6 +2223,46 @@
+         return;
+     } else if (not_allow_stop && uc->stop_request) {
+         revert_uc_emu_stop(uc);
++    }
++
++    if (index == UC_HOOK_CODE_IDX && size != 0) {
++        struct code_index *ci = code_index_get(uc);
++        size_t lo = 0, hi = ci->n_exact, r = 0;
++        while (lo < hi) { // the first exact hook at address
++            size_t mid = lo + (hi - lo) / 2;
++            if (ci->exact[mid].addr < (uint64_t)address) {
++                lo = mid + 1;
++            } else {
++                hi = mid;
++            }
++        }
++        // merge this address's hooks with the ranges, in list order
++        for (;;) {
++            const struct code_entry *e = NULL;
++            bool exact = lo < ci->n_exact && ci->exact[lo].addr == (uint64_t)address;
++            while (r < ci->n_range && !HOOK_BOUND_CHECK(ci->range[r].hook, (uint64_t)address)) {
++                r++;
++            }
++            if (exact && (r == ci->n_range || ci->exact[lo].pos < ci->range[r].pos)) {
++                e = &ci->exact[lo++];
++            } else if (r < ci->n_range) {
++                e = &ci->range[r++];
++            } else {
++                break;
++            }
++            hook = e->hook;
++            if (hook->to_delete) {
++                continue;
++            }
++            JIT_CALLBACK_GUARD(((uc_cb_hookcode_t)hook->callback)(
++                uc, address, size, hook->user_data));
++            if (not_allow_stop && uc->stop_request) {
++                revert_uc_emu_stop(uc);
++            } else if (!not_allow_stop && uc->stop_request) {
++                break;
++            }
++        }
++        return;
+     }
+ 
+     for (cur = uc->hook[index].head;
