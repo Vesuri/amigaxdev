@@ -86,6 +86,8 @@ check "DOSBox-X (scripted) is the installed series' build" "$AMIGA_SHARE/python/
 # Runs a 64-byte COM program traced: arming, pinned dates, executed bytes (a few seconds).
 check "DOSBox-X (scripted) traces a program" "$AMIGA_SHARE/python/bin/python3" -I "$REPO/scripts/test_dosbox_x.py" "$AMIGA_SHARE/dosbox-x-ref/bin/dosbox-x"
 check "Unicorn (patched)"      "$AMIGA_SHARE/python/bin/python3" -I "$REPO/scripts/test_unicorn.py" "$AMIGA_SHARE/unicorn/lib/libunicorn.2.dylib"
+# Imports two 68000 functions headless and decompiles the one in range (about ten seconds).
+check "Ghidra decompiles 68000" "$REPO/scripts/test_ghidra_decompile.sh"
 check "xdftool"                "$AMIGA_SHARE/python/bin/xdftool" --help
 for t in lha unar lsar uv lldb hmount hcopy ffmpeg 7zz; do check "$t" command -v "$t"; done
 # Builds an HFS volume with hfsutils and reads it bare, partitioned and as NDIF (under a second).

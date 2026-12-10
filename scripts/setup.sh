@@ -36,6 +36,9 @@ c_brew_extras() {
   v=$(brew list --versions ghidra | awk '{print $2}' | cut -d. -f1-2)
   [ -n "$v" ] || die "ghidra is not installed"
   link="$PREFIX/share/ghidra/ghidra_${v}_PUBLIC"; target="$(brew --prefix)/opt/ghidra/libexec"
+  # A bottle has shipped without the native decompiler (analysis works, decompiling fails).
+  [ -x "$target/Ghidra/Features/Decompiler/os/mac_arm_64/decompile" ] \
+    || warn "Ghidra $v has no native decompiler: brew reinstall ghidra (a newer bottle may have it)"
   [ "$(readlink "$link" 2>/dev/null)" = "$target" ] && return 0
   mkdir -p "$PREFIX/share/ghidra"
   ln -sfn "$target" "$link"
