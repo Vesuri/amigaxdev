@@ -601,8 +601,13 @@ re-inserts the system copper list after every `WaitTOF`.
     into a Chip pool (64 KB in pages of 256 bytes), with the modulator quantised to 0.75 dB
     steps and a per-voice memo, so that a pitch change is a new period, not a new render;
     bound the renders per field;
-  - feedback 6–7 is chaotic only under a strong modulator: play it from noise tables built
-    at start-up at the modulator's pitch;
+  - render a feedback loop with its modulator at the chip's own rate (49,716 Hz), averaged down
+    to the loop's samples, with the patch's own multipliers. Feedback 6–7 is close to chaotic,
+    and its sound depends on the rate its feedback runs at: run once per loop sample (14–29
+    kHz) it was several dB too bright, and fixed noise tables (one carrier ratio, a period that
+    cannot follow the pitch past Paula's fastest) turned a pitched feedback-7 sweep into hiss.
+    Cap the chip samples per render at the longest loop's, so a sub-audio loop costs no more
+    than before;
   - an additive channel's loop holds both operators at their levels relative to the louder;
   - choose the voices from all nine channels by level. Channels layering one note (within
     about 1.6% in frequency, exact or detuned by a few F-number units) are one note: it takes

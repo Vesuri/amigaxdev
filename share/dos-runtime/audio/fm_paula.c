@@ -4,9 +4,9 @@
  * level sets the Paula volume. The waveform is a loop rendered with the
  * chip's own operator math (log-sine and exponent tables, feedback, phase
  * modulation) from the patch registers and the modulator level, cached in
- * the pool: one fundamental period. Feedback 6-7 with a strong modulator is
- * chaotic: two noise tables built at fm_init, played at the modulator's
- * pitch. The period plays a loop at the channel's pitch. A unison (channels
+ * the pool: one fundamental period, a feedback loop's modulator at the
+ * chip's own rate (feedback 6-7 is near chaotic, and its sound depends on the
+ * rate its feedback runs at). The period plays a loop at the channel's pitch. A unison (channels
  * layered at one pitch) takes one voice; the loudest notes take the voices,
  * from all nine channels, and continuing notes stay on their physical
  * voices. Sample-owned voices remain reserved. */
@@ -103,18 +103,9 @@ static const uint8_t op_off[9] = {0, 1, 2, 8, 9, 10, 16, 17, 18};
 #define MOD_STEP 4                  /* 0.75 dB quantization; keys retain 0.1875 dB units */
 #define MOD_SILENT 384               /* steps: 72 dB down, no modulation */
 #define MOD_HOLD 0                  /* do not hold a stale timbre */
-#define NOISE_FB 6
-#define NOISE_BYTES 4096            /* per table; feedback 6 and 7 */
-#define NOISE_SETTLE 512
-#define NOISE_X (0x1fbu << 4)       /* odd F-number avoids short phase/feedback locking */
-#define NOISE_PERIOD_PAL 18264u     /* Paula clock / OPL rate, 8.8 */
-#define NOISE_PERIOD_NTSC 18432u
-#define NOISE_MOD6 24               /* modulator attenuation below which feedback 6 is chaotic */
-#define NOISE_MOD7 56               /* and feedback 7 (10.5 dB) */
 #define CACHE 64
 #define LOOP_LOG 12                  /* longest period loop, 4096 bytes */
 #define RENDER_BUDGET FM_VOICES     /* every selected voice can follow its envelope */
-#define NOISE_KEY 0x80000000u
 /* An additive channel (C0 bit 0) outputs both operators; its key's high word
  * holds each one's level relative to the louder (0.1875 dB units, MOD_STEP
  * steps, MOD_SILENT at most): the modulator's in bits 32-40, the carrier's in
@@ -125,6 +116,14 @@ static const uint8_t op_off[9] = {0, 1, 2, 8, 9, 10, 16, 17, 18};
 #define ADD_LEVELS ((uint64_t)0x3ffff << ADD_MOD)
 #define ADD_HEADROOM 32             /* the halved sum's 6 dB, back in the volume */
 #define FB_SETTLE 32                /* samples before a feedback loop's period */
+/* A feedback loop's render runs the modulator at the chip's rate: key bits 50-57 hold its chip
+ * samples per loop sample in eighths (RATE8_MIN-RATE8_MAX), from the loop's Paula period. */
+#define RATE8 50
+#define RATE8_MIN 8
+#define RATE8_MAX 32
+/* eighths of chip samples per Paula period unit, 16.16: 2^40 / PERIOD_NUM (folded at compile time) */
+#define RATE_K_PAL ((uint32_t)((1ull << 40) / PERIOD_NUM_PAL))
+#define RATE_K_NTSC ((uint32_t)((1ull << 40) / PERIOD_NUM_NTSC))
 
 enum { ATTACK, DECAY, SUSTAIN, RELEASE };
 
@@ -142,7 +141,7 @@ static const uint8_t power_add[64] = {16, 16, 15, 15, 14, 14, 13, 13, 12, 12, 12
     3, 3, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1};
 
 uint8_t fm_ntsc = 0;
-FM_ALIGNED static uint32_t rate_field, period_num, noise_period;
+FM_ALIGNED static uint32_t rate_field, period_num, rate_k;
 
 struct op {
     uint32_t rout;                  /* envelope attenuation, 8.8 */
@@ -174,10 +173,9 @@ FM_ALIGNED static struct entry cache[CACHE];
 static int8_t bucket[BUCKETS], chain[CACHE];
 #endif
 FM_ALIGNED static uint32_t stamp;
-FM_ALIGNED static const int8_t *noise[2];
 /* per voice: the last command and what it was made from */
 struct memo {
-    uint64_t key;                   /* the loop's (NOISE_KEY | fb: a noise table), 0 none */
+    uint64_t key;                   /* the loop's, 0 none */
     uint64_t base;                  /* render key without loop length */
     uint32_t x;                     /* fnum << block */
     uint16_t mq;                    /* its modulator step */
@@ -333,21 +331,6 @@ static void build_wave(void)
     }
 }
 
-/* One operator sample: Nuked's OPL3_SlotGenerate. */
-static int16_t op_out(uint8_t wf, uint16_t p, uint16_t att)
-{
-    if (!att) {
-        return carrier_wave[wf][p & 0x3ff];
-    }
-    uint16_t w = wave[wf][p & 0x3ff], l;
-    uint32_t level = (w & 0x7fffu) + ((uint32_t)att << 3);
-    if (level > 0x1fff) {
-        level = 0x1fff;
-    }
-    l = linear_exp[level];
-    return (int16_t)((w & 0x8000) ? ~l : l);
-}
-
 /* Repeats of the output per fundamental period in half cycles of the
  * channel frequency (multipliers x 2, x 2 again for waveforms 2-3, which
  * repeat each half cycle); a silent modulator does not count. */
@@ -365,9 +348,10 @@ static uint8_t repeats(uint8_t wfc, uint8_t wfm, uint8_t mc, uint8_t mm, uint8_t
     return a;
 }
 
-/* One sample of render: op_out of the modulator through `lm` (linear_exp
- * from its attenuation on: the level stays below 0x1fff, 0x1000 + 511 * 8, so
- * the clamp never applies) and of the carrier at full level. */
+/* One sample of render: the operator output (Nuked's OPL3_SlotGenerate) of
+ * the modulator through `lm` (linear_exp from its attenuation on: the level
+ * stays below 0x1fff, 0x1000 + 511 * 8, so the clamp never applies) and of the
+ * carrier at full level. */
 #define RENDER_SAMPLE(fb, cnt) do { \
         if (fb) { \
             fbmod = (int16_t)((prev1 + prev2) >> (9 - (fb))); \
@@ -432,6 +416,62 @@ static void render_add_run(int8_t *dst, uint16_t settle, uint16_t bytes, const u
     }
 }
 
+/* A feedback loop at the chip's rate: r8 / 8 chip samples a loop sample, each loop sample the
+ * mean of its chip samples' outputs; the phases step by a whole period's cycles over the loop's
+ * chip samples exactly (the remainder carried), so the loop ends where it began. cc, cm: the
+ * carrier's and modulator's cycles a loop, 16.16. Additive (cnt): the modulator's output
+ * through lo and the unmodulated carrier through wc/lc, the sum halved. */
+static void render_chip_rate(int8_t *dst, uint16_t bytes, const uint16_t *wm, const uint16_t *lm,
+    const int16_t *cw, const uint16_t *lo, const uint16_t *wc, const uint16_t *lc, uint32_t cc, uint32_t cm,
+    uint8_t fb, uint8_t cnt, uint16_t r8)
+{
+    uint32_t steps = ((uint32_t)bytes * r8 + 4) >> 3, settle = ((uint32_t)FB_SETTLE * r8 + 4) >> 3;
+    uint32_t ic = cc / steps, rc = cc % steps, im = cm / steps, rm = cm % steps;
+    uint32_t pc = 0, pm = 0, ec = 0, em = 0, k = 0, next;
+    int16_t p1 = 0, p2 = 0, m, c;
+    int32_t sum;
+    uint16_t i, w, n;
+#define CHIP_STEP do { \
+        w = wm[(uint16_t)((pm >> 6) + ((p1 + p2) >> (9 - fb))) & 0x3ff]; \
+        m = (int16_t)(lm[w & 0x7fff] ^ (uint16_t)((int16_t)w >> 15)); \
+        if (cnt) { \
+            int16_t o = (int16_t)(lo[w & 0x7fff] ^ (uint16_t)((int16_t)w >> 15)); \
+            uint16_t v = wc[(uint16_t)(pc >> 6) & 0x3ff]; \
+            c = (int16_t)(((int16_t)(lc[v & 0x7fff] ^ (uint16_t)((int16_t)v >> 15)) + o) >> 1); \
+        } else { \
+            c = cw[(uint16_t)((pc >> 6) + m) & 0x3ff]; \
+        } \
+        p2 = p1; \
+        p1 = m; \
+        pc += ic; \
+        if ((ec += rc) >= steps) { ec -= steps; ++pc; } \
+        pm += im; \
+        if ((em += rm) >= steps) { em -= steps; ++pm; } \
+    } while (0)
+    for (k = 0; k < settle; ++k) {
+        CHIP_STEP;
+    }
+    for (i = 0, k = 0; i < bytes; ++i) {
+        next = (uint32_t)(i + 1) * steps / bytes;
+        for (sum = 0, n = 0; k < next; ++k, ++n) {
+            CHIP_STEP;
+            sum += c;
+        }
+        *dst++ = (int8_t)((n ? sum / n : c) >> FM_LEVEL_SHIFT);
+    }
+#undef CHIP_STEP
+}
+
+/* Chip samples per loop sample, in eighths, of Paula period `period` (period * OPL rate / Paula
+ * clock), for a loop of 2^lg samples: at most 2^LOOP_LOG chip samples a render, the longest
+ * loop's (a sub-audio loop renders at its own rate). */
+static uint16_t rate8(uint32_t period, uint8_t lg)
+{
+    uint32_t r = (period * rate_k + 0x8000) >> 16, cap = (8u << LOOP_LOG) >> lg;
+    if (r > cap) r = cap;
+    return (uint16_t)(r < RATE8_MIN ? RATE8_MIN : r > RATE8_MAX ? RATE8_MAX : r);
+}
+
 /* Render key fields: wf_c 0-1, wf_m 2-3, mult_c 4-7, mult_m 8-11, fb 12-14,
  * cnt 15, modulator level 16-24 (0.1875 dB units), log2 samples per period 25-28;
  * an additive loop's relative levels 32-49 (ADD_MOD, ADD_CAR).
@@ -448,8 +488,14 @@ static __attribute__((noinline)) void render(int8_t *dst, uint64_t key, uint16_t
     const uint16_t *wm = wave[wfm], *lm = linear_exp + ((uint32_t)matt << 3);
     const int16_t *cw = carrier_wave[wfc];
     /* Keep synthesis phase across timbre changes; do not rotate each loop. */
+    uint16_t r8 = (uint16_t)((key >> RATE8) & 0xff);
     ++fm_renders;
-    if (cnt) {
+    if (fb && r8) {
+        uint16_t mo = (uint16_t)((key >> ADD_MOD) & 511), co = (uint16_t)((key >> ADD_CAR) & 511);
+        render_chip_rate(dst, bytes, wm, lm, cw, linear_exp + ((uint32_t)mo << 3), wave[wfc],
+                         linear_exp + ((uint32_t)co << 3), ((uint32_t)mt[mc] << 16) / g, ((uint32_t)mt[mm] << 16) / g,
+                         fb, cnt, r8);
+    } else if (cnt) {
         uint16_t mo = (uint16_t)((key >> ADD_MOD) & 511), co = (uint16_t)((key >> ADD_CAR) & 511);
         render_add_run(dst, fb ? FB_SETTLE : 0, bytes, wm, lm, linear_exp + ((uint32_t)mo << 3),
                        wave[wfc], linear_exp + ((uint32_t)co << 3), ic, im, fb);
@@ -460,31 +506,12 @@ static __attribute__((noinline)) void render(int8_t *dst, uint64_t key, uint16_t
     }
 }
 
-/* Feedback noise table (fm_init): the chip at its own rate and step, sine
- * operators 1:1, modulator at full level, pitch NOISE_X, a two-sample moving average at the chip rate. */
-static void render_noise(int8_t *dst, uint8_t fb)
-{
-    uint32_t inc = (NOISE_X >> 1) * mt[1] >> 1, pc = 0, pm = 0;
-    int16_t prev1 = 0, prev2 = 0, m, c, sum = 0;
-    uint16_t i;
-    for (i = 0; i < NOISE_SETTLE + NOISE_BYTES; ++i) {
-        m = op_out(0, (uint16_t)((pm >> 9) + ((prev1 + prev2) >> (9 - fb))), 0);
-        prev2 = prev1;
-        prev1 = m;
-        c = op_out(0, (uint16_t)((pc >> 9) + m), 0);
-        pc += inc;
-        pm += inc;
-        if (i >= NOISE_SETTLE) dst[i - NOISE_SETTLE] = (int8_t)((sum + c) >> (FM_LEVEL_SHIFT + 1));
-        sum = c;
-    }
-}
-
 void fm_init(int8_t *p, uint32_t bytes)
 {
     uint16_t i;
     rate_field = fm_ntsc ? RATE_FIELD_NTSC : RATE_FIELD_PAL;
     period_num = fm_ntsc ? PERIOD_NUM_NTSC : PERIOD_NUM_PAL;
-    noise_period = fm_ntsc ? NOISE_PERIOD_NTSC : NOISE_PERIOD_PAL;
+    rate_k = fm_ntsc ? RATE_K_NTSC : RATE_K_PAL;
     build_steps();
     build_wave();
     pool = p;
@@ -494,14 +521,6 @@ void fm_init(int8_t *p, uint32_t bytes)
     }
     for (i = 0; i < 256; ++i) {
         page_used[i] = 0;
-    }
-    /* the noise tables take the first pages for good */
-    for (i = 0; i < 2; ++i) {
-        render_noise(pool + i * NOISE_BYTES, (uint8_t)(NOISE_FB + i));
-        noise[i] = pool + i * NOISE_BYTES;
-    }
-    for (i = 0; i < 2 * NOISE_BYTES / FM_POOL_PAGE; ++i) {
-        page_used[i] = 1;
     }
     for (first_free = 0; first_free < pool_pages && page_used[first_free]; ++first_free) {
     }
@@ -703,10 +722,7 @@ static void voice_cmd(struct fm_voice *v, uint8_t i, const uint8_t *opl, int8_t 
         /* the same loop; a new pitch only a new period, while the loop's
          * length stays the longest that keeps it at PERIOD_MIN or above */
         if (m->x != x) {
-            if (m->key & NOISE_KEY) {
-                uint32_t xm = x * mt[opl[0x20 + mo] & 15] >> 1;
-                period = xm ? (NOISE_X * noise_period / 256 + xm / 2) / xm : 0xffff;
-            } else {
+            {
                 lg = (uint8_t)((m->key >> 25) & 15);
                 d = x * m->g;
                 /* Check before shifting: high pitches can overflow 32 bits. */
@@ -717,6 +733,10 @@ static void voice_cmd(struct fm_voice *v, uint8_t i, const uint8_t *opl, int8_t 
                     period = (period_num + d / 2) / d;
                 }
                 if (period < PERIOD_MIN || (period >= 2 * PERIOD_MIN && ((m->key >> 25) & 15) < LOOP_LOG)) {
+                    period = 0;
+                }
+                /* a feedback loop's chip rate follows the period: past its eighth, a new render */
+                if (period && fb && rate8(period, lg) != ((m->key >> RATE8) & 0xff)) {
                     period = 0;
                 }
             }
@@ -741,24 +761,6 @@ static void voice_cmd(struct fm_voice *v, uint8_t i, const uint8_t *opl, int8_t 
     m->x = x;
     m->stamp = stamp;
     m->mq = matt;
-    if (fb >= NOISE_FB && raw < (fb == 7 ? NOISE_MOD7 : NOISE_MOD6)) {
-        /* chaotic: the noise table at the modulator's pitch */
-        uint32_t xm = x * mt[opl[0x20 + mo] & 15] >> 1;
-        period = xm ? (NOISE_X * noise_period / 256 + xm / 2) / xm : 0xffff;
-        if (period < PERIOD_MIN) {
-            period = PERIOD_MIN;
-        }
-        if (period > 0xffff) {
-            period = 0xffff;
-        }
-        m->key = NOISE_KEY | fb;
-        m->slot = -1;
-        m->loop = v->loop = noise[fb - NOISE_FB];
-        m->bytes = v->bytes = NOISE_BYTES;
-        m->period = v->period = (uint16_t)period;
-        v->volume = voltab[att];
-        return;
-    }
     g = repeats(wfc, wfm, opl[0x20 + co] & 15, opl[0x20 + mo] & 15, ((c0 & 1) ? ml : matt) >= MOD_SILENT);
     m->g = g;
     for (lg = LOOP_LOG; lg >= 3; --lg) {
@@ -778,9 +780,12 @@ static void voice_cmd(struct fm_voice *v, uint8_t i, const uint8_t *opl, int8_t 
         period = 0xffff;
     }
     key |= (uint32_t)lg << 25;
+    if (fb) {
+        key |= (uint64_t)rate8(period, lg) << RATE8;
+    }
     bytes = (uint16_t)(1u << lg);
     slot = loop_for(key, bytes, v->restart || budget);
-    if (slot < 0 && m->key && !(m->key & NOISE_KEY) && ((key ^ m->key) & ~((uint64_t)511 << 16 | ADD_LEVELS)) == 0) {
+    if (slot < 0 && m->key && ((key ^ m->key) & ~((uint64_t)511 << 16 | ADD_LEVELS)) == 0) {
         slot = loop_for(m->key, bytes, 0);
         if (slot >= 0) {
             key = m->key;
@@ -1005,7 +1010,7 @@ publish_voices:
  * `opl`, then `w[0..n)` applied at their ticks (FX_TICK_NUM / FX_TICK_DEN
  * output samples each, the driver's FX_TICK_HZ); a key-on edge restarts both operators'
  * phase and attack, as the chip. Envelopes advance per tick (eg_advance); operators as
- * op_out, feedback per output sample. With FM_EFFECT_FIXES (port.h): envelopes advance to
+ * Nuked's OPL3_SlotGenerate, feedback per output sample. With FM_EFFECT_FIXES (port.h): envelopes advance to
  * the tick's middle (a whole tick ahead ran a fast release a tick early) and a slow one
  * steps at the chip's envelope-timer values; the modulator's feedback per chip sample
  * (three an output sample: a strong loop at a third of the rate turned a tone noisy);
@@ -1070,7 +1075,7 @@ static void fx_build(void)
 }
 
 /* m samples of one channel added to mix (FM_EFFECT_FIXES: each shifted right by osh),
- * phases in 1/128 of op_out's units (the index the high word); specialised per feedback
+ * phases in 1/128 of the loop render's units (the index the high word); specialised per feedback
  * on and connection (and shift). */
 static inline __attribute__((always_inline)) void fx_run(struct fx_channel *x, int16_t *mix, uint32_t m,
                                                          const uint16_t *wm, const uint16_t *wc,

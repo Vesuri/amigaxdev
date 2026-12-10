@@ -1268,6 +1268,49 @@ static void test_fmvoices(void)
     puts("fmvoices: a unison takes one voice, keeps its voice on the held layer, the loudest notes win");
 }
 
+/* audio/fm_paula.c's feedback loops: rendered with the modulator at the chip's rate, so one
+ * feedback-7 patch at two pitches of one loop length (chip samples per loop sample 2 and 2.6)
+ * renders two different loops, where a patch without feedback reuses its loop at a new period. */
+static void test_fmfeedback(void)
+{
+    static uint8_t opl[256], keyon[9];
+    static int8_t first[128];
+    struct fm_voice voice[FM_VOICES];
+    for (int fb = 7; fb >= 0; fb -= 7) {
+        memset(opl, 0, sizeof opl);
+        memset(keyon, 0, sizeof keyon);
+        fm_init(calloc(1, FM_POOL_BYTES), FM_POOL_BYTES);
+        opl[0x20] = opl[0x23] = 0x21;           /* sustained, multiple 1 */
+        opl[0x60] = opl[0x63] = 0xf0;           /* the fastest attack, full levels */
+        opl[0x80] = opl[0x83] = 0x0f;
+        opl[0xc0] = (uint8_t)(fb << 1);
+        opl[0xa0] = 0x00;
+        opl[0xb0] = 0x31;                       /* F-number 100h, block 4: 194 Hz, period 143 */
+        keyon[0] = 1;
+        fm_field(opl, keyon, 0, voice);
+        int v = fm_voiced(voice, 0);
+        CHECK(v >= 0);
+        CHECK_EQ(voice[v].bytes, 128);
+        memcpy(first, voice[v].loop, sizeof first);
+        const int8_t *loop = voice[v].loop;
+        uint32_t renders = fm_renders;
+        opl[0xa0] = 0xc0;
+        opl[0xb0] = 0x30;                       /* F-number 0C0h: 146 Hz, period 190 */
+        fm_field(opl, keyon, 0, voice);
+        v = fm_voiced(voice, 0);
+        CHECK(v >= 0);
+        CHECK_EQ(voice[v].bytes, 128);
+        if (fb) {
+            CHECK(fm_renders > renders);
+            CHECK(memcmp(first, voice[v].loop, sizeof first) != 0);
+        } else {
+            CHECK_EQ(fm_renders, renders);
+            CHECK(voice[v].loop == loop);
+        }
+    }
+    puts("fmfeedback: a feedback loop follows the chip's rate, a loop without feedback a new period");
+}
+
 #if RT_DEV_DSP && !RT_DSP_CARD
 /* The DSP's write status at 22Ch: with RT_DSP_BUSY_ALTERNATE busy (bit 7) on every second
  * read, otherwise always ready. */
@@ -1965,7 +2008,7 @@ static const struct { const char *name; void (*run)(void); } tests[] = {
     {"gameport", test_gameport}, {"opl", test_opl}, {"dac", test_dac},
     {"chained", test_chained}, {"frame", test_frame}, {"files", test_files}, {"memory", test_memory},
     {"int20", test_int20}, {"fmfx", test_fmfx}, {"filebuf", test_filebuf}, {"palrows", test_palrows},
-    {"fmloops", test_fmloops}, {"fmvoices", test_fmvoices}, {"cursor", test_cursor},
+    {"fmloops", test_fmloops}, {"fmvoices", test_fmvoices}, {"fmfeedback", test_fmfeedback}, {"cursor", test_cursor},
 #if !RT_EMS_GUARDS && !RT_EMS_MERGED_ALIASES
     {"guestcall", test_guestcall},
 #endif
