@@ -139,14 +139,17 @@ and loads the latest back. The game state must come out as the tick left it.
 - **Pace frames from the last swap, not from a new field.** Start the next frame right
   after the swap, so its part that does not touch the screen (the projection) overlaps the
   wait for the VBL to take the last frame. Compute alpha for the field the frame will be
-  shown in, run the next tick first if it is due by then, and force a frame at alpha 1 after
-  3 ticks without one. Waiting for the field to change before each frame left 28.8% of a
-  68040 idle.
-- **Switch interpolation off where a frame takes a tick or more.** A frame costs a tick's
-  drawing plus the re-run. With a split screen, one game drew 8.8 frames a second
-  interpolated against 15.7 when the ticks drew. Count frames over a window (8 ticks); when
-  they fall short, go back to the ticks' drawing for a period (64 ticks) that doubles after
-  each failed try in a row (up to 1024), and try again after a run of fast ticks.
+  shown in: the next field, or the one after the last queued frame's, with at most one
+  frame queued ahead of the one on display. Run the ticks due by then first, and force a
+  frame at alpha 1 after 3 ticks without one. Waiting for the field to change before each
+  frame left 28.8% of a 68040 idle.
+- **Draw as fast as the frames go, in one mode.** Frames take as long as they take; whether
+  a frame lands between two ticks or on one only changes its alpha. Do not switch back to
+  drawing in the ticks when frames get slow, and do not keep a window that retries
+  interpolation later: the frame rate then sticks at the tick rate for seconds after the
+  scene gets lighter, and nothing in between 1 and 2 frames a tick is ever drawn. Where an
+  interpolated frame costs more than a drawn tick, make the frame cheaper instead: leave
+  out of the undrawn tick the presentation work only the frame needs, so it runs once.
 
 Checks:
 
