@@ -628,8 +628,10 @@ re-inserts the system copper list after every `WaitTOF`.
     their levels, on one voice, with the level in Paula's volume. Drum patches rarely change
     while their levels change on almost every strike, and drums mostly strike together (bass
     drum and hi-hat), so one voice carries the kit and cannot spread over the melody's voices.
-    Keep the single drums' samples (they cost a full render, a mix a few milliseconds) within
-    half the pool; follow an early key-off with the volume; silence the voice before Paula would
+    Render the game's drum sounds at startup, from a table a build-time tool collects by
+    replaying traces of its songs through the re-hoster (a single drum's render costs tens of
+    milliseconds, a mix a few), in their own store outside the loop pool; render one the table
+    lacks at its strike and keep it within half the pool; follow an early key-off with the volume; silence the voice before Paula would
     wrap (silent samples after the sound, the end counted in fields); and never bring back drums
     that lost their voice in mid-sample;
   - the oracle is Nuked OPL on the host, rendering the same register log: level within 3 dB

@@ -51,6 +51,31 @@ void fm_init(int8_t *pool, uint32_t bytes);
  * `voice[FM_VOICES]`. */
 #define FM_RESERVE(v) (1u << (12 + (v)))
 void fm_field(const uint8_t *opl, const uint8_t *keyon, uint16_t mute_mask, struct fm_voice *voice);
+/* Rhythm-mode drum kit, rendered at startup. A drum sound (one drum with its patch, its level
+ * aside) is the registers its sample depends on: reg[0] register 01h; reg[1 + 5k + r] operator
+ * 12 + k's (channels 6-8) register 20h, 40h, 60h, 80h, E0h (r 0-4); then A6h-A8h, B6h-B8h,
+ * C6h. A build-time tool (tools/fm-drum-kit) collects a game's drum sounds from OPL traces
+ * of its songs into a table. fm_drum_kit renders the table's samples into `store` (Chip RAM on
+ * the Amiga), after each fm_init: they are played from there for good, a drum sound missing
+ * from it rendered at its first strike (fm_drum_misses). Returns the sounds kept: fewer than n
+ * if `bytes` runs out or more than FM_DRUM_KIT_MAX are given. */
+#define FM_DRUM_REGS 38
+#define FM_DRUM_KIT_MAX 64
+struct fm_drum_patch {
+    uint8_t drum;           /* BDh bit: 0 hi-hat, 1 top cymbal, 2 tom, 3 snare, 4 bass drum */
+    uint8_t reg[FM_DRUM_REGS];
+};
+uint16_t fm_drum_kit(const struct fm_drum_patch *kit, uint16_t n, int8_t *store, uint32_t bytes);
+/* The bytes a drum sound's sample takes (even), after fm_init: a kit's store is their sum. */
+uint16_t fm_drum_bytes(const struct fm_drum_patch *p);
+/* Drum sound `drum` as registers `opl` (256 bytes) hold it (the build-time tool). */
+void fm_drum_patch_of(const uint8_t *opl, uint8_t drum, struct fm_drum_patch *p);
+/* Drum sounds rendered at a strike since fm_init: not in the kit. */
+extern uint32_t fm_drum_misses;
+#ifdef FM_DRUM_RECORD
+/* Host builds only: called with each drum sound a strike plays (the build-time tool). */
+void fm_drum_record(const uint8_t *opl, uint8_t drum, uint64_t key);
+#endif
 /* Prerendered effect, after fm_init: OPL data writes at the sound driver's
  * ticks (FM_EFFECT_TICK_NUM / FM_EFFECT_TICK_DEN output samples each; tick 0
  * the play call), the layout of a port's effect capture. */

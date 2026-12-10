@@ -56,6 +56,9 @@ no VGA registers), runs:
   voice (channel FM_DRUMS), once, without restarts while it plays; a drum struck at another
   level reuses its sample at a lower volume; five drums beside three notes take one voice;
   without rhythm mode no drums.
+- fmdrumkit: audio/fm_paula.c's drum kit: sounds rendered at startup are the samples a strike
+  plays, the bytes a strike would render, with no render at the strike at any level; a repeated
+  sound kept once; a store too small keeps fewer; fm_init empties the kit.
 - fmonset: audio/fm_onset.c starts a key-on restart its delay after the tick its delivery ran
   in (held deliveries included), leaves one without an edge or past its tick to the vertical
   blank, disarms a voice that changes channel, re-arms one on a second key-on and starts one
@@ -130,7 +133,7 @@ CC = os.environ.get("CC", "cc")
 CFLAGS = ["-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror"]
 JOBS = max(1, int(os.environ.get("AMIGA_JOBS") or (os.cpu_count() or 2) // 2))
 TESTS = ("exec", "pit", "irq0", "kbc", "gameport", "opl", "dac", "chained", "frame", "files",
-         "memory", "int20", "fmfx", "filebuf", "palrows", "fmloops", "fmvoices", "fmfeedback", "fmpeak", "fmdrums", "fmonset", "cursor", "guestcall", "biostick")
+         "memory", "int20", "fmfx", "filebuf", "palrows", "fmloops", "fmvoices", "fmfeedback", "fmpeak", "fmdrums", "fmdrumkit", "fmonset", "cursor", "guestcall", "biostick")
 # Run in a second build, the example with the EGA version's options (EGA below).
 TESTS_EGA = ("ega", "egamouse", "patch")
 # Run in a third build, the example with the DSP's base model (DSP below).
@@ -238,6 +241,11 @@ PLANTS = [
     ("audio/fm_paula.c", "    if (drum.fields && !--drum.fields) drum.mask = 0;", "    if (drum.fields && !--drum.fields) ++drum.fields;", "fmdrums"),
     ("audio/fm_paula.c", "        for (i = 0; i < FM_VOICES; ++i) {\n            if (voice_ch[i] == FM_DRUMS) att[FM_DRUMS] = a;\n        }", "        att[FM_DRUMS] = a;", "fmdrums"),
     ("audio/fm_paula.c", "            if (i < drum_srclen[k]) sum += drum_src[k][i] * (int32_t)drum_gain[k];", "            if (i < drum_srclen[k] && !k) sum += drum_src[k][i] * (int32_t)drum_gain[k];", "fmdrums"),
+    ("audio/fm_paula.c", "        if (kit_key[j] == *key) {", "        if (0) {", "fmdrumkit"),
+    ("audio/fm_paula.c", "        if (j < kit_n) continue;", "", "fmdrumkit"),
+    ("audio/fm_paula.c", "        if (used + size > bytes) break;", "        if (0 && used + size > bytes) break;", "fmdrumkit"),
+    ("audio/fm_paula.c", "    kit_n = 0;\n    fm_drum_misses = 0;", "    fm_drum_misses = 0;", "fmdrumkit"),
+    ("audio/fm_paula.c", "    return (uint16_t)(drum_render(0, DRUM_MAX, 0, p->drum) + DRUM_PAD);", "    return (uint16_t)(drum_render(0, DRUM_MAX, 0, p->drum));", "fmdrumkit"),
     ("audio/fm_onset.c", "ch >= FM_SOURCES || keyon[ch] == last_keyon[ch]) {", "ch >= 9) {", "fmonset"),
     ("audio/fm_onset.c", "        if (!v[c].loop || ch != armed_channel[c]) {", "        if (!v[c].loop) {", "fmonset"),
     ("audio/fm_onset.c", "            t = key_tick(keyon_at[ch], &found) + delay;", "            t = key_tick(keyon_at[ch], &found) + delay;\n            t = keyon_at[ch] - 1 + delay;", "fmonset"),
@@ -559,6 +567,38 @@ def plant(work: Path, k: int, p) -> str | None:
     return None
 
 
+def test_drum_kit_tool(work: Path, port: Path) -> str | None:
+    """tools/fm-drum-kit: a trace's drum sounds (a tom at two pitches two of them) as a header
+    whose table fm_drum_kit keeps whole in NAME_BYTES."""
+    rows = [(0x01, 0x20), (0x30, 0x01), (0x33, 0x01), (0x31, 0x01), (0x34, 0x01), (0x50, 0x3f),
+            (0x60, 0xf6), (0x61, 0xf6), (0x63, 0xf6), (0x64, 0xf6), (0x70, 0x48), (0x71, 0x48),
+            (0x73, 0x48), (0x74, 0x48), (0x32, 0x01), (0x72, 0xf6), (0x92, 0x48), (0xc6, 0x01),
+            (0xa6, 0x50), (0xb6, 0x05), (0xa7, 0x00), (0xb7, 0x0a), (0xa8, 0x00), (0xb8, 0x0a),
+            (0xbd, 0x20), (0xbd, 0x31), (0xbd, 0x20), (0xbd, 0x24), (0xbd, 0x20), (0xb8, 0x0e),
+            (0xbd, 0x24), (0xbd, 0x20)]
+    trace = work / "opl.csv"
+    trace.write_text("ms,reg,value\n" + "".join(f"{100 * i:.3f},0x{r:02x},0x{v:02x}\n" for i, (r, v) in enumerate(rows)))
+    header = work / "kit.h"
+    r = run([str(TREE / "tools/fm-drum-kit"), "-c", str(port), "-n", "kit", "-o", str(header), str(trace)])
+    if r.returncode:
+        return f"fm-drum-kit failed: {r.stderr.strip()}"
+    if "#define kit_COUNT 4\n" not in header.read_text():
+        return f"fm-drum-kit: want 4 drum sounds (hi-hat, bass drum, a tom at two pitches): {r.stderr.strip()}"
+    check = work / "kit_check.c"
+    check.write_text('#include <stdio.h>\n#include "fm_paula.h"\n#include "kit.h"\n'
+                     "static int8_t pool[FM_POOL_BYTES], store[kit_BYTES];\n"
+                     "int main(void) { fm_init(pool, sizeof pool);\n"
+                     "  return fm_drum_kit(kit, kit_COUNT, store, sizeof store) != kit_COUNT; }\n")
+    r = run([CC, "-std=c99", "-Wall", "-Werror", f"-I{port}", f"-I{TREE}", f"-I{TREE / 'audio'}", f"-I{work}",
+             str(check), str(TREE / "audio/fm_paula.c"), "-o", str(work / "kit_check")])
+    if r.returncode:
+        return f"the kit header does not build: {r.stderr.strip()}"
+    if run([str(work / "kit_check")]).returncode:
+        return "fm_drum_kit does not keep the whole kit in kit_BYTES"
+    print("fm-drum-kit: a trace's drum sounds as a table fm_drum_kit keeps whole")
+    return None
+
+
 def main(argv: list[str]) -> int:
     sabotage, keep = "--sabotage" in argv, "--keep" in argv
     work = Path(tempfile.mkdtemp(prefix="dos-runtime-test-"))
@@ -575,6 +615,9 @@ def main(argv: list[str]) -> int:
         listed = run([str(binary)]).stdout.split()
         if tuple(listed) != TESTS:
             failed.append(f"the harness lists {listed}, the script {list(TESTS)}")
+        err = test_drum_kit_tool(work, main_port)
+        if err:
+            failed.append(err)
         ega_port = work / "ega-port"
         shutil.copytree(TREE / "example-port", ega_port)
         (ega_port / "port_config.h").write_text(port_config(EGA, []))

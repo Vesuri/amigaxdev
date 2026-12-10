@@ -1339,7 +1339,7 @@ static void test_fmpeak(void)
 
 /* Rhythm-mode drum patches: bass drum (channel 6, connection 1), hi-hat (channel 7's
  * modulator), snare (its carrier), percussive with instant attacks; rhythm mode on. */
-static void fm_drum_kit(uint8_t *opl)
+static void fm_drum_regs(uint8_t *opl)
 {
     opl[0x20 + 0x10] = opl[0x20 + 0x13] = 0x01;
     opl[0x20 + 0x11] = opl[0x20 + 0x14] = 0x01;
@@ -1378,7 +1378,7 @@ static void test_fmdrums(void)
     static uint8_t opl[256], keyon[FM_KEYS];
     struct fm_voice voice[FM_VOICES];
     fm_init(calloc(1, FM_POOL_BYTES), FM_POOL_BYTES);
-    fm_drum_kit(opl);
+    fm_drum_regs(opl);
     fm_strike(opl, keyon, 0x11);
     fm_field(opl, keyon, 0, voice);
     int v = fm_voiced(voice, FM_DRUMS), n = 0;
@@ -1430,7 +1430,7 @@ static void test_fmdrums(void)
     fm_note(opl, keyon, 0, 0x44, 0x10);
     fm_note(opl, keyon, 1, 0x60, 0x10);
     fm_note(opl, keyon, 2, 0x80, 0x10);
-    fm_drum_kit(opl);
+    fm_drum_regs(opl);
     fm_strike(opl, keyon, 0x1f);
     fm_field(opl, keyon, 0, voice);
     CHECK(fm_voiced(voice, 0) >= 0 && fm_voiced(voice, 1) >= 0 && fm_voiced(voice, 2) >= 0);
@@ -1440,7 +1440,7 @@ static void test_fmdrums(void)
     memset(opl, 0, sizeof opl);
     memset(keyon, 0, sizeof keyon);
     fm_init(calloc(1, FM_POOL_BYTES), FM_POOL_BYTES);
-    fm_drum_kit(opl);
+    fm_drum_regs(opl);
     opl[0x20 + 0x11] = 0x21;
     fm_strike(opl, keyon, 0x01);
     fm_field(opl, keyon, 0, voice);
@@ -1457,7 +1457,7 @@ static void test_fmdrums(void)
     fm_note(opl, keyon, 0, 0x44, 0x08);
     fm_note(opl, keyon, 1, 0x60, 0x08);
     fm_note(opl, keyon, 2, 0x80, 0x08);
-    fm_drum_kit(opl);
+    fm_drum_regs(opl);
     opl[0x40 + 0x11] = 0x18;                    /* the hi-hat 12 dB under the notes */
     fm_strike(opl, keyon, 0x01);
     fm_field(opl, keyon, 0, voice);
@@ -1474,12 +1474,76 @@ static void test_fmdrums(void)
     memset(opl, 0, sizeof opl);
     memset(keyon, 0, sizeof keyon);
     fm_init(calloc(1, FM_POOL_BYTES), FM_POOL_BYTES);
-    fm_drum_kit(opl);
+    fm_drum_regs(opl);
     fm_strike(opl, keyon, 0x11);
     opl[0xbd] = 0x11;                           /* rhythm mode off */
     fm_field(opl, keyon, 0, voice);
     CHECK(fm_voiced(voice, FM_DRUMS) < 0);
     puts("fmdrums: drums struck together one sample on one voice, played once, a softer strike its sample quieter");
+}
+
+/* audio/fm_paula.c's drum kit: sounds rendered at startup (fm_drum_kit) are the samples a
+ * strike plays, the same bytes a strike would render, with no render or miss at the strike,
+ * whatever its level; a repeated sound kept once; a store too small keeps fewer; fm_drum_bytes
+ * the store a sound takes; fm_init empties the kit. */
+static void test_fmdrumkit(void)
+{
+    static uint8_t opl[256], keyon[FM_KEYS];
+    static int8_t made[16384], store[32768];
+    struct fm_voice voice[FM_VOICES];
+    struct fm_drum_patch kit[3];
+    int8_t *pool = calloc(1, FM_POOL_BYTES);
+    fm_init(pool, FM_POOL_BYTES);
+    fm_drum_regs(opl);
+    fm_strike(opl, keyon, 0x01);
+    fm_field(opl, keyon, 0, voice);
+    int v = fm_voiced(voice, FM_DRUMS);
+    CHECK(v >= 0);
+    CHECK_EQ(fm_drum_misses, 1u);
+    uint16_t hh = voice[v].bytes;
+    CHECK(hh > 0 && hh <= sizeof made);
+    memcpy(made, voice[v].loop, hh);
+    fm_drum_patch_of(opl, 0, &kit[0]);
+    kit[1] = kit[0];
+    fm_drum_patch_of(opl, 4, &kit[2]);
+
+    fm_init(pool, FM_POOL_BYTES);
+    CHECK_EQ(fm_drum_bytes(&kit[0]), hh);
+    uint16_t bd = fm_drum_bytes(&kit[2]);
+    CHECK((uint32_t)hh + bd <= sizeof store);
+    CHECK_EQ(fm_drum_kit(kit, 3, store, (uint32_t)hh + bd), 2);
+    uint32_t renders = fm_renders;
+    fm_strike(opl, keyon, 0x01);
+    fm_field(opl, keyon, 0, voice);
+    v = fm_voiced(voice, FM_DRUMS);
+    CHECK(v >= 0);
+    CHECK(voice[v].loop == store);
+    CHECK_EQ(voice[v].bytes, hh);
+    CHECK(!memcmp(store, made, hh));
+    CHECK_EQ(fm_renders, renders);
+    CHECK_EQ(fm_drum_misses, 0u);
+    opl[0x40 + 0x11] = 0x10;                    /* the hi-hat softer: its level aside, the same sound */
+    fm_strike(opl, keyon, 0x01);
+    fm_field(opl, keyon, 0, voice);
+    v = fm_voiced(voice, FM_DRUMS);
+    CHECK(v >= 0 && voice[v].loop == store);
+    fm_strike(opl, keyon, 0x10);
+    fm_field(opl, keyon, 0, voice);
+    v = fm_voiced(voice, FM_DRUMS);
+    CHECK(v >= 0 && voice[v].loop == store + hh);
+    CHECK_EQ(fm_renders, renders);
+    CHECK_EQ(fm_drum_misses, 0u);
+
+    fm_init(pool, FM_POOL_BYTES);
+    CHECK_EQ(fm_drum_kit(kit, 3, store, (uint32_t)hh - 2), 0);
+    CHECK_EQ(fm_drum_kit(kit, 3, store, hh), 1);
+    fm_init(pool, FM_POOL_BYTES);
+    memset(keyon, 0, sizeof keyon);
+    fm_strike(opl, keyon, 0x01);
+    fm_field(opl, keyon, 0, voice);
+    CHECK_EQ(fm_drum_misses, 1u);
+    free(pool);
+    puts("fmdrumkit: the kit's samples a strike's, rendered at startup, no render at the strike");
 }
 
 /* audio/fm_onset.c: n ticks, deliveries advanced by `step` at each (0: held), the voices
@@ -2294,7 +2358,7 @@ static const struct { const char *name; void (*run)(void); } tests[] = {
     {"gameport", test_gameport}, {"opl", test_opl}, {"dac", test_dac},
     {"chained", test_chained}, {"frame", test_frame}, {"files", test_files}, {"memory", test_memory},
     {"int20", test_int20}, {"fmfx", test_fmfx}, {"filebuf", test_filebuf}, {"palrows", test_palrows},
-    {"fmloops", test_fmloops}, {"fmvoices", test_fmvoices}, {"fmfeedback", test_fmfeedback}, {"fmpeak", test_fmpeak}, {"fmdrums", test_fmdrums}, {"fmonset", test_fmonset}, {"cursor", test_cursor},
+    {"fmloops", test_fmloops}, {"fmvoices", test_fmvoices}, {"fmfeedback", test_fmfeedback}, {"fmpeak", test_fmpeak}, {"fmdrums", test_fmdrums}, {"fmdrumkit", test_fmdrumkit}, {"fmonset", test_fmonset}, {"cursor", test_cursor},
 #if !RT_EMS_GUARDS && !RT_EMS_MERGED_ALIASES
     {"guestcall", test_guestcall},
 #endif

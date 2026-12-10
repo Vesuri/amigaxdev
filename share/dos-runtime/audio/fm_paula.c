@@ -513,11 +513,17 @@ struct drum {
     uint16_t vol;                   /* the volume's attenuation this field */
     uint16_t rel[5];                /* per drum its level under the loudest's */
     uint16_t bytes;
-    int16_t slot;
+    const int8_t *data;             /* its sample: the kit's or a cache slot's */
+    int16_t slot;                   /* its cache slot, -1 the kit's */
     struct op shadow[6];            /* operators 12-17 as if held since the strike */
 };
 FM_ALIGNED static struct drum drum;
 FM_ALIGNED static uint16_t drum_bytes[CACHE];
+/* The kit (fm_drum_kit): its sounds' keys and samples, rendered at startup and kept. */
+FM_ALIGNED static uint64_t kit_key[FM_DRUM_KIT_MAX];
+FM_ALIGNED static const int8_t *kit_data[FM_DRUM_KIT_MAX];
+static uint16_t kit_bytes[FM_DRUM_KIT_MAX], kit_n;
+uint32_t fm_drum_misses;
 
 static uint8_t op_ch(uint8_t o) { return o >> 1; }
 static uint8_t op_reg(uint8_t o) { return (uint8_t)(op_off[o >> 1] + 3 * (o & 1)); }
@@ -707,6 +713,8 @@ void fm_init(int8_t *p, uint32_t bytes)
     }
     for (i = 0; i < FM_KEYS; ++i) last_keyon[i] = 0;
     drum.mask = drum.fields = drum.hit = 0;
+    kit_n = 0;
+    fm_drum_misses = 0;
     fm_renders = 0;
     for (i = 0; i < 18; ++i) {
         ops[i].rout = 0x1ffu << 8;
@@ -1014,15 +1022,26 @@ static void drum_strike(const uint8_t *opl, uint8_t m)
     drum.mask = m;
 }
 
-/* Drum b's sample (rendered if not cached), its slot; -1 none. */
-static int16_t drum_sample(const uint8_t *opl, uint8_t b)
+/* The registers a drum sound is (fm_paula.h fm_drum_patch). */
+static const uint8_t drum_regs[5] = {0x20, 0x40, 0x60, 0x80, 0xe0};
+static const uint8_t drum_chregs[7] = {0xa6, 0xa7, 0xa8, 0xb6, 0xb7, 0xb8, 0xc6};
+
+void fm_drum_patch_of(const uint8_t *opl, uint8_t b, struct fm_drum_patch *p)
 {
-    static const uint8_t regs[5] = {0x20, 0x40, 0x60, 0x80, 0xe0};
+    uint8_t k, r;
+    p->drum = b;
+    p->reg[0] = opl[1];
+    for (k = 0; k < 6; ++k) {
+        for (r = 0; r < 5; ++r) p->reg[1 + 5 * k + r] = opl[drum_regs[r] + op_reg((uint8_t)(12 + k))];
+    }
+    for (k = 0; k < 7; ++k) p->reg[31 + k] = opl[drum_chregs[k]];
+}
+
+/* Drum b's sound as a key: what its sample depends on. */
+static uint64_t drum_key(const uint8_t *opl, uint8_t b)
+{
     uint32_t h1 = 2166136261u, h2 = 0x6b43a9b5u;
     uint8_t ops_of[3], n = 0, k, r;
-    uint64_t key;
-    int16_t slot;
-    uint16_t len;
     /* its output operator; the bass drum's modulator; the phases a hi-hat, cymbal or snare
      * reads (their multipliers and channels alone) */
     ops_of[n++] = drum_op[b];
@@ -1034,7 +1053,7 @@ static int16_t drum_sample(const uint8_t *opl, uint8_t b)
     for (k = 0; k < n; ++k) {
         uint8_t o = ops_of[k], c = op_ch(o), phase = o != drum_op[b] && o != 12;
         for (r = 0; r < 5; ++r) {
-            uint8_t v = opl[regs[r] + op_reg(o)];
+            uint8_t v = opl[drum_regs[r] + op_reg(o)];
             if (r == 1 && o == drum_op[b]) v = 0;          /* its level is the volume's */
             if (r == 4 && !(opl[1] & 0x20)) v = 0;
             if (phase) v = r ? 0 : v & 15;
@@ -1045,60 +1064,138 @@ static int16_t drum_sample(const uint8_t *opl, uint8_t b)
         h2 = fnv(fnv(h2, opl[0xb0 + c] & 0x1f), opl[0xa0 + c]);
     }
     if (b == 4) h1 = fnv(h1, opl[0xc6] & 0x0f);
-    key = (uint64_t)1 << 63 | (uint64_t)(h1 & 0x7fffffffu) << 32 | h2;
-    slot = loop_for(key, 0, 0);
-    if (slot < 0) {
+    return (uint64_t)1 << 63 | (uint64_t)(h1 & 0x7fffffffu) << 32 | h2;
+}
+
+/* A drum sound's registers in a register file (zero elsewhere). */
+static void drum_patch_regs(const struct fm_drum_patch *p, uint8_t *opl)
+{
+    uint16_t i;
+    uint8_t k, r;
+    for (i = 0; i < 256; ++i) opl[i] = 0;
+    opl[1] = p->reg[0];
+    for (k = 0; k < 6; ++k) {
+        for (r = 0; r < 5; ++r) opl[drum_regs[r] + op_reg((uint8_t)(12 + k))] = p->reg[1 + 5 * k + r];
+    }
+    for (k = 0; k < 7; ++k) opl[drum_chregs[k]] = p->reg[31 + k];
+}
+
+uint16_t fm_drum_bytes(const struct fm_drum_patch *p)
+{
+    static uint8_t opl[256];
+    drum_patch_regs(p, opl);
+    drum_opl = opl;
+    return (uint16_t)(drum_render(0, DRUM_MAX, 0, p->drum) + DRUM_PAD);
+}
+
+uint16_t fm_drum_kit(const struct fm_drum_patch *kit, uint16_t n, int8_t *store, uint32_t bytes)
+{
+    static uint8_t opl[256];
+    uint32_t used = 0;
+    uint16_t i, j, size;
+    uint64_t key;
+    kit_n = 0;
+    for (i = 0; i < n && kit_n < FM_DRUM_KIT_MAX; ++i) {
+        if (kit[i].drum > 4) continue;
+        drum_patch_regs(&kit[i], opl);
+        key = drum_key(opl, kit[i].drum);
+        for (j = 0; j < kit_n && kit_key[j] != key; ++j) {
+        }
+        if (j < kit_n) continue;
+        drum_opl = opl;
+        size = (uint16_t)(drum_render(0, DRUM_MAX, 0, kit[i].drum) + DRUM_PAD);
+        if (used + size > bytes) break;
+        drum_render(store + used, DRUM_MAX, size, kit[i].drum);
+        kit_key[kit_n] = key;
+        kit_data[kit_n] = store + used;
+        kit_bytes[kit_n++] = size;
+        used += size;
+    }
+    return kit_n;
+}
+
+/* Drum b's sample: the kit's, else the cache's (rendered if not cached, *slot its slot);
+ * *key its key. 0 none. */
+static const int8_t *drum_sample(const uint8_t *opl, uint8_t b, uint16_t *bytes, int16_t *slot, uint64_t *key)
+{
+    uint16_t len, j;
+    int16_t s;
+    *key = drum_key(opl, b);
+    *slot = -1;
+#ifdef FM_DRUM_RECORD
+    fm_drum_record(opl, b, *key);
+#endif
+    for (j = 0; j < kit_n; ++j) {
+        if (kit_key[j] == *key) {
+            *bytes = kit_bytes[j];
+            return kit_data[j];
+        }
+    }
+    s = loop_for(*key, 0, 0);
+    if (s < 0) {
         drum_opl = opl;
         len = drum_render(0, DRUM_MAX, 0, b);
         drum_one = b;
-        slot = loop_for(key, (uint16_t)(len + DRUM_PAD), 1);
-        if (slot >= 0) drum_bytes[slot] = (uint16_t)(len + DRUM_PAD);
+        ++fm_drum_misses;
+        s = loop_for(*key, (uint16_t)(len + DRUM_PAD), 1);
+        if (s >= 0) drum_bytes[s] = (uint16_t)(len + DRUM_PAD);
     }
-    if (slot >= 0) {
+    if (s < 0) return 0;
+    {
         /* kept while in use: a render costs far more than a mix */
-        uint16_t pinned = cache[slot].pages, j;
+        uint16_t pinned = cache[s].pages;
         for (j = 0; j < CACHE; ++j) {
-            if (cache_key[j] && (int32_t)(cache_used[j] - stamp) > 0 && j != (uint16_t)slot) pinned += cache[j].pages;
+            if (cache_key[j] && (int32_t)(cache_used[j] - stamp) > 0 && j != (uint16_t)s) pinned += cache[j].pages;
         }
-        if (pinned <= pool_pages / 2) cache_used[slot] = stamp + DRUM_PIN;
+        if (pinned <= pool_pages / 2) cache_used[s] = stamp + DRUM_PIN;
     }
-    return slot;
+    *slot = s;
+    *bytes = drum_bytes[s];
+    return pool + cache[s].page * FM_POOL_PAGE;
 }
 
-/* Voice i plays the drums: a strike starts their sample (cached, else made), and while it
- * plays its volume follows a key released sooner than its render held it. */
+/* Voice i plays the drums: a strike starts their sample (the kit's or cached, else made), and
+ * while it plays its volume follows a key released sooner than its render held it. */
 static void drum_cmd(struct fm_voice *v, uint8_t i, const uint8_t *opl)
 {
     memo[i].key = 0;
     if (drum.hit) {
-        int16_t slot = -1, s[5];
+        const int8_t *one = 0;
+        int16_t slot = -1;
+        uint16_t len[5], one_bytes = 0;
         uint8_t b, n = 0;
         uint32_t h1 = 2166136261u, h2 = 0x2545f491u, p = 0;
+        uint64_t key;
         drum.hit = 0;
         for (b = 0; b < 5; ++b) {
             if (!(drum.mask >> b & 1)) continue;
-            s[n] = drum_sample(opl, b);
-            if (s[n] < 0) break;
-            slot = s[n];
+            drum_src[n] = drum_sample(opl, b, &len[n], &slot, &key);
+            if (!drum_src[n]) break;
+            one = drum_src[n];
+            one_bytes = len[n];
             drum.rel[b] = (uint16_t)((drum.rel[b] + 2) & ~3u);   /* 0.75 dB steps */
             p += linear_exp[drum.rel[b] << 3];
-            h1 = fnv(fnv(h1, (uint8_t)(cache_key[s[n]] >> 32)), (uint8_t)drum.rel[b]);
-            h2 = fnv(fnv(fnv(h2, (uint8_t)cache_key[s[n]]), (uint8_t)(cache_key[s[n]] >> 8)), (uint8_t)(drum.rel[b] >> 2));
+            h1 = fnv(fnv(h1, (uint8_t)(key >> 32)), (uint8_t)drum.rel[b]);
+            h2 = fnv(fnv(fnv(h2, (uint8_t)key), (uint8_t)(key >> 8)), (uint8_t)(drum.rel[b] >> 2));
             ++n;
         }
+        drum.data = 0;
+        drum.bytes = 0;
         if (b < 5) {
             slot = -1;
+        } else if (n == 1) {
+            drum.data = one;
+            drum.bytes = one_bytes;
         } else if (n > 1) {
-            uint64_t key = (uint64_t)1 << 63 | (uint64_t)(h1 & 0x7fffffffu) << 32 | h2;
+            key = (uint64_t)1 << 63 | (uint64_t)(h1 & 0x7fffffffu) << 32 | h2;
             slot = loop_for(key, 0, 0);
             if (slot < 0) {
                 uint16_t bytes = 0;
                 for (n = 0, b = 0; b < 5; ++b) {
                     if (!(drum.mask >> b & 1)) continue;
-                    drum_src[n] = pool + cache[s[n]].page * FM_POOL_PAGE;
-                    drum_srclen[n] = drum_bytes[s[n]];
+                    drum_srclen[n] = len[n];
                     drum_gain[n] = (uint16_t)(((uint32_t)linear_exp[drum.rel[b] << 3] << 15) / p);
-                    if (drum_srclen[n] > bytes) bytes = drum_srclen[n];
+                    if (len[n] > bytes) bytes = len[n];
                     ++n;
                 }
                 drum_n = n;
@@ -1106,18 +1203,21 @@ static void drum_cmd(struct fm_voice *v, uint8_t i, const uint8_t *opl)
                 slot = loop_for(key, bytes, 1);
                 if (slot >= 0) drum_bytes[slot] = bytes;
             }
+            if (slot >= 0) {
+                drum.data = pool + cache[slot].page * FM_POOL_PAGE;
+                drum.bytes = drum_bytes[slot];
+            }
         }
-        drum.slot = slot;
-        drum.bytes = slot < 0 ? 0 : drum_bytes[slot];
-        drum.fields = slot < 0 ? 0 : (uint8_t)((drum.bytes - DRUM_PAD + drum_spf - 1) / drum_spf + 1);
+        drum.slot = drum.data ? slot : -1;
+        drum.fields = drum.data ? (uint8_t)((drum.bytes - DRUM_PAD + drum_spf - 1) / drum_spf + 1) : 0;
     }
-    if (!drum.fields || drum.slot < 0) {
+    if (!drum.fields || !drum.data) {
         v->loop = 0;
         v->volume = 0;
         return;
     }
-    if ((int32_t)(cache_used[drum.slot] - stamp) < 0) cache_used[drum.slot] = stamp;   /* a pin kept */
-    v->loop = pool + cache[drum.slot].page * FM_POOL_PAGE;
+    if (drum.slot >= 0 && (int32_t)(cache_used[drum.slot] - stamp) < 0) cache_used[drum.slot] = stamp;   /* a pin kept */
+    v->loop = drum.data;
     v->bytes = drum.bytes;
     v->period = drum_period;
     v->volume = voltab[drum.vol < ATT_SILENT ? drum.vol : ATT_SILENT - 1];

@@ -235,7 +235,16 @@ writes; any other value stops. Chained video also stops on a memory mode without
 from BDh writes); a voice with `channel` `FM_DRUMS` plays the drums struck together as one
 sample, once (its loop silent after the sound, the voice silenced before it would wrap), at
 `rt_opl_keyon_at[FM_DRUMS]`'s tick like a channel's key-on. A copy of the counts takes all
-`FM_KEYS` of them. `fm_field` takes the key-on edges once per field, so a platform that restarts every voice at
+`FM_KEYS` of them.
+
+A game with rhythm-mode drums renders its drum kit at startup: `tools/fm-drum-kit` replays OPL
+traces of its songs (the DOS reference's `opl.csv`, `DOSREF_OPL=1`, one per song) through the
+re-hoster and writes the drum sounds their strikes play as a C header (`NAME`, `NAME_COUNT`,
+`NAME_BYTES`, the samples' store). The header is made from the game's music: generate it in the
+build from the traces, never commit it. After each `fm_init` the platform calls
+`fm_drum_kit(NAME, NAME_COUNT, store, NAME_BYTES)` with `store` in Chip RAM; a strike then plays
+the kit's sample without a render. `fm_drum_misses` counts drum sounds rendered at a strike
+instead, a song the traces missed: add its trace. `fm_field` takes the key-on edges once per field, so a platform that restarts every voice at
 the field's start plays a driver's faster timer (a beat every 29 or 30 ticks of 145.6 Hz)
 on field boundaries: beats of 10 or 11 fields, 20 ms of onset jitter. `rt_opl_keyon_at[ch]`
 (`runtime.h`) holds `rt_irq0_runs` at channel ch's last key-on edge. For a voice with
