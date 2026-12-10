@@ -616,6 +616,9 @@ re-inserts the system copper list after every `WaitTOF`.
     mid-waveform; a voice per fixed group of channels displaces louder notes when a driver
     spreads its notes over the channels;
   - take the modulator's level for a field's loop at the field's middle, as the carrier's;
+  - play a key-on's field of an instant attack at the note's peak: its loudest stretch came
+    between the key-on and the field, and a fast decay (a drum: 6 dB a field) has lost it by the
+    field's middle, which played drum hits 6 dB too quiet;
   - the oracle is Nuked OPL on the host, rendering the same register log: level within 3 dB
     and pitch within 10 cents. Measure pitch on an oracle chip that is stationary but plays
     the same frequency: vibrato bits cleared and the operators' decay held (60h-75h low

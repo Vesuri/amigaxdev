@@ -881,7 +881,13 @@ void fm_field(const uint8_t *opl, const uint8_t *keyon, uint16_t mute_mask, stru
             struct op o = ops[2 * c + k];
             uint8_t off = (uint8_t)(mo + 3 * k);
             uint16_t a;
-            o.rout = eg_mid(&o, opl, off, (opl[0x20 + off] & 0x10) ? ksv : ksv >> 2);
+            uint8_t ksr = (opl[0x20 + off] & 0x10) ? ksv : ksv >> 2, hi;
+            o.rout = eg_mid(&o, opl, off, ksr);
+            /* a key-on's field at the note's peak: an instant attack's loudest stretch came
+             * between the key-on and this field, and a fast decay has lost it by mid-field */
+            if (newkey[c] && (rate_step(opl[0x60 + off] >> 4, ksr, &hi), hi >= 12)) {
+                o.rout = 0;
+            }
             a = op_att(&o, opl, off, fnum, block);
             a = (uint16_t)(o.slope < 0 && a < (uint16_t)(-2 * o.slope) ? 0 : a + 2 * o.slope);
             opatt[c][k] = a;

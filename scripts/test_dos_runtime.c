@@ -1311,6 +1311,31 @@ static void test_fmfeedback(void)
     puts("fmfeedback: a feedback loop follows the chip's rate, a loop without feedback a new period");
 }
 
+/* audio/fm_paula.c's key-on field: a note with an instant attack and a fast decay plays its
+ * first field at its peak (the stretch between its key-on and the field), not at the level it
+ * has decayed to by mid-field; the next field at that one's middle. */
+static void test_fmpeak(void)
+{
+    static uint8_t opl[256], keyon[9];
+    struct fm_voice voice[FM_VOICES];
+    fm_init(calloc(1, FM_POOL_BYTES), FM_POOL_BYTES);
+    opl[0x20] = opl[0x23] = 0x01;               /* percussive, multiple 1 */
+    opl[0x40] = 0x3f;                           /* the modulator silent */
+    opl[0x60] = opl[0x63] = 0xf8;               /* instant attack, decay 8: about 6 dB a field */
+    opl[0x80] = opl[0x83] = 0xff;
+    opl[0xa0] = 0x44;
+    opl[0xb0] = 0x31;
+    keyon[0] = 1;
+    fm_field(opl, keyon, 0, voice);
+    int v = fm_voiced(voice, 0);
+    CHECK(v >= 0);
+    CHECK_EQ(voice[v].volume, 64);
+    fm_field(opl, keyon, 0, voice);
+    v = fm_voiced(voice, 0);
+    CHECK(v >= 0 && voice[v].volume < 48);
+    puts("fmpeak: a fast-decaying note's key-on field at its peak, the next at its middle");
+}
+
 #if RT_DEV_DSP && !RT_DSP_CARD
 /* The DSP's write status at 22Ch: with RT_DSP_BUSY_ALTERNATE busy (bit 7) on every second
  * read, otherwise always ready. */
@@ -2008,7 +2033,7 @@ static const struct { const char *name; void (*run)(void); } tests[] = {
     {"gameport", test_gameport}, {"opl", test_opl}, {"dac", test_dac},
     {"chained", test_chained}, {"frame", test_frame}, {"files", test_files}, {"memory", test_memory},
     {"int20", test_int20}, {"fmfx", test_fmfx}, {"filebuf", test_filebuf}, {"palrows", test_palrows},
-    {"fmloops", test_fmloops}, {"fmvoices", test_fmvoices}, {"fmfeedback", test_fmfeedback}, {"cursor", test_cursor},
+    {"fmloops", test_fmloops}, {"fmvoices", test_fmvoices}, {"fmfeedback", test_fmfeedback}, {"fmpeak", test_fmpeak}, {"cursor", test_cursor},
 #if !RT_EMS_GUARDS && !RT_EMS_MERGED_ALIASES
     {"guestcall", test_guestcall},
 #endif

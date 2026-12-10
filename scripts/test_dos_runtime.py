@@ -50,6 +50,8 @@ no VGA registers), runs:
 - fmfeedback: audio/fm_paula.c renders a feedback loop with its modulator at the chip's rate:
   one feedback-7 patch at two pitches of one loop length renders two different loops, a patch
   without feedback reuses its loop at a new period.
+- fmpeak: audio/fm_paula.c plays a key-on field of an instant attack at the note's peak, the
+  next field at its middle.
 - ega: the EGA model's mode set, write modes 0-2 through the map mask, the bit mask and the
   latches, read modes 0 and 1, the marks of page 0 in bytes, a rep stosb, the present of
   the marked words from the planes, the attribute palette after the stored rows, the stops;
@@ -120,7 +122,7 @@ CC = os.environ.get("CC", "cc")
 CFLAGS = ["-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror"]
 JOBS = max(1, int(os.environ.get("AMIGA_JOBS") or (os.cpu_count() or 2) // 2))
 TESTS = ("exec", "pit", "irq0", "kbc", "gameport", "opl", "dac", "chained", "frame", "files",
-         "memory", "int20", "fmfx", "filebuf", "palrows", "fmloops", "fmvoices", "fmfeedback", "cursor", "guestcall", "biostick")
+         "memory", "int20", "fmfx", "filebuf", "palrows", "fmloops", "fmvoices", "fmfeedback", "fmpeak", "cursor", "guestcall", "biostick")
 # Run in a second build, the example with the EGA version's options (EGA below).
 TESTS_EGA = ("ega", "egamouse", "patch")
 # Run in a third build, the example with the DSP's base model (DSP below).
@@ -222,6 +224,7 @@ PLANTS = [
      "            choice[i] = choose_channel(score, (uint8_t)(i < 3 ? 3 * i : 0), (uint8_t)(i < 3 ? 3 * i + 2 : 8));", "fmvoices"),
     ("audio/fm_paula.c", "        key |= (uint64_t)rate8(period, lg) << RATE8;\n", "        (void)rate8;\n", "fmfeedback"),
     ("audio/fm_paula.c", "    if (fb && r8) {", "    if (fb && r8 && 0) {", "fmfeedback"),
+    ("audio/fm_paula.c", "                o.rout = 0;\n            }", "            }", "fmpeak"),
     ("dos.c", "        SET_AL(rt_r.ax, 0xff);\n        set_cf(0);\n        return;\n    }\n#endif\n#if RT_DOS_EMM_DEVICE && RT_DOS_EMM_INFO",
      "        SET_AL(rt_r.ax, 0);\n        set_cf(0);\n        return;\n    }\n#endif\n#if RT_DOS_EMM_DEVICE && RT_DOS_EMM_INFO",
      "files"),
