@@ -1174,7 +1174,7 @@ static void test_fmfx(void)
  * first loop again (FM_LOOP_INDEX's hashed index, or the scan), rendering nothing new. */
 static void test_fmloops(void)
 {
-    static uint8_t opl[256], keyon[9];
+    static uint8_t opl[256], keyon[FM_KEYS];
     struct fm_voice voice[FM_VOICES];
     fm_init(calloc(1, FM_POOL_BYTES), FM_POOL_BYTES);
     opl[0x20] = opl[0x23] = 0x21;               /* sustained, multiple 1 */
@@ -1228,7 +1228,7 @@ static int fm_voiced(const struct fm_voice *voice, int c)
  * channels 6-8 over a louder one). */
 static void test_fmvoices(void)
 {
-    static uint8_t opl[256], keyon[9];
+    static uint8_t opl[256], keyon[FM_KEYS];
     struct fm_voice voice[FM_VOICES];
     fm_init(calloc(1, FM_POOL_BYTES), FM_POOL_BYTES);
     fm_note(opl, keyon, 0, 0x44, 0x10);
@@ -1274,7 +1274,7 @@ static void test_fmvoices(void)
  * renders two different loops, where a patch without feedback reuses its loop at a new period. */
 static void test_fmfeedback(void)
 {
-    static uint8_t opl[256], keyon[9];
+    static uint8_t opl[256], keyon[FM_KEYS];
     static int8_t first[128];
     struct fm_voice voice[FM_VOICES];
     for (int fb = 7; fb >= 0; fb -= 7) {
@@ -1317,7 +1317,7 @@ static void test_fmfeedback(void)
  * has decayed to by mid-field; the next field at that one's middle. */
 static void test_fmpeak(void)
 {
-    static uint8_t opl[256], keyon[9];
+    static uint8_t opl[256], keyon[FM_KEYS];
     struct fm_voice voice[FM_VOICES];
     fm_init(calloc(1, FM_POOL_BYTES), FM_POOL_BYTES);
     opl[0x20] = opl[0x23] = 0x01;               /* percussive, multiple 1 */
@@ -1335,6 +1335,151 @@ static void test_fmpeak(void)
     v = fm_voiced(voice, 0);
     CHECK(v >= 0 && voice[v].volume < 48);
     puts("fmpeak: a fast-decaying note's key-on field at its peak, the next at its middle");
+}
+
+/* Rhythm-mode drum patches: bass drum (channel 6, connection 1), hi-hat (channel 7's
+ * modulator), snare (its carrier), percussive with instant attacks; rhythm mode on. */
+static void fm_drum_kit(uint8_t *opl)
+{
+    opl[0x20 + 0x10] = opl[0x20 + 0x13] = 0x01;
+    opl[0x20 + 0x11] = opl[0x20 + 0x14] = 0x01;
+    opl[0x40 + 0x10] = 0x3f;
+    opl[0x40 + 0x13] = opl[0x40 + 0x11] = opl[0x40 + 0x14] = 0x00;
+    opl[0x60 + 0x10] = opl[0x60 + 0x13] = opl[0x60 + 0x11] = opl[0x60 + 0x14] = 0xf6;
+    opl[0x80 + 0x10] = opl[0x80 + 0x13] = opl[0x80 + 0x11] = opl[0x80 + 0x14] = 0x48;
+    opl[0xc6] = 0x01;
+    opl[0xa6] = 0x50;
+    opl[0xb6] = 0x05;
+    opl[0xa7] = 0x00;
+    opl[0xb7] = 0x0a;
+    opl[0xa8] = 0x00;
+    opl[0xb8] = 0x0a;
+    opl[0xbd] = 0x20;
+}
+
+/* Drum bits m (hi-hat 1, cymbal 2, tom 4, snare 8, bass drum 10h) struck: BDh's bits rising,
+ * counted as rt_entry.s counts them. */
+static void fm_strike(uint8_t *opl, uint8_t *keyon, uint8_t m)
+{
+    opl[0xbd] = (uint8_t)(0x20 | m);
+    keyon[FM_DRUMS]++;
+    for (int b = 0; b < 5; ++b) {
+        if (m >> b & 1) keyon[FM_DRUMS + 1 + b]++;
+    }
+}
+
+/* audio/fm_paula.c's rhythm mode: drums struck in one field play as one sample on one voice
+ * (channel FM_DRUMS) at the chip's rate / 3, once (silent samples after its sound, the voice
+ * silenced before Paula would wrap), continuing without a restart; a drum struck at another
+ * level reuses its sample at a lower volume; five drums beside three notes take one voice;
+ * without rhythm mode no drums. */
+static void test_fmdrums(void)
+{
+    static uint8_t opl[256], keyon[FM_KEYS];
+    struct fm_voice voice[FM_VOICES];
+    fm_init(calloc(1, FM_POOL_BYTES), FM_POOL_BYTES);
+    fm_drum_kit(opl);
+    fm_strike(opl, keyon, 0x11);
+    fm_field(opl, keyon, 0, voice);
+    int v = fm_voiced(voice, FM_DRUMS), n = 0;
+    CHECK(v >= 0);
+    for (int i = 0; i < FM_VOICES; ++i) n += voice[i].loop != 0;
+    CHECK_EQ(n, 1);
+    CHECK(voice[v].restart);
+    CHECK_EQ(voice[v].period, 214);
+    CHECK(voice[v].bytes > 2000);
+    int peak = 0, tail = 0;
+    for (int i = 0; i < 400; ++i) peak = abs(voice[v].loop[i]) > peak ? abs(voice[v].loop[i]) : peak;
+    for (int i = voice[v].bytes - 600; i < voice[v].bytes; ++i) tail |= voice[v].loop[i];
+    CHECK(peak > 64);
+    CHECK_EQ(tail, 0);
+    const int8_t *loop = voice[v].loop;
+    int fields = 1, bytes = voice[v].bytes;
+    for (;;) {                                  /* the keys held: its whole sample */
+        fm_field(opl, keyon, 0, voice);
+        if (fm_voiced(voice, FM_DRUMS) < 0) {
+            for (int i = 0; i < FM_VOICES; ++i) CHECK(voice[i].channel != FM_DRUMS);   /* no voice held */
+            break;
+        }
+        CHECK(!voice[fm_voiced(voice, FM_DRUMS)].restart && voice[fm_voiced(voice, FM_DRUMS)].loop == loop);
+        CHECK(++fields < 200);
+    }
+    CHECK(fields * 331 >= bytes - 666 - 3 * 331 && fields * 331 < bytes);   /* silent before Paula wraps */
+    opl[0xbd] = 0x20;
+
+    fm_strike(opl, keyon, 0x01);
+    fm_field(opl, keyon, 0, voice);
+    v = fm_voiced(voice, FM_DRUMS);
+    CHECK(v >= 0 && voice[v].restart);
+    loop = voice[v].loop;
+    uint8_t loud = voice[v].volume;
+    uint32_t renders = fm_renders;
+    opl[0xbd] = 0x20;
+    fm_field(opl, keyon, 0, voice);
+    opl[0x40 + 0x11] = 0x10;                    /* 12 dB down: 6 dB under a channel's full level */
+    fm_strike(opl, keyon, 0x01);
+    fm_field(opl, keyon, 0, voice);
+    v = fm_voiced(voice, FM_DRUMS);
+    CHECK(v >= 0 && voice[v].restart && voice[v].loop == loop);
+    CHECK_EQ(fm_renders, renders);
+    CHECK(voice[v].volume < loud && voice[v].volume > loud / 3);
+
+    memset(opl, 0, sizeof opl);
+    memset(keyon, 0, sizeof keyon);
+    fm_init(calloc(1, FM_POOL_BYTES), FM_POOL_BYTES);
+    fm_note(opl, keyon, 0, 0x44, 0x10);
+    fm_note(opl, keyon, 1, 0x60, 0x10);
+    fm_note(opl, keyon, 2, 0x80, 0x10);
+    fm_drum_kit(opl);
+    fm_strike(opl, keyon, 0x1f);
+    fm_field(opl, keyon, 0, voice);
+    CHECK(fm_voiced(voice, 0) >= 0 && fm_voiced(voice, 1) >= 0 && fm_voiced(voice, 2) >= 0);
+    CHECK(fm_voiced(voice, FM_DRUMS) >= 0);
+
+    /* a sustained hi-hat held: its sample ends at its longest, the voice silent before Paula wraps */
+    memset(opl, 0, sizeof opl);
+    memset(keyon, 0, sizeof keyon);
+    fm_init(calloc(1, FM_POOL_BYTES), FM_POOL_BYTES);
+    fm_drum_kit(opl);
+    opl[0x20 + 0x11] = 0x21;
+    fm_strike(opl, keyon, 0x01);
+    fm_field(opl, keyon, 0, voice);
+    v = fm_voiced(voice, FM_DRUMS);
+    CHECK(v >= 0);
+    bytes = voice[v].bytes;
+    for (fields = 1; fm_voiced(voice, FM_DRUMS) >= 0 && fields < 200; ++fields) fm_field(opl, keyon, 0, voice);
+    CHECK(fields * 331 < bytes + 331);
+
+    /* drums that lost their voice to a louder note do not come back in mid-sample */
+    memset(opl, 0, sizeof opl);
+    memset(keyon, 0, sizeof keyon);
+    fm_init(calloc(1, FM_POOL_BYTES), FM_POOL_BYTES);
+    fm_note(opl, keyon, 0, 0x44, 0x08);
+    fm_note(opl, keyon, 1, 0x60, 0x08);
+    fm_note(opl, keyon, 2, 0x80, 0x08);
+    fm_drum_kit(opl);
+    opl[0x40 + 0x11] = 0x18;                    /* the hi-hat 12 dB under the notes */
+    fm_strike(opl, keyon, 0x01);
+    fm_field(opl, keyon, 0, voice);
+    CHECK(fm_voiced(voice, FM_DRUMS) >= 0);
+    fm_note(opl, keyon, 3, 0xa0, 0x08);
+    fm_field(opl, keyon, 0, voice);
+    CHECK(fm_voiced(voice, FM_DRUMS) < 0 && fm_voiced(voice, 3) >= 0);
+    opl[0xb3] = 0x11;                           /* that note off: released at once */
+    for (int f = 0; f < 4; ++f) {
+        fm_field(opl, keyon, 0, voice);
+        CHECK(fm_voiced(voice, FM_DRUMS) < 0);
+    }
+
+    memset(opl, 0, sizeof opl);
+    memset(keyon, 0, sizeof keyon);
+    fm_init(calloc(1, FM_POOL_BYTES), FM_POOL_BYTES);
+    fm_drum_kit(opl);
+    fm_strike(opl, keyon, 0x11);
+    opl[0xbd] = 0x11;                           /* rhythm mode off */
+    fm_field(opl, keyon, 0, voice);
+    CHECK(fm_voiced(voice, FM_DRUMS) < 0);
+    puts("fmdrums: drums struck together one sample on one voice, played once, a softer strike its sample quieter");
 }
 
 /* audio/fm_onset.c: n ticks, deliveries advanced by `step` at each (0: held), the voices
@@ -1355,8 +1500,8 @@ static void onset_ticks(int n, uint32_t step, uint16_t *started)
 static void test_fmonset(void)
 {
     struct fm_voice v[FM_VOICES];
-    uint8_t keyon[9] = {0};
-    uint32_t at[9] = {0};
+    uint8_t keyon[FM_KEYS] = {0};
+    uint32_t at[FM_SOURCES] = {0};
     uint16_t started = 0;
     memset(v, 0, sizeof v);
     for (int i = 0; i < FM_VOICES; ++i) v[i].channel = -1;
@@ -2149,7 +2294,7 @@ static const struct { const char *name; void (*run)(void); } tests[] = {
     {"gameport", test_gameport}, {"opl", test_opl}, {"dac", test_dac},
     {"chained", test_chained}, {"frame", test_frame}, {"files", test_files}, {"memory", test_memory},
     {"int20", test_int20}, {"fmfx", test_fmfx}, {"filebuf", test_filebuf}, {"palrows", test_palrows},
-    {"fmloops", test_fmloops}, {"fmvoices", test_fmvoices}, {"fmfeedback", test_fmfeedback}, {"fmpeak", test_fmpeak}, {"fmonset", test_fmonset}, {"cursor", test_cursor},
+    {"fmloops", test_fmloops}, {"fmvoices", test_fmvoices}, {"fmfeedback", test_fmfeedback}, {"fmpeak", test_fmpeak}, {"fmdrums", test_fmdrums}, {"fmonset", test_fmonset}, {"cursor", test_cursor},
 #if !RT_EMS_GUARDS && !RT_EMS_MERGED_ALIASES
     {"guestcall", test_guestcall},
 #endif

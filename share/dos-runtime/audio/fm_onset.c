@@ -5,7 +5,7 @@ static uint32_t entry[FM_ONSET_RING];   /* rt_irq0_runs at each tick's entry, by
 static uint32_t now;                    /* ticks entered */
 static uint32_t target[FM_VOICES];
 static int8_t armed_channel[FM_VOICES];
-static uint8_t armed_fields[FM_VOICES], last_keyon[9], delay, timeout;
+static uint8_t armed_fields[FM_VOICES], last_keyon[FM_SOURCES], delay, timeout;
 static volatile uint16_t armed;
 struct fm_onset_stats fm_onset_stats;
 
@@ -19,7 +19,7 @@ void fm_onset_init(uint8_t d, uint8_t t)
         armed_channel[i] = -1;
         armed_fields[i] = 0;
     }
-    for (i = 0; i < 9; ++i) {
+    for (i = 0; i < FM_SOURCES; ++i) {
         last_keyon[i] = 0;
     }
     fm_onset_stats.on_tick = fm_onset_stats.late = fm_onset_stats.timeouts = fm_onset_stats.tick_late = 0;
@@ -76,7 +76,7 @@ void fm_onset_field(struct fm_voice *v, const uint8_t *keyon, const uint32_t *ke
             int found = 0;
             uint32_t t;
             a &= (uint16_t)~bit;
-            if (!delay || ch < 0 || ch >= 9 || keyon[ch] == last_keyon[ch]) {
+            if (!delay || ch < 0 || ch >= FM_SOURCES || keyon[ch] == last_keyon[ch]) {
                 continue;           /* no key-on edge: at the vertical blank */
             }
             t = key_tick(keyon_at[ch], &found) + delay;
@@ -95,7 +95,7 @@ void fm_onset_field(struct fm_voice *v, const uint8_t *keyon, const uint32_t *ke
         }
     }
     armed = a;
-    for (c = 0; c < 9; ++c) {
+    for (c = 0; c < FM_SOURCES; ++c) {
         last_keyon[c] = keyon[c];
     }
 }

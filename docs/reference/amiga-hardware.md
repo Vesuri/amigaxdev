@@ -619,6 +619,19 @@ re-inserts the system copper list after every `WaitTOF`.
   - play a key-on's field of an instant attack at the note's peak: its loudest stretch came
     between the key-on and the field, and a fast decay (a drum: 6 dB a field) has lost it by the
     field's middle, which played drum hits 6 dB too quiet;
+  - rhythm mode (BDh bit 5; the drums keyed by BDh bits 0-4, counted at the write like a
+    channel's key-on, since a driver clears and sets a bit within one tick): render each drum
+    once, alone and at its peak, as a one-shot sample at the chip's rate / 3 (Nuked's rhythm
+    operators: the hi-hat, snare and top cymbal phases from the hi-hat's and cymbal's phase bits
+    and the noise LFSR, the bass drum channel 6's pair, each output twice a channel's), keyed by
+    its patch without its level; the drums struck in one field play as those samples mixed at
+    their levels, on one voice, with the level in Paula's volume. Drum patches rarely change
+    while their levels change on almost every strike, and drums mostly strike together (bass
+    drum and hi-hat), so one voice carries the kit and cannot spread over the melody's voices.
+    Keep the single drums' samples (they cost a full render, a mix a few milliseconds) within
+    half the pool; follow an early key-off with the volume; silence the voice before Paula would
+    wrap (silent samples after the sound, the end counted in fields); and never bring back drums
+    that lost their voice in mid-sample;
   - the oracle is Nuked OPL on the host, rendering the same register log: level within 3 dB
     and pitch within 10 cents. Measure pitch on an oracle chip that is stationary but plays
     the same frequency: vibrato bits cleared and the operators' decay held (60h-75h low

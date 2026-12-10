@@ -486,11 +486,13 @@ extern volatile uint32_t rt_irq0_runs, rt_irq0_bios;  /* machine.c: IRQ0 deliver
 extern uint32_t rt_pit_divisor;    /* channel 0 reload, 1..65536 */
 extern uint8_t rt_opl[256];         /* AdLib registers as written (rt_entry.s rt_out8) */
 extern uint8_t rt_opl_index;
-extern uint8_t rt_opl_keyon[9];     /* per channel: key-on edges, wrapping (FM re-hoster) */
-/* Per channel: rt_irq0_runs at its last key-on edge (rt_entry.s), the guest timer tick a
- * platform can place the restart at within the next field (a timer faster than the field
- * keeps its rhythm); not in the snapshot. */
-extern uint32_t rt_opl_keyon_at[9];
+/* Key-on edges, wrapping (the FM re-hoster's FM_KEYS counts): 0-8 per channel; in rhythm mode
+ * 9 any drum's, 10 + b drum bit b's (BDh bits 0-4 rising) */
+extern uint8_t rt_opl_keyon[15];
+/* Per channel, and 9 the drums: rt_irq0_runs at its last key-on edge (rt_entry.s), the guest
+ * timer tick a platform can place the restart at within the next field (a timer faster than the
+ * field keeps its rhythm); not in the snapshot. */
+extern uint32_t rt_opl_keyon_at[10];
 #if RT_OPL_CAPTURE
 /* The port's effect capture (RT_OPL_CAPTURE): while rt_sfx_capturing, rt_out8 passes each OPL
  * data write to rt_sfx_write (index register, value) instead of the register file. */

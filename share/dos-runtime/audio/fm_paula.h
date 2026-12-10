@@ -27,15 +27,24 @@ struct fm_voice {
     uint16_t period;
     uint8_t volume;         /* 0..64 */
     uint8_t restart;        /* key-on or new channel: start from the first sample */
-    int8_t channel;         /* OPL channel, -1 none */
+    int8_t channel;         /* source: OPL channel, FM_DRUMS the rhythm drums, -1 none */
 };
+
+/* Key-on counts, wrapping (fm_field's keyon, runtime.h rt_opl_keyon): 0-8 the channels' key-on
+ * edges (B0-B8 bit 5 rising); in rhythm mode (BDh bit 5) FM_DRUMS any drum's (a BDh bit 0-4
+ * rising) and FM_DRUMS + 1 + b drum bit b's (hi-hat, top cymbal, tom, snare, bass drum).
+ * Sources 0-8 are the channels, FM_DRUMS the rhythm drums: a voice's channel. */
+#define FM_DRUMS 9
+#define FM_SOURCES 10
+#define FM_KEYS 15
 
 /* Set before fm_init and tfh_init: 1 for NTSC fields and Paula clock, 0 (default) PAL. */
 extern uint8_t fm_ntsc;
 /* Loop storage (Chip RAM on the Amiga): `bytes` a multiple of 4 pages. */
 void fm_init(int8_t *pool, uint32_t bytes);
-/* One field: `opl` the 256 register bytes, `keyon` per channel a count of
- * key-on edges (B0-B8 bit 5 rising), wrapping. mute_mask: bits 0-8 exclude
+/* One field: `opl` the 256 register bytes, `keyon` the FM_KEYS key-on counts. In rhythm mode
+ * the drums keyed in one field are one sample, played once on one voice (channel FM_DRUMS,
+ * muted with any of channels 6-8). mute_mask: bits 0-8 exclude
  * OPL channels owned by samples from every voice (envelopes still advance),
  * FM_RESERVE(v) leaves Paula voice v to a sample (voice[v] silent); with FM_RESERVE_SLOTS
  * (port.h) a muted channel of 3v..3v+2 does that for voice v < 3 instead. Fills

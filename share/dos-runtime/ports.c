@@ -55,8 +55,8 @@ RT_ALIGNED uint32_t rt_pit_divisor = 0x10000;
  * writes. */
 uint8_t rt_opl_index;
 RT_ALIGNED uint8_t rt_opl[256];
-uint8_t rt_opl_keyon[9];
-RT_ALIGNED uint32_t rt_opl_keyon_at[9];
+uint8_t rt_opl_keyon[15];
+RT_ALIGNED uint32_t rt_opl_keyon_at[10];
 
 #if RT_DEV_OPL_TIMERS
 /* The OPL2 timers as the status port (RT_OPL_BASE) shows them, DOSBox-X's (adlib.cpp
@@ -900,7 +900,7 @@ int rt_ports_fields(rt_field_fn *f, void *ctx, int saving)
     f(ctx, "ports.pit_divisor", &rt_pit_divisor, sizeof rt_pit_divisor);
     f(ctx, "ports.opl_index", &rt_opl_index, sizeof rt_opl_index);
     f(ctx, "ports.opl", rt_opl, sizeof rt_opl);
-    f(ctx, "ports.opl_keyon", rt_opl_keyon, sizeof rt_opl_keyon);
+    f(ctx, "ports.opl_keyon", rt_opl_keyon, 9);     /* the channels'; the snapshot's layout */
 #if RT_DEV_OPL_TIMERS
     f(ctx, "ports.opl_enabled", opl_enabled, sizeof opl_enabled);
     f(ctx, "ports.opl_masked", opl_masked, sizeof opl_masked);

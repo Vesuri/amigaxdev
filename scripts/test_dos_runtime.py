@@ -52,6 +52,10 @@ no VGA registers), runs:
   without feedback reuses its loop at a new period.
 - fmpeak: audio/fm_paula.c plays a key-on field of an instant attack at the note's peak, the
   next field at its middle.
+- fmdrums: audio/fm_paula.c's rhythm mode: drums struck in one field play as one sample on one
+  voice (channel FM_DRUMS), once, without restarts while it plays; a drum struck at another
+  level reuses its sample at a lower volume; five drums beside three notes take one voice;
+  without rhythm mode no drums.
 - fmonset: audio/fm_onset.c starts a key-on restart its delay after the tick its delivery ran
   in (held deliveries included), leaves one without an edge or past its tick to the vertical
   blank, disarms a voice that changes channel, re-arms one on a second key-on and starts one
@@ -126,7 +130,7 @@ CC = os.environ.get("CC", "cc")
 CFLAGS = ["-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror"]
 JOBS = max(1, int(os.environ.get("AMIGA_JOBS") or (os.cpu_count() or 2) // 2))
 TESTS = ("exec", "pit", "irq0", "kbc", "gameport", "opl", "dac", "chained", "frame", "files",
-         "memory", "int20", "fmfx", "filebuf", "palrows", "fmloops", "fmvoices", "fmfeedback", "fmpeak", "fmonset", "cursor", "guestcall", "biostick")
+         "memory", "int20", "fmfx", "filebuf", "palrows", "fmloops", "fmvoices", "fmfeedback", "fmpeak", "fmdrums", "fmonset", "cursor", "guestcall", "biostick")
 # Run in a second build, the example with the EGA version's options (EGA below).
 TESTS_EGA = ("ega", "egamouse", "patch")
 # Run in a third build, the example with the DSP's base model (DSP below).
@@ -224,12 +228,17 @@ PLANTS = [
     ("audio/fm_paula.c", "    bucket[bucket_of(key)] = (int8_t)slot;\n", "", "fmloops"),
     ("audio/fm_paula.c", "if (lo && (hi - lo) * UNISON_DIV <= lo) lead[d] = c;", "if (lo && (hi - lo) * UNISON_DIV < lo / 1024) lead[d] = c;", "fmvoices"),
     ("audio/fm_paula.c", "r = (opl[0xb0 + d] & 0x20) && !newkey[d] ? 3 : r > 1 ? r : 1;", "r = r > 1 ? r : 1;", "fmvoices"),
-    ("audio/fm_paula.c", "            choice[i] = choose_channel(score, 0, 8);",
+    ("audio/fm_paula.c", "            choice[i] = choose_channel(score, 0, FM_SOURCES - 1);",
      "            choice[i] = choose_channel(score, (uint8_t)(i < 3 ? 3 * i : 0), (uint8_t)(i < 3 ? 3 * i + 2 : 8));", "fmvoices"),
     ("audio/fm_paula.c", "        key |= (uint64_t)rate8(period, lg) << RATE8;\n", "        (void)rate8;\n", "fmfeedback"),
     ("audio/fm_paula.c", "    if (fb && r8) {", "    if (fb && r8 && 0) {", "fmfeedback"),
     ("audio/fm_paula.c", "                o.rout = 0;\n            }", "            }", "fmpeak"),
-    ("audio/fm_onset.c", "ch >= 9 || keyon[ch] == last_keyon[ch]) {", "ch >= 9) {", "fmonset"),
+    ("audio/fm_paula.c", "        if (c > FM_DRUMS && keyon[c] != last_keyon[c]) struck |=", "        if (0 && keyon[c] != last_keyon[c]) struck |=", "fmdrums"),
+    ("audio/fm_paula.c", "            if (r == 1 && o == drum_op[b]) v = 0;          /* its level is the volume's */\n", "", "fmdrums"),
+    ("audio/fm_paula.c", "    if (drum.fields && !--drum.fields) drum.mask = 0;", "    if (drum.fields && !--drum.fields) ++drum.fields;", "fmdrums"),
+    ("audio/fm_paula.c", "        for (i = 0; i < FM_VOICES; ++i) {\n            if (voice_ch[i] == FM_DRUMS) att[FM_DRUMS] = a;\n        }", "        att[FM_DRUMS] = a;", "fmdrums"),
+    ("audio/fm_paula.c", "            if (i < drum_srclen[k]) sum += drum_src[k][i] * (int32_t)drum_gain[k];", "            if (i < drum_srclen[k] && !k) sum += drum_src[k][i] * (int32_t)drum_gain[k];", "fmdrums"),
+    ("audio/fm_onset.c", "ch >= FM_SOURCES || keyon[ch] == last_keyon[ch]) {", "ch >= 9) {", "fmonset"),
     ("audio/fm_onset.c", "        if (!v[c].loop || ch != armed_channel[c]) {", "        if (!v[c].loop) {", "fmonset"),
     ("audio/fm_onset.c", "            t = key_tick(keyon_at[ch], &found) + delay;", "            t = key_tick(keyon_at[ch], &found) + delay;\n            t = keyon_at[ch] - 1 + delay;", "fmonset"),
     ("audio/fm_onset.c", "            if (found && (int32_t)(t - now) > 0) {", "            if (found) {", "fmonset"),

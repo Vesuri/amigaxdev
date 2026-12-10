@@ -156,7 +156,7 @@ struct entry {
 };
 
 FM_ALIGNED static struct op ops[18];
-static uint8_t last_keyon[9];
+static uint8_t last_keyon[FM_KEYS];
 FM_ALIGNED static int8_t voice_ch[FM_VOICES] = {-1, -1, -1, -1};
 FM_ALIGNED static int8_t *pool;
 static uint16_t pool_pages;
@@ -472,6 +472,179 @@ static uint16_t rate8(uint32_t period, uint8_t lg)
     return (uint16_t)(r < RATE8_MIN ? RATE8_MIN : r > RATE8_MAX ? RATE8_MAX : r);
 }
 
+/* Rhythm mode's drums (BDh bit 5): the drums struck in one field are one sample, played once.
+ * Each drum renders alone on first use, at its peak (its total level only sets the volume), at
+ * the chip's rate / 3 (three chip samples a sample, averaged), its key a hash of its patch (bit
+ * 63 set: a loop's never is), cached with the loops; drums struck together are their samples
+ * mixed at their levels, cached the same way. The operators as Nuked's: the bass drum channel
+ * 6's pair (connection 1: the carrier alone), the hi-hat channel 7's modulator, the snare its
+ * carrier, the tom channel 8's modulator, the top cymbal its carrier; the hi-hat, snare and
+ * cymbal phases from the hi-hat's and cymbal's phase bits and the noise LFSR; each output twice
+ * a channel's. */
+#define DRUM_CHUNK 32               /* samples an envelope step */
+#define DRUM_MAX 8192               /* samples at most: 0.49 s */
+#define DRUM_END 213                /* 40 dB under its peak: the 8-bit step's */
+#define DRUM_PIN 500                /* fields a drum's sample stays after its use, within half the pool */
+#define DRUM_PAD 666                /* silent samples after: two fields, its end before Paula wraps */
+#define DRUM_SPF_PAL 331            /* samples a field, rounded down */
+#define DRUM_SPF_NTSC 277
+#define DRUM_BD 0x10
+#define DRUM_DT(hz) ((uint32_t)(DRUM_CHUNK * 256.0 * 65536.0 * (hz) / (49716.0 / 3) + 0.5))
+/* per drum bit (hi-hat, top cymbal, tom, snare, bass drum) its output operator, ops[] */
+static const uint8_t drum_op[5] = {14, 17, 16, 15, 13};
+/* per operator 12-17 the drum bit keying it */
+static const uint8_t drum_bit[6] = {4, 4, 0, 3, 2, 1};
+/* what the render callback makes: a drum alone (drum_one < 5) from drum_opl, else drum_n
+ * samples mixed at their gains (1.15) */
+FM_ALIGNED static const uint8_t *drum_opl;
+static uint8_t drum_one, drum_n;
+FM_ALIGNED static const int8_t *drum_src[5];
+static uint16_t drum_srclen[5], drum_gain[5];
+static uint16_t drum_period, drum_spf;
+FM_ALIGNED static uint32_t drum_dt;         /* envelope per DRUM_CHUNK samples: 1/256 field, 16.16 */
+
+/* The playing drums (source FM_DRUMS): struck in the field `hit` is set, voiced then or never. */
+struct drum {
+    uint8_t mask;                   /* its drums, 0 none */
+    uint8_t hit;                    /* struck this field */
+    uint8_t fields;                 /* fields its sample still plays, 0 none */
+    uint16_t att;                   /* its peak's attenuation (two outputs a drum, summed) */
+    uint16_t base;                  /* its loudest output's level at the strike (no envelope) */
+    uint16_t vol;                   /* the volume's attenuation this field */
+    uint16_t rel[5];                /* per drum its level under the loudest's */
+    uint16_t bytes;
+    int16_t slot;
+    struct op shadow[6];            /* operators 12-17 as if held since the strike */
+};
+FM_ALIGNED static struct drum drum;
+FM_ALIGNED static uint16_t drum_bytes[CACHE];
+
+static uint8_t op_ch(uint8_t o) { return o >> 1; }
+static uint8_t op_reg(uint8_t o) { return (uint8_t)(op_off[o >> 1] + 3 * (o & 1)); }
+static uint8_t op_ks(const uint8_t *opl, uint8_t o)
+{
+    uint8_t c = op_ch(o), b0 = opl[0xb0 + c];
+    uint8_t ksv = (uint8_t)(((b0 >> 2) & 7) << 1 | ((opl[0xa0 + c] | (b0 & 3) << 8) >> 9 & 1));
+    return (opl[0x20 + op_reg(o)] & 0x10) ? ksv : ksv >> 2;
+}
+/* An operator's attenuation from state o: envelope, total level, key scale. */
+static uint16_t op_level(const struct op *o, const uint8_t *opl, uint8_t n)
+{
+    uint8_t c = op_ch(n), b0 = opl[0xb0 + c];
+    return op_att(o, opl, op_reg(n), (uint16_t)(opl[0xa0 + c] | (b0 & 3) << 8), (b0 >> 2) & 7);
+}
+static uint32_t op_inc(const uint8_t *opl, uint8_t n)
+{
+    uint8_t c = op_ch(n), b0 = opl[0xb0 + c];
+    uint32_t base = ((uint32_t)(opl[0xa0 + c] | (b0 & 3) << 8) << ((b0 >> 2) & 7)) >> 1;
+    return (base * mt[opl[0x20 + op_reg(n)] & 15]) >> 1;
+}
+static uint8_t op_wf(const uint8_t *opl, uint8_t n)
+{
+    return (opl[1] & 0x20) ? opl[0xe0 + op_reg(n)] & 3 : 0;
+}
+static inline __attribute__((always_inline)) int16_t op_out(uint8_t wf, uint16_t phase, uint16_t a)
+{
+    uint16_t w = wave[wf][phase & 0x3ff];
+    return (int16_t)(linear_exp[(w & 0x7fff) + (a << 3)] ^ (uint16_t)((int16_t)w >> 15));
+}
+
+/* Drum b alone (bit b of BDh) at its peak, rendered into dst (dst 0: its length alone): `len`
+ * samples at most, then silent ones to `bytes`; returns its length. The envelope as held from
+ * the key-on, a step per DRUM_CHUNK samples; it ends DRUM_END under its peak, or at DRUM_MAX. */
+static uint16_t drum_render(int8_t *dst, uint16_t len_max, uint16_t bytes, uint8_t b)
+{
+    const uint8_t *opl = drum_opl;
+    struct op o, om;
+    uint8_t on = drum_op[b], wf = op_wf(opl, on), wfm = op_wf(opl, 12), fb = (opl[0xc6] >> 1) & 7;
+    uint8_t cnt = opl[0xc6] & 1, k, tc3 = 0, tc5 = 0, bd = b == 4, noisy = b == 0 || b == 1 || b == 3;
+    uint16_t len, i, a, am = 0, lm;
+    uint32_t inc = op_inc(opl, on), ihh = op_inc(opl, 14), itc = op_inc(opl, 17), im = op_inc(opl, 12);
+    uint32_t ph = 0, phh = 0, ptc = 0, pm = 0, dacc = 0, noise = 1;
+    int32_t scale = (int32_t)((127u << 16) / (3u * linear_exp[0]));
+    int16_t p1 = 0, p2 = 0;
+    o.rout = om.rout = 0x1ffu << 8;
+    o.acc = om.acc = 0;
+    o.gen = om.gen = ATTACK;
+    eg_advance(&o, opl, op_reg(on), op_ks(opl, on), 0);     /* an instant attack */
+    eg_advance(&om, opl, 0x10, op_ks(opl, 12), 0);
+    {
+        struct op z = om;
+        z.rout = 0;
+        lm = bd ? op_level(&z, opl, 12) : 0;                /* the modulator's level without its envelope */
+    }
+    for (len = 0; len < DRUM_MAX && len < len_max; len = (uint16_t)(len + DRUM_CHUNK)) {
+        a = (uint16_t)(o.rout >> 8);
+        if (a >= DRUM_END) break;
+        if (bd) {
+            am = (uint16_t)(lm + (om.rout >> 8));
+            if (am > 0x1ff) am = 0x1ff;
+        }
+        if (dst) {
+            for (i = 0; i < DRUM_CHUNK; ++i) {
+                int32_t sum = 0;
+                for (k = 0; k < 3; ++k) {
+                    if (noisy) {
+                        /* Nuked's noise: 36 LFSR steps a sample, the hi-hat reading bit 13, the snare 16 */
+                        uint32_t s = noise, f0 = (s ^ (s >> 14)) & 0x1ffu, f9 = ((s >> 9) ^ f0) & 0x1ffu;
+                        uint32_t f18 = ((s >> 18) ^ f9) & 0x1fu, f23 = f0 ^ ((f9 >> 5) | (f18 << 4));
+                        uint16_t hh = (uint16_t)(phh >> 9), tc = (uint16_t)(ptc >> 9);
+                        uint8_t b2 = hh >> 2 & 1, b3 = hh >> 3 & 1, b7 = hh >> 7 & 1, b8 = hh >> 8 & 1, x;
+                        noise = ((f9 >> 4) & 0x1fu) | (f18 << 5) | (f23 << 10) | (((f9 ^ f23) & 0x0fu) << 19);
+                        if (b == 0) {           /* hi-hat: the cymbal's bits of the sample before */
+                            x = (uint8_t)((b2 ^ b7) | (b3 ^ tc5) | (tc3 ^ tc5));
+                            sum += op_out(wf, (uint16_t)(x << 9 | ((x ^ (s >> 13 & 1)) ? 0xd0 : 0x34)), a);
+                        } else if (b == 3) {
+                            sum += op_out(wf, (uint16_t)(b8 << 9 | (b8 ^ (s >> 16 & 1)) << 8), a);
+                        }
+                        tc3 = tc >> 3 & 1;
+                        tc5 = tc >> 5 & 1;
+                        if (b == 1) {
+                            x = (uint8_t)((b2 ^ b7) | (b3 ^ tc5) | (tc3 ^ tc5));
+                            sum += op_out(wf, (uint16_t)(x << 9 | 0x80), a);
+                        }
+                        phh += ihh;
+                        ptc += itc;
+                    } else if (bd) {
+                        int16_t mo = op_out(wfm, (uint16_t)((pm >> 9) + (fb ? (p1 + p2) >> (9 - fb) : 0)), am);
+                        p2 = p1;
+                        p1 = mo;
+                        sum += op_out(wf, (uint16_t)((ph >> 9) + (cnt ? 0 : mo)), a);
+                        pm += im;
+                        ph += inc;
+                    } else {
+                        sum += op_out(wf, (uint16_t)(ph >> 9), a);
+                        ph += inc;
+                    }
+                }
+                *dst++ = (int8_t)((sum * scale) >> 16);
+            }
+        }
+        dacc += drum_dt;
+        eg_advance(&o, opl, op_reg(on), op_ks(opl, on), dacc >> 16);
+        if (bd) eg_advance(&om, opl, 0x10, op_ks(opl, 12), dacc >> 16);
+        dacc &= 0xffff;
+    }
+    if (dst) {
+        for (i = len; i < bytes; ++i) *dst++ = 0;
+    }
+    return len;
+}
+
+/* Drum samples struck together: mixed at their gains, silent past each one's end. */
+static void drum_mix(int8_t *dst, uint16_t bytes)
+{
+    uint16_t i;
+    uint8_t k;
+    for (i = 0; i < bytes; ++i) {
+        int32_t sum = 1 << 14;
+        for (k = 0; k < drum_n; ++k) {
+            if (i < drum_srclen[k]) sum += drum_src[k][i] * (int32_t)drum_gain[k];
+        }
+        dst[i] = (int8_t)(sum >> 15);
+    }
+}
+
 /* Render key fields: wf_c 0-1, wf_m 2-3, mult_c 4-7, mult_m 8-11, fb 12-14,
  * cnt 15, modulator level 16-24 (0.1875 dB units), log2 samples per period 25-28;
  * an additive loop's relative levels 32-49 (ADD_MOD, ADD_CAR).
@@ -490,6 +663,11 @@ static __attribute__((noinline)) void render(int8_t *dst, uint64_t key, uint16_t
     /* Keep synthesis phase across timbre changes; do not rotate each loop. */
     uint16_t r8 = (uint16_t)((key >> RATE8) & 0xff);
     ++fm_renders;
+    if (key >> 63) {
+        if (drum_one < 5) drum_render(dst, DRUM_MAX, bytes, drum_one);
+        else drum_mix(dst, bytes);
+        return;
+    }
     if (fb && r8) {
         uint16_t mo = (uint16_t)((key >> ADD_MOD) & 511), co = (uint16_t)((key >> ADD_CAR) & 511);
         render_chip_rate(dst, bytes, wm, lm, cw, linear_exp + ((uint32_t)mo << 3), wave[wfc],
@@ -512,6 +690,9 @@ void fm_init(int8_t *p, uint32_t bytes)
     rate_field = fm_ntsc ? RATE_FIELD_NTSC : RATE_FIELD_PAL;
     period_num = fm_ntsc ? PERIOD_NUM_NTSC : PERIOD_NUM_PAL;
     rate_k = fm_ntsc ? RATE_K_NTSC : RATE_K_PAL;
+    drum_period = (uint16_t)((3 * period_num + (1u << 20)) >> 21);
+    drum_spf = fm_ntsc ? DRUM_SPF_NTSC : DRUM_SPF_PAL;
+    drum_dt = fm_ntsc ? DRUM_DT(59.826) : DRUM_DT(FM_FIELD_HZ);
     build_steps();
     build_wave();
     pool = p;
@@ -524,7 +705,8 @@ void fm_init(int8_t *p, uint32_t bytes)
     }
     for (first_free = 0; first_free < pool_pages && page_used[first_free]; ++first_free) {
     }
-    for (i = 0; i < 9; ++i) last_keyon[i] = 0;
+    for (i = 0; i < FM_KEYS; ++i) last_keyon[i] = 0;
+    drum.mask = drum.fields = drum.hit = 0;
     fm_renders = 0;
     for (i = 0; i < 18; ++i) {
         ops[i].rout = 0x1ffu << 8;
@@ -805,6 +987,142 @@ static void voice_cmd(struct fm_voice *v, uint8_t i, const uint8_t *opl, int8_t 
     v->volume = v->loop ? voltab[att] : 0;
 }
 
+static uint32_t fnv(uint32_t h, uint8_t v) { return (h ^ v) * 16777619u; }
+
+/* Drums `m` struck now: drum.rel, drum.att and drum.base. */
+static void drum_strike(const uint8_t *opl, uint8_t m)
+{
+    struct op z;
+    uint16_t lo = 0x1ff;
+    uint32_t p = 0;
+    uint8_t b;
+    z.rout = 0;
+    z.gen = ATTACK;
+    for (b = 0; b < 5; ++b) {
+        if (!(m >> b & 1)) continue;
+        drum.rel[b] = op_level(&z, opl, drum_op[b]);
+        if (drum.rel[b] > 0x1ff) drum.rel[b] = 0x1ff;
+        if (drum.rel[b] < lo) lo = drum.rel[b];
+        p += 2u * linear_exp[drum.rel[b] << 3];
+    }
+    for (b = 0; b < 5; ++b) {
+        if (m >> b & 1) drum.rel[b] = (uint16_t)(drum.rel[b] - lo);
+    }
+    for (drum.att = 0; p < linear_exp[(uint16_t)drum.att << 3] && drum.att < 0x1ff; ++drum.att) {
+    }
+    drum.base = lo;
+    drum.mask = m;
+}
+
+/* Drum b's sample (rendered if not cached), its slot; -1 none. */
+static int16_t drum_sample(const uint8_t *opl, uint8_t b)
+{
+    static const uint8_t regs[5] = {0x20, 0x40, 0x60, 0x80, 0xe0};
+    uint32_t h1 = 2166136261u, h2 = 0x6b43a9b5u;
+    uint8_t ops_of[3], n = 0, k, r;
+    uint64_t key;
+    int16_t slot;
+    uint16_t len;
+    /* its output operator; the bass drum's modulator; the phases a hi-hat, cymbal or snare
+     * reads (their multipliers and channels alone) */
+    ops_of[n++] = drum_op[b];
+    if (b == 4) ops_of[n++] = 12;
+    if (b == 0 || b == 3) ops_of[n++] = b == 0 ? 17 : 14;
+    if (b == 1) ops_of[n++] = 14;
+    if (b == 0) ops_of[n++] = 17;
+    h1 = fnv(h1, b);
+    for (k = 0; k < n; ++k) {
+        uint8_t o = ops_of[k], c = op_ch(o), phase = o != drum_op[b] && o != 12;
+        for (r = 0; r < 5; ++r) {
+            uint8_t v = opl[regs[r] + op_reg(o)];
+            if (r == 1 && o == drum_op[b]) v = 0;          /* its level is the volume's */
+            if (r == 4 && !(opl[1] & 0x20)) v = 0;
+            if (phase) v = r ? 0 : v & 15;
+            h1 = fnv(h1, v);
+            h2 = fnv(h2, (uint8_t)(v ^ o));
+        }
+        h1 = fnv(fnv(h1, opl[0xa0 + c]), opl[0xb0 + c] & 0x1f);
+        h2 = fnv(fnv(h2, opl[0xb0 + c] & 0x1f), opl[0xa0 + c]);
+    }
+    if (b == 4) h1 = fnv(h1, opl[0xc6] & 0x0f);
+    key = (uint64_t)1 << 63 | (uint64_t)(h1 & 0x7fffffffu) << 32 | h2;
+    slot = loop_for(key, 0, 0);
+    if (slot < 0) {
+        drum_opl = opl;
+        len = drum_render(0, DRUM_MAX, 0, b);
+        drum_one = b;
+        slot = loop_for(key, (uint16_t)(len + DRUM_PAD), 1);
+        if (slot >= 0) drum_bytes[slot] = (uint16_t)(len + DRUM_PAD);
+    }
+    if (slot >= 0) {
+        /* kept while in use: a render costs far more than a mix */
+        uint16_t pinned = cache[slot].pages, j;
+        for (j = 0; j < CACHE; ++j) {
+            if (cache_key[j] && (int32_t)(cache_used[j] - stamp) > 0 && j != (uint16_t)slot) pinned += cache[j].pages;
+        }
+        if (pinned <= pool_pages / 2) cache_used[slot] = stamp + DRUM_PIN;
+    }
+    return slot;
+}
+
+/* Voice i plays the drums: a strike starts their sample (cached, else made), and while it
+ * plays its volume follows a key released sooner than its render held it. */
+static void drum_cmd(struct fm_voice *v, uint8_t i, const uint8_t *opl)
+{
+    memo[i].key = 0;
+    if (drum.hit) {
+        int16_t slot = -1, s[5];
+        uint8_t b, n = 0;
+        uint32_t h1 = 2166136261u, h2 = 0x2545f491u, p = 0;
+        drum.hit = 0;
+        for (b = 0; b < 5; ++b) {
+            if (!(drum.mask >> b & 1)) continue;
+            s[n] = drum_sample(opl, b);
+            if (s[n] < 0) break;
+            slot = s[n];
+            drum.rel[b] = (uint16_t)((drum.rel[b] + 2) & ~3u);   /* 0.75 dB steps */
+            p += linear_exp[drum.rel[b] << 3];
+            h1 = fnv(fnv(h1, (uint8_t)(cache_key[s[n]] >> 32)), (uint8_t)drum.rel[b]);
+            h2 = fnv(fnv(fnv(h2, (uint8_t)cache_key[s[n]]), (uint8_t)(cache_key[s[n]] >> 8)), (uint8_t)(drum.rel[b] >> 2));
+            ++n;
+        }
+        if (b < 5) {
+            slot = -1;
+        } else if (n > 1) {
+            uint64_t key = (uint64_t)1 << 63 | (uint64_t)(h1 & 0x7fffffffu) << 32 | h2;
+            slot = loop_for(key, 0, 0);
+            if (slot < 0) {
+                uint16_t bytes = 0;
+                for (n = 0, b = 0; b < 5; ++b) {
+                    if (!(drum.mask >> b & 1)) continue;
+                    drum_src[n] = pool + cache[s[n]].page * FM_POOL_PAGE;
+                    drum_srclen[n] = drum_bytes[s[n]];
+                    drum_gain[n] = (uint16_t)(((uint32_t)linear_exp[drum.rel[b] << 3] << 15) / p);
+                    if (drum_srclen[n] > bytes) bytes = drum_srclen[n];
+                    ++n;
+                }
+                drum_n = n;
+                drum_one = 5;
+                slot = loop_for(key, bytes, 1);
+                if (slot >= 0) drum_bytes[slot] = bytes;
+            }
+        }
+        drum.slot = slot;
+        drum.bytes = slot < 0 ? 0 : drum_bytes[slot];
+        drum.fields = slot < 0 ? 0 : (uint8_t)((drum.bytes - DRUM_PAD + drum_spf - 1) / drum_spf + 1);
+    }
+    if (!drum.fields || drum.slot < 0) {
+        v->loop = 0;
+        v->volume = 0;
+        return;
+    }
+    if ((int32_t)(cache_used[drum.slot] - stamp) < 0) cache_used[drum.slot] = stamp;   /* a pin kept */
+    v->loop = pool + cache[drum.slot].page * FM_POOL_PAGE;
+    v->bytes = drum.bytes;
+    v->period = drum_period;
+    v->volume = voltab[drum.vol < ATT_SILENT ? drum.vol : ATT_SILENT - 1];
+}
+
 /* Prefer a continuing note within 3 dB, independently of its physical voice. */
 static int8_t choose_channel(int16_t *score, uint8_t first, uint8_t last)
 {
@@ -826,9 +1144,9 @@ static int8_t choose_channel(int16_t *score, uint8_t first, uint8_t last)
 #endif
 void fm_field(const uint8_t *opl, const uint8_t *keyon, uint16_t mute_mask, struct fm_voice *voice)
 {
-    uint16_t att[9], opatt[9][2];
-    int16_t score[9];
-    uint8_t c, i, j, newkey[9], reserved = 0;
+    uint16_t att[FM_SOURCES], opatt[FM_SOURCES][2];
+    int16_t score[FM_SOURCES];
+    uint8_t c, i, j, newkey[FM_SOURCES], reserved = 0, rhythm = (opl[0xbd] & 0x20) != 0, struck = 0;
     int8_t choice[FM_VOICES], assigned[FM_VOICES];
 #if FM_RESERVE_SLOTS
     uint16_t taken = mute_mask;
@@ -838,14 +1156,27 @@ void fm_field(const uint8_t *opl, const uint8_t *keyon, uint16_t mute_mask, stru
     uint16_t available = 0, held = 0;
     ++stamp;
     budget = RENDER_BUDGET;
+#if FM_RESERVE_SLOTS
+    if (mute_mask & 0x1c0) taken |= 1u << FM_DRUMS;
+#else
+    if (taken & 0x1c0) taken |= 1u << FM_DRUMS;
+#endif
+    for (c = 0; c < FM_KEYS; ++c) {
+        if (c < FM_SOURCES) newkey[c] = keyon[c] != last_keyon[c];
+        if (c > FM_DRUMS && keyon[c] != last_keyon[c]) struck |= (uint8_t)(1u << (c - FM_DRUMS - 1));
+        last_keyon[c] = keyon[c];
+    }
+    if (rhythm) {
+        /* a channel 6-8 key-on keys its drums too */
+        struck |= (uint8_t)((newkey[6] ? DRUM_BD : 0) | (newkey[7] ? 0x09 : 0) | (newkey[8] ? 0x06 : 0));
+    }
     for (c = 0; c < 9; ++c) {
         uint8_t b0 = opl[0xb0 + c], block = (b0 >> 2) & 7, mo = op_off[c], k;
         uint16_t fnum = (uint16_t)(opl[0xa0 + c] | (b0 & 3) << 8);
-        uint8_t ksv = (uint8_t)(block << 1 | ((fnum >> 9) & 1));
-        newkey[c] = keyon[c] != last_keyon[c];
-        last_keyon[c] = keyon[c];
+        uint8_t ksv = (uint8_t)(block << 1 | ((fnum >> 9) & 1)), drums = rhythm && c >= 6;
         att[c] = opatt[c][0] = opatt[c][1] = 0xffff;
-        if (!newkey[c] && ops[2 * c].gen == RELEASE && ops[2 * c + 1].gen == RELEASE &&
+        if (!newkey[c] && !(drums && (struck & (c == 6 ? DRUM_BD : c == 7 ? 0x09 : 0x06))) &&
+            ops[2 * c].gen == RELEASE && ops[2 * c + 1].gen == RELEASE &&
             (ops[2 * c].rout & ops[2 * c + 1].rout) == 0x1ffu << 8) {
             continue;   /* silent until its next key-on */
         }
@@ -854,20 +1185,26 @@ void fm_field(const uint8_t *opl, const uint8_t *keyon, uint16_t mute_mask, stru
             uint8_t off = (uint8_t)(mo + 3 * k);
             uint8_t ks = (opl[0x20 + off] & 0x10) ? ksv : ksv >> 2;
             uint8_t tl = opl[0x40 + off] & 0x3f;
-            o->slope = newkey[c] ? 0 : (int8_t)(tl - o->tl);
+            uint8_t on = b0 & 0x20, edge = newkey[c];
+            if (drums) {    /* a drum's operator: its BDh bit keys it as well */
+                uint8_t bit = drum_bit[2 * c + k - 12];
+                on |= opl[0xbd] >> bit & 1;
+                edge |= struck >> bit & 1;
+            }
+            o->slope = edge ? 0 : (int8_t)(tl - o->tl);
             o->tl = tl;
             /* a key change seen now happened, on average, mid-field; a note
              * that began and ended within it gets a third each */
-            if (newkey[c]) {
-                eg_advance(o, opl, off, ks, (b0 & 0x20) ? 128 : 85);
+            if (edge) {
+                eg_advance(o, opl, off, ks, on ? 128 : 85);
                 o->gen = ATTACK;
                 o->acc = 0;
-                eg_advance(o, opl, off, ks, (b0 & 0x20) ? 128 : 85);
-                if (!(b0 & 0x20)) {
+                eg_advance(o, opl, off, ks, on ? 128 : 85);
+                if (!on) {
                     o->gen = RELEASE;
                     eg_advance(o, opl, off, ks, 86);
                 }
-            } else if (!(b0 & 0x20) && o->gen != RELEASE) {
+            } else if (!on && o->gen != RELEASE) {
                 eg_advance(o, opl, off, ks, 128);
                 o->gen = RELEASE;
                 eg_advance(o, opl, off, ks, 128);
@@ -875,6 +1212,7 @@ void fm_field(const uint8_t *opl, const uint8_t *keyon, uint16_t mute_mask, stru
                 eg_advance(o, opl, off, ks, 256);
             }
         }
+        if (drums) continue;   /* not a melodic channel */
         /* the level the coming field holds: its middle's, the game's own
          * total level ramps (at its driver's ticks) carried on */
         for (k = (opl[0xc0 + c] & 1) ? 0 : 1; k < 2; ++k) {
@@ -894,6 +1232,43 @@ void fm_field(const uint8_t *opl, const uint8_t *keyon, uint16_t mute_mask, stru
             if (a < att[c]) {
                 att[c] = a;
             }
+        }
+    }
+    /* the drums: a strike is eligible for a voice in its field, a sample then only on its voice */
+    att[FM_DRUMS] = opatt[FM_DRUMS][0] = opatt[FM_DRUMS][1] = 0xffff;
+    newkey[FM_DRUMS] = 0;
+    drum.hit = 0;
+    if (drum.fields && !--drum.fields) drum.mask = 0;
+    if (!rhythm) {
+        drum.mask = drum.fields = 0;
+    } else if (struck) {
+        drum_strike(opl, struck);
+        for (i = 0; i < 6; ++i) drum.shadow[i] = ops[12 + i];
+        drum.hit = newkey[FM_DRUMS] = 1;
+        drum.vol = att[FM_DRUMS] = drum.att;
+    } else if (drum.fields) {
+        uint16_t live = 0xffff, held_lv = 0xffff, a;
+        uint8_t b;
+        for (i = 0; i < 6; ++i) {
+            uint8_t o = (uint8_t)(12 + i);
+            eg_advance(&drum.shadow[i], opl, op_reg(o), op_ks(opl, o), 256);
+        }
+        for (b = 0; b < 5; ++b) {
+            if (!(drum.mask >> b & 1)) continue;
+            uint8_t o = drum_op[b];
+            struct op q = ops[o];
+            q.rout = eg_mid(&q, opl, op_reg(o), op_ks(opl, o));
+            a = op_level(&q, opl, o);
+            if (a < live) live = a;
+            q = drum.shadow[o - 12];
+            q.rout = eg_mid(&q, opl, op_reg(o), op_ks(opl, o));
+            a = op_level(&q, opl, o);
+            if (a < held_lv) held_lv = a;
+        }
+        drum.vol = (uint16_t)(drum.att + (live > held_lv ? live - held_lv : 0));
+        a = (uint16_t)(drum.att + (live > drum.base ? live - drum.base : 0));
+        for (i = 0; i < FM_VOICES; ++i) {
+            if (voice_ch[i] == FM_DRUMS) att[FM_DRUMS] = a;
         }
     }
     {
@@ -936,7 +1311,7 @@ void fm_field(const uint8_t *opl, const uint8_t *keyon, uint16_t mute_mask, stru
             }
         }
     }
-    for (c = 0; c < 9; ++c) {
+    for (c = 0; c < FM_SOURCES; ++c) {
         score[c] = (taken >> c & 1) || att[c] >= ATT_SILENT ? 0x7fff : (int16_t)att[c];
         if (score[c] != 0x7fff) available |= (uint16_t)(1u << c);
     }
@@ -969,7 +1344,7 @@ void fm_field(const uint8_t *opl, const uint8_t *keyon, uint16_t mute_mask, stru
     }
     for (i = 0; i < FM_VOICES; ++i) {
         if (choice[i] < 0 && !(reserved >> i & 1)) {
-            choice[i] = choose_channel(score, 0, 8);
+            choice[i] = choose_channel(score, 0, FM_SOURCES - 1);
         }
     }
     /* Keep a continuing selected note on its DMA voice, avoiding a restart
@@ -1007,8 +1382,13 @@ publish_voices:
             voice[i].volume = 0;
             continue;
         }
-        voice_cmd(&voice[i], i, opl, best, att[best], opatt[best]);
+        if (best == FM_DRUMS) {
+            drum_cmd(&voice[i], i, opl);
+        } else {
+            voice_cmd(&voice[i], i, opl, best, att[best], opatt[best]);
+        }
     }
+    if (drum.hit) drum.mask = drum.fields = drum.hit = 0;   /* a strike no voice took */
 }
 
 /* Prerendered effects: a captured effect synthesised once, directly at
