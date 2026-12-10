@@ -266,7 +266,8 @@ starts at its field's vertical blank; one past its time when it comes starts at 
 interrupt, counted late; a newer command for the voice waits for a restart still waiting, and
 the restart starts with the newest. With `fm_steps` the re-hoster's steps (`fm_voice.step`)
 play a quarter field apart, from a restart's start or a command's vertical blank (the last one
-held). Voices the platform lends to samples (its effect player, `sb_play.c`) bypass the delay:
+held). Pass `steps` 1: by ear the attacks' timbre is smoother, at about twice the loop renders
+(each field's step loops capped at 4); 0 only where a measured CPU budget can't take them. Voices the platform lends to samples (its effect player, `sb_play.c`) bypass the delay:
 their commands take effect at the next vertical blank, and the FM commands made while a voice
 was lent never play on it. The platform keeps the sample players, Chip RAM and the interrupts:
 
