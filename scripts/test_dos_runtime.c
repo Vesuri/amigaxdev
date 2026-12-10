@@ -19,6 +19,7 @@
 #include "runtime.h"
 #include "platform.h"
 #include "fm_paula.h"
+#include "fm_onset.h"
 #include "file_buffer.h"
 
 /* -- the generated program's symbols ---------------------------------------------------- */
@@ -1336,6 +1337,121 @@ static void test_fmpeak(void)
     puts("fmpeak: a fast-decaying note's key-on field at its peak, the next at its middle");
 }
 
+/* audio/fm_onset.c: n ticks, deliveries advanced by `step` at each (0: held), the voices
+ * started from the ticks or'ed into *started. */
+static uint32_t onset_runs;
+static void onset_ticks(int n, uint32_t step, uint16_t *started)
+{
+    while (n--) {
+        *started |= fm_onset_tick(onset_runs);
+        onset_runs += step;
+    }
+}
+
+/* audio/fm_onset.c: a key-on restart starts `delay` ticks after the tick its delivery ran in;
+ * no edge, or a tick already past, leaves it to the vertical blank; a voice that changes
+ * channel is disarmed; a second key-on re-arms it; the timeout starts it at the vertical
+ * blank; deliveries held behind the ticks still find the tick they ran in. */
+static void test_fmonset(void)
+{
+    struct fm_voice v[FM_VOICES];
+    uint8_t keyon[9] = {0};
+    uint32_t at[9] = {0};
+    uint16_t started = 0;
+    memset(v, 0, sizeof v);
+    for (int i = 0; i < FM_VOICES; ++i) v[i].channel = -1;
+    static int8_t loop[64];
+    fm_onset_init(5, 3);
+    onset_runs = 0;
+    onset_ticks(10, 1, &started);              /* ticks 0-9 entered with 0-9 deliveries */
+    /* a key-on in tick 7's delivery (the 8th): armed for tick 12 */
+    v[0] = (struct fm_voice){loop, 64, 200, 40, 1, 2};
+    keyon[2] = 1;
+    at[2] = 8;
+    fm_onset_field(v, keyon, at);
+    CHECK_EQ(v[0].restart, 0);
+    CHECK_EQ(fm_onset_armed(), 1);
+    onset_ticks(2, 1, &started);
+    CHECK_EQ(started, 0);
+    onset_ticks(1, 1, &started);
+    CHECK_EQ(started, 1);
+    CHECK_EQ(fm_onset_stats.on_tick, 1);
+    /* a restart without an edge (a new channel): the vertical blank's */
+    v[0].restart = 1;
+    fm_onset_field(v, keyon, at);
+    CHECK_EQ(v[0].restart, 1);
+    CHECK_EQ(fm_onset_armed(), 0);
+    /* a key-on whose tick plus the delay is past: the vertical blank's, counted late */
+    keyon[2] = 2;
+    at[2] = 3;
+    fm_onset_field(v, keyon, at);
+    CHECK_EQ(v[0].restart, 1);
+    CHECK_EQ(fm_onset_stats.late, 1);
+    /* armed, then the voice plays another channel: disarmed, its tick starts nothing */
+    started = 0;
+    keyon[3] = 1;
+    at[3] = onset_runs;                        /* this tick's delivery */
+    v[1] = (struct fm_voice){loop, 64, 200, 40, 1, 3};
+    fm_onset_field(v, keyon, at);
+    CHECK_EQ(fm_onset_armed() & 2, 2);
+    v[1].channel = 4;
+    v[1].restart = 0;
+    fm_onset_field(v, keyon, at);
+    CHECK_EQ(fm_onset_armed() & 2, 0);
+    onset_ticks(8, 1, &started);
+    CHECK_EQ(started & 2, 0);
+    /* armed, a second key-on before its tick: armed for the newer one */
+    v[1] = (struct fm_voice){loop, 64, 200, 40, 1, 3};
+    keyon[3] = 2;
+    at[3] = onset_runs;
+    fm_onset_field(v, keyon, at);
+    onset_ticks(2, 1, &started);
+    v[1].restart = 1;
+    keyon[3] = 3;
+    at[3] = onset_runs;
+    fm_onset_field(v, keyon, at);
+    started = 0;
+    onset_ticks(4, 1, &started);
+    CHECK_EQ(started & 2, 0);                  /* the first key-on's tick has passed */
+    onset_ticks(2, 1, &started);
+    CHECK_EQ(started & 2, 2);
+    /* armed, no tick comes: the third vertical blank starts it */
+    v[1].restart = 1;
+    keyon[3] = 4;
+    at[3] = onset_runs;
+    fm_onset_field(v, keyon, at);
+    CHECK_EQ(fm_onset_vblank(), 0);
+    CHECK_EQ(fm_onset_vblank(), 0);
+    CHECK_EQ(fm_onset_vblank(), 2);
+    CHECK_EQ(fm_onset_armed(), 0);
+    /* deliveries held for five ticks, then caught up in one: a key-on in the burst is armed
+     * from the tick the burst ran in, not from its delivery count */
+    fm_onset_init(5, 3);
+    onset_runs = 0;
+    started = 0;
+    onset_ticks(5, 1, &started);               /* ticks 0-4 */
+    onset_ticks(5, 0, &started);               /* ticks 5-9 entered with 5: held */
+    onset_ticks(1, 5, &started);               /* tick 10: deliveries 6-10 run in it */
+    v[0] = (struct fm_voice){loop, 64, 200, 40, 1, 2};
+    keyon[2] = 9;
+    at[2] = 8;
+    fm_onset_field(v, keyon, at);
+    CHECK_EQ(fm_onset_armed(), 1);
+    onset_ticks(4, 1, &started);               /* ticks 11-14 */
+    CHECK_EQ(started, 0);
+    onset_ticks(1, 1, &started);               /* tick 15: 10 + 5 */
+    CHECK_EQ(started, 1);
+    /* the control: delay 0 arms nothing */
+    fm_onset_init(0, 3);
+    v[0].restart = 1;
+    keyon[2] = 10;
+    at[2] = onset_runs;
+    fm_onset_field(v, keyon, at);
+    CHECK_EQ(v[0].restart, 1);
+    CHECK_EQ(fm_onset_armed(), 0);
+    puts("fmonset: key-ons on their tick plus the delay, edges only, late and timed out at the field, disarmed, re-armed, held deliveries");
+}
+
 #if RT_DEV_DSP && !RT_DSP_CARD
 /* The DSP's write status at 22Ch: with RT_DSP_BUSY_ALTERNATE busy (bit 7) on every second
  * read, otherwise always ready. */
@@ -2033,7 +2149,7 @@ static const struct { const char *name; void (*run)(void); } tests[] = {
     {"gameport", test_gameport}, {"opl", test_opl}, {"dac", test_dac},
     {"chained", test_chained}, {"frame", test_frame}, {"files", test_files}, {"memory", test_memory},
     {"int20", test_int20}, {"fmfx", test_fmfx}, {"filebuf", test_filebuf}, {"palrows", test_palrows},
-    {"fmloops", test_fmloops}, {"fmvoices", test_fmvoices}, {"fmfeedback", test_fmfeedback}, {"fmpeak", test_fmpeak}, {"cursor", test_cursor},
+    {"fmloops", test_fmloops}, {"fmvoices", test_fmvoices}, {"fmfeedback", test_fmfeedback}, {"fmpeak", test_fmpeak}, {"fmonset", test_fmonset}, {"cursor", test_cursor},
 #if !RT_EMS_GUARDS && !RT_EMS_MERGED_ALIASES
     {"guestcall", test_guestcall},
 #endif

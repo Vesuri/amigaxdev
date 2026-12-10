@@ -263,8 +263,27 @@ another at 256 Hz on a 68030: 42% on their tick at 4, 76% at 6, about 90% at 8, 
 at 10). A larger delay there buys little and cuts more notes short by the next key-on, so
 take the bulk and bound the check at the measured ratio. The delay must stay below the
 music's shortest gap between key-ons on one channel (measure it): a key-on inside the
-delay re-arms the voice before the armed note starts, and that note is lost. A late restart starts when the field task
-sees it, no later than without the record.
+delay re-arms the voice before the armed note starts, and that note is lost. A late restart starts at the vertical blank, no later than
+without the record.
+
+`audio/fm_onset.c` (`fm_onset.h`) is this state machine; a platform keeps only the Paula writes
+and each voice's pending command:
+
+- `fm_onset_init(delay, timeout)`: the measured delay in the platform's ticks (0: the
+  control, every restart at the vertical blank) and the fields an armed voice waits.
+- `fm_onset_tick(rt_irq0_runs)` from each tick's interrupt, before that tick's IRQ0 delivery:
+  it records the deliveries at the tick's entry (a key-on's stamp finds the tick its delivery
+  ran in, so deliveries the runtime held or posted late keep the wall-clock latency) and
+  returns the voices to start now, from their pending commands, in one DMA-off wait.
+- `fm_onset_field(v, keyon, keyon_at)` after `fm_field` and the voices lent to samples, with
+  the tick held off: it arms a restart only for a key-on edge, clears its `restart`, disarms a
+  voice that falls silent or plays another channel, re-arms one on a second key-on, and
+  leaves a restart without an edge, past its tick or older than `FM_ONSET_RING` ticks to the
+  vertical blank, counted late.
+- `fm_onset_vblank()` at the vertical blank, with the tick held off: the armed voices out of
+  time, to start now; `fm_onset_armed()`: the voices the vertical blank leaves alone.
+- `fm_onset_stats`: on their tick, late, timed out, started from a later tick (ticks skipped),
+  and the fewest ticks left when one was armed.
 
 ### The port's own declarations
 

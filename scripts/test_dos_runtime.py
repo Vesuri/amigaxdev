@@ -3,7 +3,7 @@
 
     python3 scripts/test_dos_runtime.py [--sabotage] [--keep]
 
-The tree's C modules, audio/fm_paula.c, audio/file_buffer.c and scripts/test_dos_runtime.c (a host platform, the generated
+The tree's C modules, audio/fm_paula.c, audio/fm_onset.c, audio/file_buffer.c and scripts/test_dos_runtime.c (a host platform, the generated
 program's symbols stubbed, one function per test) are built with the host cc against the
 example port's profile (share/dos-runtime/example-port: no EMS, chained mode 13h, no
 pointer, no DSP, the AdLib at 388h, PIT latches on any channel, the gameport counted with
@@ -52,6 +52,10 @@ no VGA registers), runs:
   without feedback reuses its loop at a new period.
 - fmpeak: audio/fm_paula.c plays a key-on field of an instant attack at the note's peak, the
   next field at its middle.
+- fmonset: audio/fm_onset.c starts a key-on restart its delay after the tick its delivery ran
+  in (held deliveries included), leaves one without an edge or past its tick to the vertical
+  blank, disarms a voice that changes channel, re-arms one on a second key-on and starts one
+  no tick reaches at its timeout.
 - ega: the EGA model's mode set, write modes 0-2 through the map mask, the bit mask and the
   latches, read modes 0 and 1, the marks of page 0 in bytes, a rep stosb, the present of
   the marked words from the planes, the attribute palette after the stored rows, the stops;
@@ -122,7 +126,7 @@ CC = os.environ.get("CC", "cc")
 CFLAGS = ["-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror"]
 JOBS = max(1, int(os.environ.get("AMIGA_JOBS") or (os.cpu_count() or 2) // 2))
 TESTS = ("exec", "pit", "irq0", "kbc", "gameport", "opl", "dac", "chained", "frame", "files",
-         "memory", "int20", "fmfx", "filebuf", "palrows", "fmloops", "fmvoices", "fmfeedback", "fmpeak", "cursor", "guestcall", "biostick")
+         "memory", "int20", "fmfx", "filebuf", "palrows", "fmloops", "fmvoices", "fmfeedback", "fmpeak", "fmonset", "cursor", "guestcall", "biostick")
 # Run in a second build, the example with the EGA version's options (EGA below).
 TESTS_EGA = ("ega", "egamouse", "patch")
 # Run in a third build, the example with the DSP's base model (DSP below).
@@ -225,6 +229,12 @@ PLANTS = [
     ("audio/fm_paula.c", "        key |= (uint64_t)rate8(period, lg) << RATE8;\n", "        (void)rate8;\n", "fmfeedback"),
     ("audio/fm_paula.c", "    if (fb && r8) {", "    if (fb && r8 && 0) {", "fmfeedback"),
     ("audio/fm_paula.c", "                o.rout = 0;\n            }", "            }", "fmpeak"),
+    ("audio/fm_onset.c", "ch >= 9 || keyon[ch] == last_keyon[ch]) {", "ch >= 9) {", "fmonset"),
+    ("audio/fm_onset.c", "        if (!v[c].loop || ch != armed_channel[c]) {", "        if (!v[c].loop) {", "fmonset"),
+    ("audio/fm_onset.c", "            t = key_tick(keyon_at[ch], &found) + delay;", "            t = key_tick(keyon_at[ch], &found) + delay;\n            t = keyon_at[ch] - 1 + delay;", "fmonset"),
+    ("audio/fm_onset.c", "            if (found && (int32_t)(t - now) > 0) {", "            if (found) {", "fmonset"),
+    ("audio/fm_onset.c", "++armed_fields[c] >= timeout) {", "++armed_fields[c] >= 255) {", "fmonset"),
+    ("audio/fm_onset.c", "            if (now == target[c]) {", "            if (now == target[c] + 1) {", "fmonset"),
     ("dos.c", "        SET_AL(rt_r.ax, 0xff);\n        set_cf(0);\n        return;\n    }\n#endif\n#if RT_DOS_EMM_DEVICE && RT_DOS_EMM_INFO",
      "        SET_AL(rt_r.ax, 0);\n        set_cf(0);\n        return;\n    }\n#endif\n#if RT_DOS_EMM_DEVICE && RT_DOS_EMM_INFO",
      "files"),
@@ -429,7 +439,7 @@ def compile_variant(work: Path, variant) -> str | None:
     shutil.copytree(TREE / "example-port", port)
     (port / "port_config.h").write_text(port_config(overrides, extra))
     errors = []
-    for c in sorted(TREE.glob("*.c")) + [TREE / "audio/fm_paula.c", TREE / "audio/file_buffer.c"]:
+    for c in sorted(TREE.glob("*.c")) + [TREE / "audio/fm_paula.c", TREE / "audio/fm_onset.c", TREE / "audio/file_buffer.c"]:
         r = run([CC] + CFLAGS + flags + ["-fsyntax-only", f"-I{port}", f"-I{TREE}", f"-I{TREE / 'audio'}",
                  str(c)])
         if r.returncode:
@@ -443,7 +453,7 @@ def compile_variant(work: Path, variant) -> str | None:
 
 def build(tree: Path, out: Path, port: Path | None = None) -> str | None:
     r = run([CC] + CFLAGS + [f"-I{port or tree / 'example-port'}", f"-I{tree}", f"-I{tree / 'audio'}"] +
-            [str(c) for c in sorted(tree.glob("*.c"))] + [str(tree / "audio/fm_paula.c"),
+            [str(c) for c in sorted(tree.glob("*.c"))] + [str(tree / "audio/fm_paula.c"), str(tree / "audio/fm_onset.c"),
                                                           str(tree / "audio/file_buffer.c"), str(HARNESS),
                                                           "-o", str(out)])
     return None if r.returncode == 0 else r.stderr
