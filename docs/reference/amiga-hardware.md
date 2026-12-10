@@ -604,6 +604,13 @@ re-inserts the system copper list after every `WaitTOF`.
   - feedback 6–7 is chaotic only under a strong modulator: play it from noise tables built
     at start-up at the modulator's pitch;
   - an additive channel's loop holds both operators at their levels relative to the louder;
+  - choose the voices from all nine channels by level. Channels layering one note (within
+    about 1.6% in frequency, exact or detuned by a few F-number units) are one note: it takes
+    one voice at the layers' summed power, and the voice stays on the layer it plays while that
+    layer is held. Voices toggling between layers change the note's timbre and cut it in
+    mid-waveform; a voice per fixed group of channels displaces louder notes when a driver
+    spreads its notes over the channels;
+  - take the modulator's level for a field's loop at the field's middle, as the carrier's;
   - the oracle is Nuked OPL on the host, rendering the same register log: level within 3 dB
     and pitch within 10 cents. Measure pitch on an oracle chip that is stationary but plays
     the same frequency: vibrato bits cleared and the operators' decay held (60h-75h low

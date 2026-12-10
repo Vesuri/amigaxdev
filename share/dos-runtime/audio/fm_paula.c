@@ -6,9 +6,10 @@
  * modulation) from the patch registers and the modulator level, cached in
  * the pool: one fundamental period. Feedback 6-7 with a strong modulator is
  * chaotic: two noise tables built at fm_init, played at the modulator's
- * pitch. The period plays a loop at the channel's pitch. Give each driver
- * group a voice, fill spare voices from the rest, and keep continuing notes
- * on their physical voices. Sample-owned voices remain reserved. */
+ * pitch. The period plays a loop at the channel's pitch. A unison (channels
+ * layered at one pitch) takes one voice; the loudest notes take the voices,
+ * from all nine channels, and continuing notes stay on their physical
+ * voices. Sample-owned voices remain reserved. */
 #include "fm_paula.h"
 
 /* The renderer's state long-aligned (port.h FM_STATICS_ALIGNED). */
@@ -126,6 +127,19 @@ static const uint8_t op_off[9] = {0, 1, 2, 8, 9, 10, 16, 17, 18};
 #define FB_SETTLE 32                /* samples before a feedback loop's period */
 
 enum { ATTACK, DECAY, SUSTAIN, RELEASE };
+
+/* Unison: audible channels within 1/UNISON_DIV of each other's frequency (F-number << block)
+ * are one note layered (detuned by a few F-number units, or exact). The group takes one voice
+ * and the members' levels sum in power into it (power_add: 0.1875 dB units to take from the
+ * louder for a difference d). The voice stays on the member it plays while that one is held
+ * (a layer keyed later, such as an attack layer, does not take it over); else it goes to a new
+ * key-on (a repeated note moving to another channel), else to the voiced member releasing,
+ * else to the loudest. Voices that toggled between the layers changed the note's timbre and
+ * cut it in mid-waveform. */
+#define UNISON_DIV 64
+static const uint8_t power_add[64] = {16, 16, 15, 15, 14, 14, 13, 13, 12, 12, 12, 11, 11, 10, 10, 10,
+    9, 9, 9, 8, 8, 8, 8, 7, 7, 7, 7, 6, 6, 6, 6, 5, 5, 5, 5, 5, 4, 4, 4, 4, 4, 4, 3, 3, 3, 3, 3, 3,
+    3, 3, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1};
 
 uint8_t fm_ntsc = 0;
 FM_ALIGNED static uint32_t rate_field, period_num, noise_period;
@@ -649,7 +663,13 @@ static void voice_cmd(struct fm_voice *v, uint8_t i, const uint8_t *opl, int8_t 
     uint16_t ml = 0;                /* additive: the modulator's relative level */
     struct memo *m = &memo[i];
     int16_t slot;
-    raw = op_att(&ops[2 * c], opl, mo, fnum, block);
+    {
+        /* the modulator's level the coming field holds, its middle's, as the carrier's */
+        struct op o = ops[2 * c];
+        uint8_t ksv = (uint8_t)(block << 1 | ((fnum >> 9) & 1));
+        o.rout = eg_mid(&o, opl, mo, (opl[0x20 + mo] & 0x10) ? ksv : ksv >> 2);
+        raw = op_att(&o, opl, mo, fnum, block);
+    }
     matt = raw >= MOD_SILENT ? MOD_SILENT :
            (uint16_t)(((raw + MOD_STEP / 2) / MOD_STEP) * MOD_STEP);
     /* hysteresis: a level drifting about a step boundary keeps its loop */
@@ -865,6 +885,46 @@ void fm_field(const uint8_t *opl, const uint8_t *keyon, uint16_t mute_mask, stru
             }
         }
     }
+    {
+        uint32_t x[9];
+        uint8_t d, lead[9];
+        for (c = 0; c < 9; ++c) {
+            x[c] = (uint32_t)(opl[0xa0 + c] | (opl[0xb0 + c] & 3) << 8) << ((opl[0xb0 + c] >> 2) & 7);
+            lead[c] = c;
+        }
+        for (c = 0; c < 9; ++c) {
+            if ((taken >> c & 1) || att[c] >= ATT_SILENT || lead[c] != c) continue;
+            for (d = (uint8_t)(c + 1); d < 9; ++d) {
+                uint32_t lo, hi;
+                if ((taken >> d & 1) || att[d] >= ATT_SILENT || lead[d] != d) continue;
+                lo = x[c] < x[d] ? x[c] : x[d];
+                hi = x[c] < x[d] ? x[d] : x[c];
+                if (lo && (hi - lo) * UNISON_DIV <= lo) lead[d] = c;
+            }
+        }
+        for (c = 0; c < 9; ++c) {
+            uint8_t best = 0xff, rank = 0, r;
+            uint16_t sum = 0xffff;
+            if (lead[c] != c) continue;
+            for (d = c; d < 9; ++d) {
+                if (lead[d] != c) continue;
+                r = newkey[d] ? 2 : 0;
+                for (i = 0; i < FM_VOICES; ++i)
+                    if (voice_ch[i] == (int8_t)d) r = (opl[0xb0 + d] & 0x20) && !newkey[d] ? 3 : r > 1 ? r : 1;
+                if (best == 0xff || r > rank || (r == rank && att[d] < att[best])) { best = d; rank = r; }
+                if (sum == 0xffff) sum = att[d];
+                else {
+                    uint16_t a = sum < att[d] ? sum : att[d], df = (uint16_t)(sum < att[d] ? att[d] - sum : sum - att[d]);
+                    sum = (uint16_t)(df < 64 && a > power_add[df] ? a - power_add[df] : df < 64 ? 0 : a);
+                }
+            }
+            for (d = c; d < 9; ++d) {
+                if (lead[d] != c) continue;
+                if (d == best) att[d] = sum;
+                else att[d] = ATT_SILENT;
+            }
+        }
+    }
     for (c = 0; c < 9; ++c) {
         score[c] = (taken >> c & 1) || att[c] >= ATT_SILENT ? 0x7fff : (int16_t)att[c];
         if (score[c] != 0x7fff) available |= (uint16_t)(1u << c);
@@ -887,16 +947,13 @@ void fm_field(const uint8_t *opl, const uint8_t *keyon, uint16_t mute_mask, stru
         int8_t ch = voice_ch[i];
         if (ch >= 0 && score[(uint8_t)ch] != 0x7fff) score[(uint8_t)ch] -= STICKY;
     }
-    /* Choose the set before assigning voices: an extra note must not steal
-     * another group's only representative. A reserved voice is a sample's. */
+    /* Choose the set before assigning voices, from all nine channels: a voice per three
+     * channels displaced louder notes for quieter ones when a driver spreads its notes over
+     * the channels. A reserved voice is a sample's. */
     for (i = 0; i < FM_VOICES; ++i) {
         choice[i] = assigned[i] = -1;
-        if (i < 3) {
-            if (VOICE_RESERVED(i)) {
-                reserved |= (uint8_t)(1u << i);
-            } else {
-                choice[i] = choose_channel(score, (uint8_t)(3 * i), (uint8_t)(3 * i + 2));
-            }
+        if (i < 3 && VOICE_RESERVED(i)) {
+            reserved |= (uint8_t)(1u << i);
         }
     }
     for (i = 0; i < FM_VOICES; ++i) {
@@ -905,7 +962,7 @@ void fm_field(const uint8_t *opl, const uint8_t *keyon, uint16_t mute_mask, stru
         }
     }
     /* Keep a continuing selected note on its DMA voice, avoiding a restart
-     * merely because it changed rank within its group. */
+     * merely because it changed rank. */
     for (i = 0; i < FM_VOICES; ++i) {
         if (voice_ch[i] >= 0 && !(reserved >> i & 1)) {
             for (j = 0; j < FM_VOICES; ++j) {

@@ -1197,6 +1197,77 @@ static void test_fmloops(void)
     puts("fmloops: a loop rendered before found in the cache");
 }
 
+/* A sustained sine (the modulator silent) on channel c at F-number fnum, block 4, the carrier
+ * at total level tl, keyed on. */
+static void fm_note(uint8_t *opl, uint8_t *keyon, int c, uint8_t fnum, uint8_t tl)
+{
+    static const uint8_t op[9] = {0, 1, 2, 8, 9, 10, 16, 17, 18};
+    opl[0x20 + op[c]] = opl[0x23 + op[c]] = 0x21;  /* sustained, multiple 1 */
+    opl[0x40 + op[c]] = 0x3f;
+    opl[0x43 + op[c]] = tl;
+    opl[0x60 + op[c]] = opl[0x63 + op[c]] = 0xf0;  /* the fastest attack */
+    opl[0x80 + op[c]] = opl[0x83 + op[c]] = 0x0f;
+    opl[0xa0 + c] = fnum;
+    opl[0xb0 + c] = 0x31;
+    keyon[c]++;
+}
+
+static int fm_voiced(const struct fm_voice *voice, int c)
+{
+    for (int i = 0; i < FM_VOICES; ++i) {
+        if (voice[i].channel == c && voice[i].loop) return i;
+    }
+    return -1;
+}
+
+/* audio/fm_paula.c's voice selection: two channels layering one note (detuned by one F-number
+ * unit) take one voice, louder by their summed power, so three other notes fit beside them;
+ * a layer keyed on later does not take the voice from the layer it plays; and the voices go to
+ * the loudest notes of all nine channels (a voice per three channels kept a quiet note of
+ * channels 6-8 over a louder one). */
+static void test_fmvoices(void)
+{
+    static uint8_t opl[256], keyon[9];
+    struct fm_voice voice[FM_VOICES];
+    fm_init(calloc(1, FM_POOL_BYTES), FM_POOL_BYTES);
+    fm_note(opl, keyon, 0, 0x44, 0x10);
+    fm_note(opl, keyon, 1, 0x45, 0x10);
+    fm_note(opl, keyon, 2, 0x60, 0x10);
+    fm_note(opl, keyon, 3, 0x80, 0x10);
+    fm_note(opl, keyon, 4, 0xa0, 0x10);
+    fm_field(opl, keyon, 0, voice);
+    CHECK((fm_voiced(voice, 0) >= 0) != (fm_voiced(voice, 1) >= 0));
+    CHECK(fm_voiced(voice, 2) >= 0 && fm_voiced(voice, 3) >= 0 && fm_voiced(voice, 4) >= 0);
+    int layered = fm_voiced(voice, 0) >= 0 ? fm_voiced(voice, 0) : fm_voiced(voice, 1);
+    CHECK(voice[layered].volume > voice[fm_voiced(voice, 2)].volume);
+
+    memset(opl, 0, sizeof opl);
+    memset(keyon, 0, sizeof keyon);
+    fm_init(calloc(1, FM_POOL_BYTES), FM_POOL_BYTES);
+    fm_note(opl, keyon, 0, 0x44, 0x10);
+    fm_field(opl, keyon, 0, voice);
+    int v0 = fm_voiced(voice, 0);
+    CHECK(v0 >= 0);
+    fm_note(opl, keyon, 1, 0x44, 0x08);         /* a louder layer of the same note, later */
+    fm_field(opl, keyon, 0, voice);
+    CHECK_EQ(fm_voiced(voice, 0), v0);
+    CHECK(!voice[v0].restart);
+    CHECK(fm_voiced(voice, 1) < 0);
+
+    memset(opl, 0, sizeof opl);
+    memset(keyon, 0, sizeof keyon);
+    fm_init(calloc(1, FM_POOL_BYTES), FM_POOL_BYTES);
+    fm_note(opl, keyon, 0, 0x44, 0x08);
+    fm_note(opl, keyon, 1, 0x60, 0x08);
+    fm_note(opl, keyon, 2, 0x80, 0x08);
+    fm_note(opl, keyon, 3, 0xa0, 0x08);
+    fm_note(opl, keyon, 6, 0xc0, 0x30);         /* 36 dB down */
+    fm_field(opl, keyon, 0, voice);
+    CHECK(fm_voiced(voice, 0) >= 0 && fm_voiced(voice, 1) >= 0 && fm_voiced(voice, 2) >= 0);
+    CHECK(fm_voiced(voice, 3) >= 0 && fm_voiced(voice, 6) < 0);
+    puts("fmvoices: a unison takes one voice, keeps its voice on the held layer, the loudest notes win");
+}
+
 #if RT_DEV_DSP && !RT_DSP_CARD
 /* The DSP's write status at 22Ch: with RT_DSP_BUSY_ALTERNATE busy (bit 7) on every second
  * read, otherwise always ready. */
@@ -1894,7 +1965,7 @@ static const struct { const char *name; void (*run)(void); } tests[] = {
     {"gameport", test_gameport}, {"opl", test_opl}, {"dac", test_dac},
     {"chained", test_chained}, {"frame", test_frame}, {"files", test_files}, {"memory", test_memory},
     {"int20", test_int20}, {"fmfx", test_fmfx}, {"filebuf", test_filebuf}, {"palrows", test_palrows},
-    {"fmloops", test_fmloops}, {"cursor", test_cursor},
+    {"fmloops", test_fmloops}, {"fmvoices", test_fmvoices}, {"cursor", test_cursor},
 #if !RT_EMS_GUARDS && !RT_EMS_MERGED_ALIASES
     {"guestcall", test_guestcall},
 #endif

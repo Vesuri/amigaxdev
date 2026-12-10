@@ -44,6 +44,9 @@ component).
 A second build, the example with the EGA version's options (RT_DEV_EGA, RT_PRESENT_PATCH;
 no VGA registers), runs:
 
+- fmvoices: audio/fm_paula.c's voice selection: a unison (channels layering one note) takes one
+  voice at the layers' summed power, the voice stays on the held layer when another layer keys
+  on later, and the loudest notes of all nine channels take the voices.
 - ega: the EGA model's mode set, write modes 0-2 through the map mask, the bit mask and the
   latches, read modes 0 and 1, the marks of page 0 in bytes, a rep stosb, the present of
   the marked words from the planes, the attribute palette after the stored rows, the stops;
@@ -114,7 +117,7 @@ CC = os.environ.get("CC", "cc")
 CFLAGS = ["-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror"]
 JOBS = max(1, int(os.environ.get("AMIGA_JOBS") or (os.cpu_count() or 2) // 2))
 TESTS = ("exec", "pit", "irq0", "kbc", "gameport", "opl", "dac", "chained", "frame", "files",
-         "memory", "int20", "fmfx", "filebuf", "palrows", "fmloops", "cursor", "guestcall", "biostick")
+         "memory", "int20", "fmfx", "filebuf", "palrows", "fmloops", "fmvoices", "cursor", "guestcall", "biostick")
 # Run in a second build, the example with the EGA version's options (EGA below).
 TESTS_EGA = ("ega", "egamouse", "patch")
 # Run in a third build, the example with the DSP's base model (DSP below).
@@ -210,6 +213,10 @@ PLANTS = [
     ("ports.c", "        v = (uint8_t)(0x2a | dsp_busy);\n        dsp_busy ^= 0x80;\n        break;\n#else\n    case 0x22c: v = 0x2a;",
      "        v = (uint8_t)(0x2a | dsp_busy);\n        break;\n#else\n    case 0x22c: v = 0x2a;", "dsp"),
     ("audio/fm_paula.c", "    bucket[bucket_of(key)] = (int8_t)slot;\n", "", "fmloops"),
+    ("audio/fm_paula.c", "if (lo && (hi - lo) * UNISON_DIV <= lo) lead[d] = c;", "if (lo && (hi - lo) * UNISON_DIV < lo / 1024) lead[d] = c;", "fmvoices"),
+    ("audio/fm_paula.c", "r = (opl[0xb0 + d] & 0x20) && !newkey[d] ? 3 : r > 1 ? r : 1;", "r = r > 1 ? r : 1;", "fmvoices"),
+    ("audio/fm_paula.c", "            choice[i] = choose_channel(score, 0, 8);",
+     "            choice[i] = choose_channel(score, (uint8_t)(i < 3 ? 3 * i : 0), (uint8_t)(i < 3 ? 3 * i + 2 : 8));", "fmvoices"),
     ("dos.c", "        SET_AL(rt_r.ax, 0xff);\n        set_cf(0);\n        return;\n    }\n#endif\n#if RT_DOS_EMM_DEVICE && RT_DOS_EMM_INFO",
      "        SET_AL(rt_r.ax, 0);\n        set_cf(0);\n        return;\n    }\n#endif\n#if RT_DOS_EMM_DEVICE && RT_DOS_EMM_INFO",
      "files"),
