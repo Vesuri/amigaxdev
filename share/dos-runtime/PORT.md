@@ -244,7 +244,24 @@ re-hoster and writes the drum sounds their strikes play as a C header (`NAME`, `
 build from the traces, never commit it. After each `fm_init` the platform calls
 `fm_drum_kit(NAME, NAME_COUNT, store, NAME_BYTES)` with `store` in Chip RAM; a strike then plays
 the kit's sample without a render. `fm_drum_misses` counts drum sounds rendered at a strike
-instead, a song the traces missed: add its trace. `fm_field` takes the key-on edges once per field, so a platform that restarts every voice at
+instead, a song the traces missed: add its trace.
+
+`tools/fm-render` plays an `opl.csv` through the re-hoster and a modelled Paula into a WAV on
+the host, on the Amiga's timeline (the game's timer, `-t` its rate; the field task `-g` ms after
+the vertical blank): through `paula_out.c` at a delay (`-d`, steps `-s`), or as a port's own
+backend did (`-l N`: a key-on's restart N ticks after its tick), and from another audio directory
+(`-a`, a port's older copy), for a port's before and after. The WAV is made from the game's
+music: keep it in the port's ignored `tmp/`.
+
+A port with a runtime of its own vendors only this directory, at `src/audio/`, with
+`python3 -m amigaxdev.dosaudio sync|verify` (as `amigaxdev.dosrt` does the whole tree), and gives
+it a `port_config.h` holding the audio options above; the audio uses nothing else of the runtime.
+Its runtime provides what `paula_out.c`'s calls take: an IRQ0 delivery count (`rt_irq0_runs`) and
+per key-on source the count at its last key-on edge (`rt_opl_keyon_at`), and `FM_KEYS` key-on
+counts with the rhythm drums' (a runtime that never sees rhythm mode may count only the channels'
+but must pass `FM_KEYS` bytes).
+
+`fm_field` takes the key-on edges once per field, so a platform that restarts every voice at
 the field's start plays a driver's faster timer (a beat every 29 or 30 ticks of 145.6 Hz)
 on field boundaries: beats of 10 or 11 fields, 20 ms of onset jitter. `rt_opl_keyon_at[ch]`
 (`runtime.h`) holds `rt_irq0_runs` at channel ch's last key-on edge, and a platform whose

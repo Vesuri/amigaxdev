@@ -614,6 +614,48 @@ def test_drum_kit_tool(work: Path, port: Path) -> str | None:
     return None
 
 
+def test_render_tool(work: Path, port: Path) -> str | None:
+    """tools/fm-render: a note's trace rendered through the shared backend starts at its key-on's
+    tick + 1.5 fields and ends after its key-off; as the ports' own backends (-l N) at its tick +
+    N ticks; and from an audio directory without paula_out.c."""
+    import wave
+    rows = [(0, 0x01, 0x20), (0, 0x20, 0x21), (0, 0x23, 0x21), (0, 0x40, 0x3f), (0, 0x43, 0x00),
+            (0, 0x60, 0xf0), (0, 0x63, 0xf0), (0, 0x80, 0x0f), (0, 0x83, 0x0f), (0, 0xc0, 0x00),
+            (0, 0xa0, 0x41), (300, 0xb0, 0x32), (700, 0xb0, 0x12), (1200, 0xbd, 0x00)]
+    trace = work / "note.csv"
+    trace.write_text("ms,reg,value\n" + "".join(f"{ms:.3f},0x{r:02x},0x{v:02x}\n" for ms, r, v in rows))
+
+    def onset(wav: Path) -> tuple[float, float]:
+        with wave.open(str(wav)) as f:
+            rate, data = f.getframerate(), f.readframes(f.getnframes())
+        x = [abs(int.from_bytes(data[i:i + 2], "little", signed=True)) for i in range(0, len(data), 2)]
+        loud = [i for i, a in enumerate(x) if a > 1000]
+        return (loud[0] / rate, loud[-1] / rate) if loud else (-1.0, -1.0)
+
+    tool = str(TREE / "tools/fm-render")
+    old = work / "old-audio"
+    old.mkdir()
+    for f in ("fm_paula.c", "fm_paula.h"):
+        shutil.copy(TREE / "audio" / f, old / f)
+    cases = [("paula_out", [], 0.300 + 1.5 * 0.020032, "on time 1,"),
+             ("legacy 3", ["-l", "3"], 0.300 + 0.030, "restarts 1 (1 armed"),
+             ("no paula_out.c", ["-a", str(old)], 0.300, "legacy -1")]
+    for name, extra, want, stats in cases:
+        wav = work / "note.wav"
+        r = run([tool, "-c", str(port), "-t", "100", *extra, "-o", str(wav), str(trace)])
+        if r.returncode:
+            return f"fm-render ({name}) failed: {r.stderr.strip()}"
+        if stats not in r.stdout:
+            return f"fm-render ({name}): want '{stats}' in: {r.stdout.strip()}"
+        first, last = onset(wav)
+        if abs(first - want) > 0.012:
+            return f"fm-render ({name}): the note starts at {first:.3f} s, want {want:.3f} s"
+        if not 0.700 < last < 0.900:
+            return f"fm-render ({name}): the note ends at {last:.3f} s, want after its key-off at 0.700 s"
+    print("fm-render: a note through the shared backend, as the ports' own did, and an older re-hoster")
+    return None
+
+
 def main(argv: list[str]) -> int:
     sabotage, keep = "--sabotage" in argv, "--keep" in argv
     work = Path(tempfile.mkdtemp(prefix="dos-runtime-test-"))
@@ -631,6 +673,9 @@ def main(argv: list[str]) -> int:
         if tuple(listed) != TESTS:
             failed.append(f"the harness lists {listed}, the script {list(TESTS)}")
         err = test_drum_kit_tool(work, main_port)
+        if err:
+            failed.append(err)
+        err = test_render_tool(work, main_port)
         if err:
             failed.append(err)
         ega_port = work / "ega-port"

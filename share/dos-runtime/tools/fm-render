@@ -1,0 +1,35 @@
+#!/bin/bash
+# An OPL trace (the DOS reference's opl.csv) played through a re-hoster and a modelled Paula into
+# a mono WAV on the host, to compare a port's audio before and after a change (tools/fm_render.c).
+#   fm-render [-c PORT_CONFIG_DIR] [-a AUDIO_DIR] [-t TICK_HZ] [-d DELAY] [-s STEPS]
+#             [-l LEGACY_TICKS] [-g LAG_MS] [-f FROM_S] [-u TO_S] [-n] -o OUT.wav OPL.CSV
+# PORT_CONFIG_DIR holds the port's port_config.h (default: example-port); AUDIO_DIR the
+# re-hoster's sources (default: this runtime's audio/; a port's older copy for "before").
+# With audio/paula_out.c the shared backend plays (-d its delay in fields, -s 1 the steps);
+# -l N plays as the ports' own backends did instead: a key-on's restart at its tick + N ticks,
+# -l -1 at the field. -t the game's timer rate (needed for key-on times), -g the field task's
+# lag after the vertical blank (ms, default 2), -f/-u the output's span (s), -n NTSC.
+# The WAV is made from the game's music: keep it in the port's ignored tmp/, never commit it.
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+runtime=$(dirname "$here")
+config="$runtime/example-port"
+audio="$runtime/audio"
+args=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -c) config=$2; shift 2 ;;
+    -a) audio=$2; shift 2 ;;
+    -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) args+=("$1"); shift ;;
+  esac
+done
+[ -f "$config/port_config.h" ] || { echo "fm-render: no port_config.h in $config" >&2; exit 2; }
+[ -f "$audio/fm_paula.c" ] || { echo "fm-render: no fm_paula.c in $audio" >&2; exit 2; }
+srcs=("$here/fm_render.c" "$audio/fm_paula.c")
+defs=()
+if [ -f "$audio/paula_out.c" ]; then srcs+=("$audio/paula_out.c"); defs+=(-DFM_RENDER_PAULA_OUT); fi
+work=$(mktemp -d "${TMPDIR:-/tmp}/fm-render.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+${CC:-cc} -std=c99 -O2 ${defs[@]+"${defs[@]}"} -I "$config" -I "$audio" -I "$runtime" "${srcs[@]}" -o "$work/fm_render"
+"$work/fm_render" ${args[@]+"${args[@]}"}
