@@ -3,7 +3,7 @@
 
     python3 scripts/test_dos_runtime.py [--sabotage] [--keep]
 
-The tree's C modules, audio/fm_paula.c, audio/fm_onset.c, audio/file_buffer.c and scripts/test_dos_runtime.c (a host platform, the generated
+The tree's C modules, audio/fm_paula.c, audio/paula_out.c, audio/file_buffer.c and scripts/test_dos_runtime.c (a host platform, the generated
 program's symbols stubbed, one function per test) are built with the host cc against the
 example port's profile (share/dos-runtime/example-port: no EMS, chained mode 13h, no
 pointer, no DSP, the AdLib at 388h, PIT latches on any channel, the gameport counted with
@@ -59,10 +59,14 @@ no VGA registers), runs:
 - fmdrumkit: audio/fm_paula.c's drum kit: sounds rendered at startup are the samples a strike
   plays, the bytes a strike would render, with no render at the strike at any level; a repeated
   sound kept once; a store too small keeps fewer; fm_init empties the kit.
-- fmonset: audio/fm_onset.c starts a key-on restart its delay after the tick its delivery ran
-  in (held deliveries included), leaves one without an edge or past its tick to the vertical
-  blank, disarms a voice that changes channel, re-arms one on a second key-on and starts one
-  no tick reaches at its timeout.
+- fmsteps: fm_field's steps with fm_steps: a key-on's from its attack's start, a modulator decay's
+  on loops of their own, none once settled or with fm_steps 0.
+- fmkeep: a loop stays the fm_keep fields after its last use (a pool of two loops, three patches).
+- paulaout: audio/paula_out.c plays a field's commands at the vertical blank its delay on, a
+  key-on's restart at its tick's time plus the delay and 1.5 fields (held deliveries
+  included) in a DMA-off wait, one without an edge or a kept tick at its field, one past its
+  time late, one no interrupt reached with the newer command; steps a quarter field apart; a
+  sample's voice at the next vertical blank, never the FM commands made while it was lent.
 - ega: the EGA model's mode set, write modes 0-2 through the map mask, the bit mask and the
   latches, read modes 0 and 1, the marks of page 0 in bytes, a rep stosb, the present of
   the marked words from the planes, the attribute palette after the stored rows, the stops;
@@ -133,7 +137,7 @@ CC = os.environ.get("CC", "cc")
 CFLAGS = ["-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror"]
 JOBS = max(1, int(os.environ.get("AMIGA_JOBS") or (os.cpu_count() or 2) // 2))
 TESTS = ("exec", "pit", "irq0", "kbc", "gameport", "opl", "dac", "chained", "frame", "files",
-         "memory", "int20", "fmfx", "filebuf", "palrows", "fmloops", "fmvoices", "fmfeedback", "fmpeak", "fmdrums", "fmdrumkit", "fmonset", "cursor", "guestcall", "biostick")
+         "memory", "int20", "fmfx", "filebuf", "palrows", "fmloops", "fmvoices", "fmfeedback", "fmpeak", "fmdrums", "fmdrumkit", "fmsteps", "fmkeep", "paulaout", "cursor", "guestcall", "biostick")
 # Run in a second build, the example with the EGA version's options (EGA below).
 TESTS_EGA = ("ega", "egamouse", "patch")
 # Run in a third build, the example with the DSP's base model (DSP below).
@@ -189,6 +193,23 @@ PLANTS = [
     ("machine.c", "RT_PUT32(rt_guest - a - 3, (uint32_t)cs << 16 | ip);",
      "RT_PUT32(rt_guest - a - 3, (uint32_t)ip << 16 | cs);", "irq0"),
     ("video.c", "    uint8_t ends = drawn;\n", "    uint8_t ends = 1;\n", "frame"),
+    ("audio/fm_paula.c", "                o->acc = 0;\n                from[k] = *o;\n", "                o->acc = 0;\n", "fmsteps"),
+    ("audio/fm_paula.c", "uint32_t dt = (uint32_t)(2 * s + 1) * 128 / FM_STEPS;", "uint32_t dt = 128;", "fmsteps"),
+    ("audio/fm_paula.c", "        int32_t a = (int32_t)att + lo - mid;", "        int32_t a = (int32_t)att + 0 * (lo - mid);", "fmsteps"),
+    ("audio/fm_paula.c", "int16_t slot = loop_for(key, v->bytes, step_budget != 0);", "int16_t slot = loop_for(key, v->bytes, 0);", "fmsteps"),
+    ("audio/fm_paula.c", "        oldest = stamp - fm_keep;", "        oldest = stamp - 1;", "fmkeep"),
+    ("audio/paula_out.c", "e->start = t + (uint32_t)(delay + 1) * lines + lines / 2;", "e->start = t + lines + lines / 2;", "paulaout"),
+    ("audio/paula_out.c", "if ((int32_t)(runs - ring_runs[i]) > 0) {", "if ((int32_t)(runs - ring_runs[i]) >= 0) {", "paulaout"),
+    ("audio/paula_out.c", "if (e->state != E_NONE && !e->lent && (int32_t)(e->made - lent_until[c]) < 0) {", "if (0) {", "paulaout"),
+    ("audio/paula_out.c", "    if (l + lines / 2 < last_line) {", "    if (0) {", "paulaout"),
+    ("audio/paula_out.c", "            if (wait && (int32_t)(e->window - wait->window) > 0) {", "            if (0) {", "paulaout"),
+    ("audio/paula_out.c", "        if (best->state == E_RESTART || again) {", "        if (best->state == E_RESTART || (again && 0)) {", "paulaout"),
+    ("audio/paula_out.c", "        if (k > pl[c].k) {", "        if (0) {", "paulaout"),
+    ("audio/paula_out.c", "            pl[c].origin = best->window * lines;", "            pl[c].origin = best->window * lines + lines / 2;", "paulaout"),
+    ("audio/paula_out.c", "            n->window = vfield + 1;", "            n->window = vfield + 1 + delay;", "paulaout"),
+    ("audio/paula_out.c", "                    if ((int32_t)(e->start - known) <= 0) {", "                    if ((int32_t)(e->start - known) <= 0 && 0) {", "paulaout"),
+    ("audio/paula_out.c", "    fm_keep = (uint8_t)(delay + 1);", "    fm_keep = 1;", "paulaout"),
+    ("audio/paula_out.c", "        plat_paula_dma(restart);\n", "", "paulaout"),
     ("audio/fm_paula.c", "    osh = (uint8_t)FX_SHIFT(channels);\n", "    osh = 0;\n", "fmfx"),
     ("dos.c", "rd8(DOS_SDA + 0x16)); break;", "rd8(DOS_SDA + 0x17)); break;", "files"),
     ("dos.c", "    wr16(lin(seg - 1, 1), 0);\n    set_cf(0);", "    wr16(lin(seg - 1, 1), 1);\n    set_cf(0);",
@@ -246,12 +267,6 @@ PLANTS = [
     ("audio/fm_paula.c", "        if (used + size > bytes) break;", "        if (0 && used + size > bytes) break;", "fmdrumkit"),
     ("audio/fm_paula.c", "    kit_n = 0;\n    fm_drum_misses = 0;", "    fm_drum_misses = 0;", "fmdrumkit"),
     ("audio/fm_paula.c", "    return (uint16_t)(drum_render(0, DRUM_MAX, 0, p->drum) + DRUM_PAD);", "    return (uint16_t)(drum_render(0, DRUM_MAX, 0, p->drum));", "fmdrumkit"),
-    ("audio/fm_onset.c", "ch >= FM_SOURCES || keyon[ch] == last_keyon[ch]) {", "ch >= 9) {", "fmonset"),
-    ("audio/fm_onset.c", "        if (!v[c].loop || ch != armed_channel[c]) {", "        if (!v[c].loop) {", "fmonset"),
-    ("audio/fm_onset.c", "            t = key_tick(keyon_at[ch], &found) + delay;", "            t = key_tick(keyon_at[ch], &found) + delay;\n            t = keyon_at[ch] - 1 + delay;", "fmonset"),
-    ("audio/fm_onset.c", "            if (found && (int32_t)(t - now) > 0) {", "            if (found) {", "fmonset"),
-    ("audio/fm_onset.c", "++armed_fields[c] >= timeout) {", "++armed_fields[c] >= 255) {", "fmonset"),
-    ("audio/fm_onset.c", "            if (now == target[c]) {", "            if (now == target[c] + 1) {", "fmonset"),
     ("dos.c", "        SET_AL(rt_r.ax, 0xff);\n        set_cf(0);\n        return;\n    }\n#endif\n#if RT_DOS_EMM_DEVICE && RT_DOS_EMM_INFO",
      "        SET_AL(rt_r.ax, 0);\n        set_cf(0);\n        return;\n    }\n#endif\n#if RT_DOS_EMM_DEVICE && RT_DOS_EMM_INFO",
      "files"),
@@ -456,7 +471,7 @@ def compile_variant(work: Path, variant) -> str | None:
     shutil.copytree(TREE / "example-port", port)
     (port / "port_config.h").write_text(port_config(overrides, extra))
     errors = []
-    for c in sorted(TREE.glob("*.c")) + [TREE / "audio/fm_paula.c", TREE / "audio/fm_onset.c", TREE / "audio/file_buffer.c"]:
+    for c in sorted(TREE.glob("*.c")) + [TREE / "audio/fm_paula.c", TREE / "audio/paula_out.c", TREE / "audio/file_buffer.c"]:
         r = run([CC] + CFLAGS + flags + ["-fsyntax-only", f"-I{port}", f"-I{TREE}", f"-I{TREE / 'audio'}",
                  str(c)])
         if r.returncode:
@@ -470,7 +485,7 @@ def compile_variant(work: Path, variant) -> str | None:
 
 def build(tree: Path, out: Path, port: Path | None = None) -> str | None:
     r = run([CC] + CFLAGS + [f"-I{port or tree / 'example-port'}", f"-I{tree}", f"-I{tree / 'audio'}"] +
-            [str(c) for c in sorted(tree.glob("*.c"))] + [str(tree / "audio/fm_paula.c"), str(tree / "audio/fm_onset.c"),
+            [str(c) for c in sorted(tree.glob("*.c"))] + [str(tree / "audio/fm_paula.c"), str(tree / "audio/paula_out.c"),
                                                           str(tree / "audio/file_buffer.c"), str(HARNESS),
                                                           "-o", str(out)])
     return None if r.returncode == 0 else r.stderr

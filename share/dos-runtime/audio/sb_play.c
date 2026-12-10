@@ -116,6 +116,7 @@ uint16_t sb_field(uint8_t speaker, struct fm_voice *voice, uint8_t *ended)
     }
     field = fm_ntsc ? 128u * 119665u / period : 256u * 71051u / period;
     v->channel = -1;
+    v->steps = 0;
     v->period = (uint16_t)period;
     if (b.phase == PAUSED) {
         v->restart = 0;
@@ -238,6 +239,7 @@ uint16_t sb_field(uint8_t speaker, struct fm_voice *voice, uint8_t *ended)
     }
     field = fm_ntsc ? 128u * 119665u / period : 256u * 71051u / period;
     v->channel = -1;
+    v->steps = 0;
     v->period = (uint16_t)period;
     v->restart = b.phase == PLAY && b.segment == 0;
     if (b.phase == PAUSED) {

@@ -21,6 +21,16 @@
 #define FM_POOL_BYTES 65536         /* production loop cache */
 #define FM_POOL_PAGE 256            /* loop pool unit, bytes */
 
+/* A step of a field's command: the loop and volume from k / FM_STEPS of a field after the
+ * command takes effect (its vertical blank, or its start for a restart), the envelope at
+ * (2k + 1) / (2 FM_STEPS) of the field; the period holds for the field. */
+#define FM_STEPS 4
+struct fm_step {
+    const int8_t *loop;
+    uint16_t bytes;
+    uint8_t volume;
+};
+
 struct fm_voice {
     const int8_t *loop;     /* 0: silent */
     uint16_t bytes;         /* loop length, even */
@@ -28,6 +38,8 @@ struct fm_voice {
     uint8_t volume;         /* 0..64 */
     uint8_t restart;        /* key-on or new channel: start from the first sample */
     int8_t channel;         /* source: OPL channel, FM_DRUMS the rhythm drums, -1 none */
+    uint8_t steps;          /* 0: loop and volume hold the field (its middle's); FM_STEPS: step[] */
+    struct fm_step step[FM_STEPS];
 };
 
 /* Key-on counts, wrapping (fm_field's keyon, runtime.h rt_opl_keyon): 0-8 the channels' key-on
@@ -40,6 +52,13 @@ struct fm_voice {
 
 /* Set before fm_init and tfh_init: 1 for NTSC fields and Paula clock, 0 (default) PAL. */
 extern uint8_t fm_ntsc;
+/* Set before fm_init: 1 fm_field fills a melodic voice's step[] (steps FM_STEPS) when its
+ * envelope moves its loop or volume within the field, for a platform that plays them at their
+ * times (audio/paula_out.c); 0 (default) every command holds its field (steps 0). */
+extern uint8_t fm_steps;
+/* Fields a loop stays after the last field that used it (default 1): a platform playing the
+ * commands n fields late sets n + 1 (audio/paula_out.c). */
+extern uint8_t fm_keep;
 /* Loop storage (Chip RAM on the Amiga): `bytes` a multiple of 4 pages. */
 void fm_init(int8_t *pool, uint32_t bytes);
 /* One field: `opl` the 256 register bytes, `keyon` the FM_KEYS key-on counts. In rhythm mode

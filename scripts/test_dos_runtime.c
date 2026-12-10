@@ -19,7 +19,7 @@
 #include "runtime.h"
 #include "platform.h"
 #include "fm_paula.h"
-#include "fm_onset.h"
+#include "paula_out.h"
 #include "file_buffer.h"
 
 /* -- the generated program's symbols ---------------------------------------------------- */
@@ -1198,6 +1198,81 @@ static void test_fmloops(void)
     puts("fmloops: a loop rendered before found in the cache");
 }
 
+/* fm_steps: a key-on's steps from the attack's start (a slow attack louder step by step), a
+ * fast modulator decay's steps on loops of their own, a held note none; fm_steps 0 none. */
+static void test_fmsteps(void)
+{
+    static uint8_t opl[256], keyon[FM_KEYS];
+    struct fm_voice voice[FM_VOICES];
+    int8_t *pool = calloc(1, FM_POOL_BYTES);
+    for (int on = 0; on <= 1; ++on) {
+        memset(opl, 0, sizeof opl);
+        memset(keyon, 0, sizeof keyon);
+        fm_steps = (uint8_t)on;
+        fm_init(pool, FM_POOL_BYTES);
+        opl[0x20] = opl[0x23] = 0x21;           /* sustained, multiple 1 */
+        opl[0x40] = 0x00;                       /* the modulator at full level */
+        opl[0x60] = 0xf6;                       /* its attack instant, a fast decay */
+        opl[0x80] = 0xf0;                       /* to its floor, held there */
+        opl[0x63] = 0x8f;                       /* the carrier's attack over a few fields */
+        opl[0x83] = 0x0f;
+        opl[0xa0] = 0x44;
+        opl[0xb0] = 0x31;
+        keyon[0] = 1;
+        fm_field(opl, keyon, 0, voice);
+        if (!on) {
+            CHECK_EQ(voice[0].steps, 0);
+            continue;
+        }
+        CHECK_EQ(voice[0].steps, FM_STEPS);
+        CHECK(voice[0].step[0].volume < voice[0].step[3].volume);
+        CHECK(voice[0].step[0].volume < voice[0].volume);   /* the attack's start, before mid-field */
+        CHECK(voice[0].step[0].loop != voice[0].step[3].loop);
+        for (int k = 0; k < FM_STEPS; ++k) CHECK_EQ(voice[0].step[k].bytes, voice[0].bytes);
+        for (int f = 0; f < 200; ++f) fm_field(opl, keyon, 0, voice);
+        CHECK_EQ(voice[0].steps, 0);            /* both envelopes settled */
+    }
+    fm_steps = 0;
+    free(pool);
+    puts("fmsteps: a key-on's steps from its attack, a modulator decay's on loops of their own, none settled or off");
+}
+
+/* fm_keep: a loop stays the fields after its last use a delayed player still plays it. A pool
+ * of two 4096-byte loops, three patches in three fields: with fm_keep 1 the third takes the
+ * first's pages, with 2 it may not. */
+static void test_fmkeep(void)
+{
+    static uint8_t opl[256], keyon[FM_KEYS];
+    static int8_t pool[8192];
+    struct fm_voice voice[FM_VOICES];
+    const int8_t *first;
+    for (int keep = 1; keep <= 2; ++keep) {
+        memset(opl, 0, sizeof opl);
+        memset(keyon, 0, sizeof keyon);
+        fm_keep = (uint8_t)keep;
+        fm_init(pool, sizeof pool);
+        opl[0x20] = opl[0x23] = 0x21;
+        opl[0x40] = 0x10;
+        opl[0x60] = opl[0x63] = 0xf0;
+        opl[0x80] = opl[0x83] = 0x0f;
+        opl[0xa0] = 0x44;
+        opl[0xb0] = 0x24;                       /* key on, block 1: a 4096-byte loop */
+        keyon[0] = 1;
+        fm_field(opl, keyon, 0, voice);
+        CHECK_EQ(voice[0].bytes, 4096);
+        first = voice[0].loop;
+        opl[0x20] = 0x22;
+        fm_field(opl, keyon, 0, voice);
+        CHECK(voice[0].loop && voice[0].loop != first);
+        opl[0x20] = 0x23;
+        fm_field(opl, keyon, 0, voice);
+        if (keep == 1) CHECK(voice[0].loop == first);
+        else CHECK(voice[0].loop != first);
+    }
+    fm_keep = 1;
+    puts("fmkeep: a loop kept the fields a delayed player still plays it");
+}
+
 /* A sustained sine (the modulator silent) on channel c at F-number fnum, block 4, the carrier
  * at total level tl, keyed on. */
 static void fm_note(uint8_t *opl, uint8_t *keyon, int c, uint8_t fnum, uint8_t tl)
@@ -1546,119 +1621,237 @@ static void test_fmdrumkit(void)
     puts("fmdrumkit: the kit's samples a strike's, rendered at startup, no render at the strike");
 }
 
-/* audio/fm_onset.c: n ticks, deliveries advanced by `step` at each (0: held), the voices
- * started from the ticks or'ed into *started. */
-static uint32_t onset_runs;
-static void onset_ticks(int n, uint32_t step, uint16_t *started)
+/* audio/paula_out.c: the platform's Paula, recorded */
+static struct po_channel po_regs[FM_VOICES];
+static uint16_t po_dma_on, po_dma_log[16], po_dma_n, po_waited;
+void plat_paula_dma(uint16_t dmacon)
 {
-    while (n--) {
-        *started |= fm_onset_tick(onset_runs);
-        onset_runs += step;
-    }
+    if (po_dma_n < 16) po_dma_log[po_dma_n++] = dmacon;
+    if (dmacon & 0x8000) po_dma_on |= (uint16_t)(dmacon & 15);
+    else po_dma_on &= (uint16_t)~dmacon;
+}
+void plat_paula_wait(uint16_t lines)
+{
+    po_waited = lines;
 }
 
-/* audio/fm_onset.c: a key-on restart starts `delay` ticks after the tick its delivery ran in;
- * no edge, or a tick already past, leaves it to the vertical blank; a voice that changes
- * channel is disarmed; a second key-on re-arms it; the timeout starts it at the vertical
- * blank; deliveries held behind the ticks still find the tick they ran in. */
-static void test_fmonset(void)
+static void po_cmd(struct fm_voice *v, const int8_t *loop, uint8_t vol, uint8_t restart, int8_t ch)
 {
+    memset(v, 0, sizeof *v);
+    v->loop = loop;
+    v->bytes = 64;
+    v->period = 200;
+    v->volume = vol;
+    v->restart = restart;
+    v->channel = ch;
+}
+
+/* audio/paula_out.c: a field's commands at the vertical blank delay + 1 on; a key-on's restart
+ * at its tick's time plus delay + 1.5 fields, from the first interrupt at or after it, in a
+ * DMA-off wait; deliveries held behind the ticks still find the tick they ran in; a restart
+ * without an edge or without a kept tick at its field, one past its time late; a restart its
+ * time never reached restarted with the newer command; steps a quarter field apart from the
+ * start or the vertical blank; a sample's voice at the next vertical blank, the FM commands
+ * made while it was lent never on it; a tick before its field's vertical blank ran counted in
+ * the next field. */
+static void test_paulaout(void)
+{
+    static int8_t silence[PO_SILENCE_BYTES], a[64], b[64], c[64], d[64], e[64];
     struct fm_voice v[FM_VOICES];
     uint8_t keyon[FM_KEYS] = {0};
     uint32_t at[FM_SOURCES] = {0};
-    uint16_t started = 0;
-    memset(v, 0, sizeof v);
-    for (int i = 0; i < FM_VOICES; ++i) v[i].channel = -1;
-    static int8_t loop[64];
-    fm_onset_init(5, 3);
-    onset_runs = 0;
-    onset_ticks(10, 1, &started);              /* ticks 0-9 entered with 0-9 deliveries */
-    /* a key-on in tick 7's delivery (the 8th): armed for tick 12 */
-    v[0] = (struct fm_voice){loop, 64, 200, 40, 1, 2};
+    const uint16_t L = PO_LINES_PAL;
+    memset(&po_stats, 0, sizeof po_stats);
+    po_dma_n = 0;
+    po_init(po_regs, silence, 1, 1);
+    CHECK_EQ(fm_steps, 1);
+    CHECK_EQ(fm_keep, 2);
+    po_start();
+    CHECK_EQ(po_dma_on, 15);
+    CHECK(po_regs[0].lc == silence);
+    for (int i = 0; i < FM_VOICES; ++i) po_cmd(&v[i], 0, 0, 0, -1);
+    /* field 1: ticks 0-2 entered with deliveries 0-2, then the key-on in tick 1's delivery */
+    po_vblank();                               /* T 313 */
+    po_tick(0, 20);
+    po_tick(1, 100);                           /* T 413 */
+    po_tick(2, 180);
+    po_cmd(&v[0], a, 40, 1, 2);
+    v[0].steps = FM_STEPS;
+    v[0].step[0] = (struct fm_step){a, 64, 40};
+    v[0].step[1] = (struct fm_step){b, 64, 36};
+    v[0].step[2] = (struct fm_step){b, 64, 32};
+    v[0].step[3] = (struct fm_step){c, 64, 30};
     keyon[2] = 1;
-    at[2] = 8;
-    fm_onset_field(v, keyon, at);
-    CHECK_EQ(v[0].restart, 0);
-    CHECK_EQ(fm_onset_armed(), 1);
-    onset_ticks(2, 1, &started);
-    CHECK_EQ(started, 0);
-    onset_ticks(1, 1, &started);
-    CHECK_EQ(started, 1);
-    CHECK_EQ(fm_onset_stats.on_tick, 1);
-    /* a restart without an edge (a new channel): the vertical blank's */
-    v[0].restart = 1;
-    fm_onset_field(v, keyon, at);
-    CHECK_EQ(v[0].restart, 1);
-    CHECK_EQ(fm_onset_armed(), 0);
-    /* a key-on whose tick plus the delay is past: the vertical blank's, counted late */
+    at[2] = 2;
+    po_field(v, 0, keyon, at);                 /* window 3, start 413 + 2 L + L / 2 = 1195 */
+    po_vblank();
+    po_vblank();                               /* T 939: its window, not its time */
+    CHECK_EQ(po_stats.restarts, 0u);
+    po_tick(3, 250);                           /* T 1189 */
+    CHECK_EQ(po_stats.restarts, 0u);
+    po_dma_n = 0;
+    po_tick(4, 260);                           /* T 1199: started */
+    CHECK_EQ(po_stats.restarts, 1u);
+    CHECK_EQ(po_stats.timed, 1u);
+    CHECK_EQ(po_stats.lines_max, 4u);
+    CHECK_EQ(po_dma_n, 2);
+    CHECK_EQ(po_dma_log[0], 1);
+    CHECK_EQ(po_dma_log[1], 0x8001);
+    CHECK(po_regs[0].lc == a);
+    CHECK_EQ(po_regs[0].vol, 40);
+    CHECK_EQ(po_regs[0].per, 200);
+    /* steps a quarter field apart from the start */
+    po_vblank();                               /* T 1252: 53 lines in, step 0 */
+    CHECK(po_regs[0].lc == a);
+    po_step(30);                               /* T 1282: step 1 */
+    CHECK(po_regs[0].lc == b);
+    CHECK_EQ(po_regs[0].vol, 36);
+    po_step(200);                              /* T 1452: 253 lines in, step 3 */
+    CHECK(po_regs[0].lc == c);
+    CHECK_EQ(po_regs[0].vol, 30);
+    /* field 4: a continuing command, at the vertical blank of field 6; its steps from there */
+    po_cmd(&v[0], d, 20, 0, 2);
+    v[0].steps = FM_STEPS;
+    for (int k = 0; k < FM_STEPS; ++k) v[0].step[k] = (struct fm_step){k < 2 ? d : e, 64, (uint8_t)(20 - k)};
+    po_field(v, 0, keyon, at);
+    po_vblank();
+    CHECK(po_regs[0].lc == c);
+    po_vblank();                               /* T 1878 */
+    CHECK(po_regs[0].lc == d);
+    CHECK_EQ(po_regs[0].vol, 20);
+    CHECK_EQ(po_stats.restarts, 1u);
+    po_step(160);
+    CHECK(po_regs[0].lc == e);
+    CHECK_EQ(po_regs[0].vol, 18);
+    /* a restart without an edge (a voice on a new channel): at its window's vertical blank */
+    po_cmd(&v[0], a, 50, 1, 5);
+    po_field(v, 0, keyon, at);
+    po_vblank();
+    CHECK_EQ(po_stats.restarts, 1u);
+    po_vblank();
+    CHECK_EQ(po_stats.restarts, 2u);
+    CHECK(po_regs[0].lc == a);
+    CHECK_EQ(po_regs[0].vol, 50);
+    /* a key-on whose time has passed when it comes (its tick 60 fields ago is still kept, the
+     * one before it is not): late, at the next interrupt; no tick kept at all: untimed */
     keyon[2] = 2;
-    at[2] = 3;
-    fm_onset_field(v, keyon, at);
-    CHECK_EQ(v[0].restart, 1);
-    CHECK_EQ(fm_onset_stats.late, 1);
-    /* armed, then the voice plays another channel: disarmed, its tick starts nothing */
-    started = 0;
-    keyon[3] = 1;
-    at[3] = onset_runs;                        /* this tick's delivery */
-    v[1] = (struct fm_voice){loop, 64, 200, 40, 1, 3};
-    fm_onset_field(v, keyon, at);
-    CHECK_EQ(fm_onset_armed() & 2, 2);
-    v[1].channel = 4;
-    v[1].restart = 0;
-    fm_onset_field(v, keyon, at);
-    CHECK_EQ(fm_onset_armed() & 2, 0);
-    onset_ticks(8, 1, &started);
-    CHECK_EQ(started & 2, 0);
-    /* armed, a second key-on before its tick: armed for the newer one */
-    v[1] = (struct fm_voice){loop, 64, 200, 40, 1, 3};
-    keyon[3] = 2;
-    at[3] = onset_runs;
-    fm_onset_field(v, keyon, at);
-    onset_ticks(2, 1, &started);
-    v[1].restart = 1;
-    keyon[3] = 3;
-    at[3] = onset_runs;
-    fm_onset_field(v, keyon, at);
-    started = 0;
-    onset_ticks(4, 1, &started);
-    CHECK_EQ(started & 2, 0);                  /* the first key-on's tick has passed */
-    onset_ticks(2, 1, &started);
-    CHECK_EQ(started & 2, 2);
-    /* armed, no tick comes: the third vertical blank starts it */
-    v[1].restart = 1;
-    keyon[3] = 4;
-    at[3] = onset_runs;
-    fm_onset_field(v, keyon, at);
-    CHECK_EQ(fm_onset_vblank(), 0);
-    CHECK_EQ(fm_onset_vblank(), 0);
-    CHECK_EQ(fm_onset_vblank(), 2);
-    CHECK_EQ(fm_onset_armed(), 0);
-    /* deliveries held for five ticks, then caught up in one: a key-on in the burst is armed
-     * from the tick the burst ran in, not from its delivery count */
-    fm_onset_init(5, 3);
-    onset_runs = 0;
-    started = 0;
-    onset_ticks(5, 1, &started);               /* ticks 0-4 */
-    onset_ticks(5, 0, &started);               /* ticks 5-9 entered with 5: held */
-    onset_ticks(1, 5, &started);               /* tick 10: deliveries 6-10 run in it */
-    v[0] = (struct fm_voice){loop, 64, 200, 40, 1, 2};
-    keyon[2] = 9;
+    at[2] = 4;                                 /* tick 3's delivery, T 1189 */
+    po_cmd(&v[0], b, 50, 1, 2);
+    po_field(v, 0, keyon, at);
+    CHECK_EQ(po_stats.late, 1u);
+    po_step(10);
+    CHECK_EQ(po_stats.restarts, 3u);
+    CHECK(po_regs[0].lc == b);
+    keyon[2] = 3;
+    at[2] = 0;
+    po_cmd(&v[0], c, 50, 1, 2);
+    po_field(v, 0, keyon, at);
+    CHECK_EQ(po_stats.untimed, 1u);
+    po_vblank();
+    po_vblank();
+    CHECK_EQ(po_stats.restarts, 4u);
+    CHECK(po_regs[0].lc == c);
+    /* deliveries held for three ticks, then caught up in one: a key-on in the burst finds the
+     * tick the burst ran in */
+    po_tick(5, 10);
+    po_tick(6, 60);
+    po_tick(6, 110);
+    po_tick(6, 160);                           /* deliveries 7-9 run in this tick, T 160 in */
+    keyon[2] = 4;
     at[2] = 8;
-    fm_onset_field(v, keyon, at);
-    CHECK_EQ(fm_onset_armed(), 1);
-    onset_ticks(4, 1, &started);               /* ticks 11-14 */
-    CHECK_EQ(started, 0);
-    onset_ticks(1, 1, &started);               /* tick 15: 10 + 5 */
-    CHECK_EQ(started, 1);
-    /* the control: delay 0 arms nothing */
-    fm_onset_init(0, 3);
-    v[0].restart = 1;
-    keyon[2] = 10;
-    at[2] = onset_runs;
-    fm_onset_field(v, keyon, at);
-    CHECK_EQ(v[0].restart, 1);
-    CHECK_EQ(fm_onset_armed(), 0);
-    puts("fmonset: key-ons on their tick plus the delay, edges only, late and timed out at the field, disarmed, re-armed, held deliveries");
+    po_cmd(&v[0], d, 50, 1, 2);
+    po_field(v, 0, keyon, at);
+    po_vblank();
+    po_vblank();
+    po_tick(7, 160 + L / 2 - 1);
+    CHECK_EQ(po_stats.restarts, 4u);
+    po_tick(8, 160 + L / 2);
+    CHECK_EQ(po_stats.restarts, 5u);
+    /* a key-on late in the field its field task ran in: its time after the next window's
+     * vertical blank; the newer command waits and the restart starts with it */
+    keyon[2] = 5;
+    at[2] = 9;
+    po_cmd(&v[0], e, 50, 1, 2);
+    po_tick(8, 300);
+    po_field(v, 0, keyon, at);                 /* window +2, start +3 fields, 143 lines in */
+    po_cmd(&v[0], a, 33, 0, 2);
+    po_vblank();
+    po_field(v, 0, keyon, at);                 /* window +3 */
+    po_vblank();
+    po_vblank();
+    CHECK_EQ(po_stats.restarts, 5u);
+    CHECK(po_regs[0].lc == d);
+    po_step(142);
+    CHECK_EQ(po_stats.restarts, 5u);
+    po_step(143);
+    CHECK_EQ(po_stats.restarts, 6u);
+    CHECK(po_regs[0].lc == a);
+    CHECK_EQ(po_regs[0].vol, 33);
+    /* a restart no interrupt reached by the next window's vertical blank: started there, with
+     * the newer command */
+    keyon[2] = 6;
+    at[2] = 9;
+    po_cmd(&v[0], e, 50, 1, 2);
+    po_tick(8, 10);
+    po_field(v, 0, keyon, at);                 /* window +2, start there 166 lines in */
+    po_cmd(&v[0], b, 34, 0, 2);
+    po_vblank();
+    po_field(v, 0, keyon, at);                 /* window +3 */
+    po_vblank();                               /* the restart's window: not its time */
+    CHECK_EQ(po_stats.restarts, 6u);
+    po_vblank();                               /* the newer window: the restart, with it */
+    CHECK_EQ(po_stats.restarts, 7u);
+    CHECK(po_regs[0].lc == b);
+    CHECK_EQ(po_regs[0].vol, 34);
+    /* a voice lent to a sample: at the next vertical blank; the FM commands made before it
+     * (two fields' delay) never play on it, those made after it ended do */
+    po_init(po_regs, silence, 2, 0);
+    CHECK_EQ(fm_steps, 0);
+    po_start();
+    po_vblank();
+    po_cmd(&v[3], a, 40, 1, 7);
+    po_field(v, 0, keyon, at);                 /* FM, window 4 */
+    po_vblank();
+    po_cmd(&v[3], b, 64, 1, -1);
+    po_field(v, 8, keyon, at);                 /* the sample, window 3 */
+    po_vblank();
+    CHECK(po_regs[3].lc == b);
+    CHECK_EQ(po_regs[3].vol, 64);
+    po_cmd(&v[3], 0, 0, 0, -1);
+    po_field(v, 0, keyon, at);                 /* FM again (silent), window 6 */
+    po_vblank();
+    CHECK(po_regs[3].lc == b);                 /* the FM command made before the sample: skipped */
+    CHECK_EQ(po_regs[3].vol, 64);
+    po_cmd(&v[3], c, 30, 1, 7);
+    po_field(v, 0, keyon, at);                 /* window 7 */
+    po_vblank();
+    po_vblank();
+    CHECK_EQ(po_regs[3].vol, 0);
+    po_vblank();
+    CHECK(po_regs[3].lc == c);
+    CHECK_EQ(po_regs[3].vol, 30);
+    /* a tick early in the next field, before its vertical blank ran: in the next field */
+    po_tick(9, 300);
+    po_tick(10, 2);
+    keyon[4] = 1;
+    at[4] = 11;                                /* the second tick's delivery */
+    po_cmd(&v[1], d, 40, 1, 4);
+    v[3].restart = 0;
+    unsigned before = po_stats.restarts;
+    po_vblank();                               /* the vertical blank that tick came before */
+    po_field(v, 0, keyon, at);                 /* start (vfield + 1) L + 2 + 3 L + L / 2 */
+    po_vblank();
+    po_vblank();
+    po_vblank();
+    po_tick(11, 2 + L / 2 - 1);
+    CHECK_EQ(po_stats.restarts, before);
+    po_tick(12, 2 + L / 2);
+    CHECK_EQ(po_stats.restarts, before + 1);
+    po_stop();
+    CHECK_EQ(po_dma_on, 0);
+    fm_steps = 0;
+    fm_keep = 1;
+    puts("paulaout: commands at the delay's field, key-ons at their tick's time plus the delay, held deliveries, late and untimed, superseded restarts, steps, lent voices, ticks before the vertical blank");
 }
 
 #if RT_DEV_DSP && !RT_DSP_CARD
@@ -2358,7 +2551,7 @@ static const struct { const char *name; void (*run)(void); } tests[] = {
     {"gameport", test_gameport}, {"opl", test_opl}, {"dac", test_dac},
     {"chained", test_chained}, {"frame", test_frame}, {"files", test_files}, {"memory", test_memory},
     {"int20", test_int20}, {"fmfx", test_fmfx}, {"filebuf", test_filebuf}, {"palrows", test_palrows},
-    {"fmloops", test_fmloops}, {"fmvoices", test_fmvoices}, {"fmfeedback", test_fmfeedback}, {"fmpeak", test_fmpeak}, {"fmdrums", test_fmdrums}, {"fmdrumkit", test_fmdrumkit}, {"fmonset", test_fmonset}, {"cursor", test_cursor},
+    {"fmloops", test_fmloops}, {"fmvoices", test_fmvoices}, {"fmfeedback", test_fmfeedback}, {"fmpeak", test_fmpeak}, {"fmdrums", test_fmdrums}, {"fmdrumkit", test_fmdrumkit}, {"fmsteps", test_fmsteps}, {"fmkeep", test_fmkeep}, {"paulaout", test_paulaout}, {"cursor", test_cursor},
 #if !RT_EMS_GUARDS && !RT_EMS_MERGED_ALIASES
     {"guestcall", test_guestcall},
 #endif

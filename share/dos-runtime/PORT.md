@@ -247,56 +247,51 @@ the kit's sample without a render. `fm_drum_misses` counts drum sounds rendered 
 instead, a song the traces missed: add its trace. `fm_field` takes the key-on edges once per field, so a platform that restarts every voice at
 the field's start plays a driver's faster timer (a beat every 29 or 30 ticks of 145.6 Hz)
 on field boundaries: beats of 10 or 11 fields, 20 ms of onset jitter. `rt_opl_keyon_at[ch]`
-(`runtime.h`) holds `rt_irq0_runs` at channel ch's last key-on edge. For a voice with
-`restart`, a platform keeps the timer's rhythm with a constant latency in either of two
-ways: where the guest's IRQ0 comes from the platform's own timer interrupt (a CIA timer at
-the programmed rate), it arms the restart for the tick a fixed number of ticks after the
-key-on's (comparing `rt_irq0_runs` at each tick's entry) and starts the DMA from that tick's
-interrupt; or, knowing when each tick ran in the field, it starts the DMA at the same point
-one field later (a copper interrupt or a CIA one-shot). A tick older than the field's (a
-restart for a new channel, not a key-on) starts at the field's start.
+(`runtime.h`) holds `rt_irq0_runs` at channel ch's last key-on edge, and a platform whose
+guest IRQ0 comes from its own timer interrupt (a CIA timer at the programmed rate) can start
+the restart from the tick a fixed time after the key-on's. A runtime of its own records its
+count of posted IRQ0 periods, whatever it calls it, at the point where it counts the edge.
 
-The fixed number of ticks must cover the lag from a key-on to the field that arms its
-restart, measured (the field's work runs late on a slow CPU): at 65 Hz on a 68030, 3 (with 2,
-one restart in 70 came late); at 145.6 Hz, 5 held. A restart started from the tick interrupt brings its DMA-off wait into that
-interrupt (Paula idles only at a period's end: a busy wait of up to some 16 lines at the
-CIA's level 6). While a restart waits, a later field may come: it updates the armed
-voice's pitch and level, and a second key-on on the voice arms it again in place of the
-first. An armed restart that no tick reaches within a few fields (a build without the
-timer, a held timer) starts at the field, so a voice is never armed forever. Ticks that
-catch up in a burst after the timer was held arrive late whatever the delay. A runtime of
-its own records its count of posted IRQ0 periods, whatever it calls it,
-at the point where it counts the edge. Check it with a count of restarts on their tick
-against late ones, and plants that restart at the field, one tick early, and never (a
-host test of the arming catches all three). The late count depends
-on where `fm_field` runs: from the vertical blank the lag is bounded and a small delay
-leaves none late; from the first poll point after it (`rt_video_refresh`), main-thread work
-gives the lag a long tail (one port: most within 7 ticks of 291.3 Hz, some past 63;
-another at 256 Hz on a 68030: 42% on their tick at 4, 76% at 6, about 90% at 8, about 95%
-at 10). A larger delay there buys little and cuts more notes short by the next key-on, so
-take the bulk and bound the check at the measured ratio. The delay must stay below the
-music's shortest gap between key-ons on one channel (measure it): a key-on inside the
-delay re-arms the voice before the armed note starts, and that note is lost. A late restart starts at the vertical blank, no later than
-without the record.
+`audio/paula_out.c` (`paula_out.h`) is the Paula backend that does this, and plays the rest of
+the commands to match: every command plays a fixed number of fields after the field that made
+it, so starts, steps, envelopes and key-offs keep one latency and notes keep their lengths. A
+field's commands take effect at the vertical blank `delay` + 1 after the field task that made
+them; a key-on's restart at its tick's time plus `delay` + 1.5 fields, from the first tick or
+other interrupt at or after it, in one DMA-off wait for the restarts of that interrupt (Paula
+idles only at a period's end: a busy wait of up to some 16 lines, at the interrupt's level).
+A key-on's time is the tick its delivery ran in (each tick's entry records `rt_irq0_runs` and
+the beam's time), so deliveries the runtime held or posted late keep the wall-clock latency.
+A restart without a key-on edge (a voice moved to another channel) or older than the ticks kept
+starts at its field's vertical blank; one past its time when it comes starts at the next
+interrupt, counted late; a newer command for the voice waits for a restart still waiting, and
+the restart starts with the newest. With `fm_steps` the re-hoster's steps (`fm_voice.step`)
+play a quarter field apart, from a restart's start or a command's vertical blank (the last one
+held). Voices the platform lends to samples (its effect player, `sb_play.c`) bypass the delay:
+their commands take effect at the next vertical blank, and the FM commands made while a voice
+was lent never play on it. The platform keeps the sample players, Chip RAM and the interrupts:
 
-`audio/fm_onset.c` (`fm_onset.h`) is this state machine; a platform keeps only the Paula writes
-and each voice's pending command:
+- `po_init(regs, silence, delay, steps)` before `fm_init` (it sets `fm_steps`, and `fm_keep`
+  to `delay` + 1 so a loop outlives the fields it still plays in); `plat_paula_dma` and
+  `plat_paula_wait` (a DMACON write, a wait in raster lines) are the platform's.
+- `po_start()` / `po_stop()` when the platform takes Paula and gives it back.
+- `po_field(v, lent, keyon, keyon_at)` after `fm_field` and the sample players, with the
+  field's copies of `rt_opl_keyon` and `rt_opl_keyon_at`; `po_vblank()` at each vertical
+  blank; `po_step(line)` from any other interrupt; all three with the tick held off.
+- `po_tick(rt_irq0_runs, line)` at each tick's entry, before that tick's IRQ0 delivery; `line`
+  is the beam's (VPOSR's V8 with VHPOSR's line).
+- `po_stats`: restarts on their time and the latest one came after it (lines), late, untimed,
+  steps, and fields whose commands came after their vertical blank.
 
-- `fm_onset_init(delay, timeout)`: the measured delay in the platform's ticks (0: the
-  control, every restart at the vertical blank) and the fields an armed voice waits.
-- `fm_onset_tick(rt_irq0_runs)` from each tick's interrupt, before that tick's IRQ0 delivery:
-  it records the deliveries at the tick's entry (a key-on's stamp finds the tick its delivery
-  ran in, so deliveries the runtime held or posted late keep the wall-clock latency) and
-  returns the voices to start now, from their pending commands, in one DMA-off wait.
-- `fm_onset_field(v, keyon, keyon_at)` after `fm_field` and the voices lent to samples, with
-  the tick held off: it arms a restart only for a key-on edge, clears its `restart`, disarms a
-  voice that falls silent or plays another channel, re-arms one on a second key-on, and
-  leaves a restart without an edge, past its tick or older than `FM_ONSET_RING` ticks to the
-  vertical blank, counted late.
-- `fm_onset_vblank()` at the vertical blank, with the tick held off: the armed voices out of
-  time, to start now; `fm_onset_armed()`: the voices the vertical blank leaves alone.
-- `fm_onset_stats`: on their tick, late, timed out, started from a later tick (ticks skipped),
-  and the fewest ticks left when one was armed.
+The delay must cover the lag from a key-on to the field task that sees it, measured (the field's
+work runs late on a slow CPU): starts whose time has passed are late, and with `delay` 0 a
+field task that finishes past the field's middle makes them late. Where `fm_field` runs from
+the first poll point after the vertical blank (`rt_video_refresh`), main-thread work gives the
+lag a long tail (one port: most within 7 ticks of 291.3 Hz, some past 63; another at 256 Hz on
+a 68030: about 90% within 31 ms, about 95% within 39 ms): take the bulk and bound the check at
+the measured ratio. Steps need an interrupt at least every quarter field: the game's timer, or
+`po_step` from a timer of the platform's own where the game's is slower. Check it with
+`po_stats` against plants that start every note at the vertical blank, one field early, and
+never (the host test `paulaout` catches the backend's own).
 
 ### The port's own declarations
 

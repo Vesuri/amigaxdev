@@ -616,6 +616,14 @@ re-inserts the system copper list after every `WaitTOF`.
     mid-waveform; a voice per fixed group of channels displaces louder notes when a driver
     spreads its notes over the channels;
   - take the modulator's level for a field's loop at the field's middle, as the carrier's;
+  - play every command a fixed number of fields after the field that made it, a key-on's
+    restart at the time of the tick it came in plus that delay, from the first interrupt at or
+    after it, so starts, envelopes and key-offs keep one latency and notes their lengths.
+    Against Nuked OPL (third-octave bands, 10 ms windows, the first 100 ms after each rise)
+    starting at the key-on instead of the next field took the attacks' error from 6.2 to 4.7 dB
+    on one song and from 8.7 to 6.8 dB on another. Within the field, quarter-field steps of the
+    loop and volume, from a restart's attack start or the field's start, took it a further
+    0.1-0.5 dB lower on four songs and 0.3 dB higher on a fifth;
   - play a key-on's field of an instant attack at the note's peak: its loudest stretch came
     between the key-on and the field, and a fast decay (a drum: 6 dB a field) has lost it by the
     field's middle, which played drum hits 6 dB too quiet;
@@ -646,8 +654,8 @@ re-inserts the system copper list after every `WaitTOF`.
   Music re-hosts live; effects are prerendered at start-up from the driver's own writes
   (playbook §9). One gunshot re-hosted live rendered 192 KB of loops in its 0.88 s, about
   19 M cycles, some 40% of a 50 MHz 68030. Real-time software OPL synthesis, mixed per
-  sample, was estimated at 15–35% of the CPU and rejected. No shared re-hoster exists yet
-  ([open work](../open-work.md)).
+  sample, was estimated at 15–35% of the CPU and rejected. The shared re-hoster and Paula
+  backend are `share/dos-runtime/audio` (`fm_paula.c`, `paula_out.c`; `PORT.md`).
 - Keep the refresh in the VBI and bounded in time, with no per-sample interrupt mixer.
   When the original drives more voices than it has channels, port its priority mixer and map
   its channels to Paula's, rather than mixing voices together (for example, 16 voice slots
