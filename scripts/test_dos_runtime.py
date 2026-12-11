@@ -70,7 +70,8 @@ no VGA registers), runs:
   key-on's restart at its tick's time plus the delay and 1.5 fields (held deliveries
   included) in a DMA-off wait, one without an edge or a kept tick at its field, one past its
   time late, one no interrupt reached with the newer command; steps a quarter field apart; a
-  sample's voice at the next vertical blank, never the FM commands made while it was lent.
+  sample's voice at the next vertical blank, never the FM commands made while it was lent; a
+  step or tick with nothing queued or due does not scan the queue.
 - ega: the EGA model's mode set, write modes 0-2 through the map mask, the bit mask and the
   latches, read modes 0 and 1, the marks of page 0 in bytes, a rep stosb, the present of
   the marked words from the planes, the attribute palette after the stored rows, the stops;
@@ -268,6 +269,7 @@ PLANTS = [
     ("audio/fm_paula.c", "    if (fb && r8) {", "    if (fb && r8 && 0) {", "fmfeedback"),
     ("audio/fm_paula.c", "#define CHIP_RATE(fb, lg) ((fb) >= 4 || ((fb) && (lg) < 7))", "#define CHIP_RATE(fb, lg) (fb)",
      "fmfeedback"),
+    ("audio/paula_out.c", "    if (!queued && (int32_t)(t + early - next_due) < 0) {", "    if (0) {", "paulaout"),
     ("audio/fm_paula.c", "                o.rout = 0;\n            }", "            }", "fmpeak"),
     ("audio/fm_paula.c", "        if (c > FM_DRUMS && keyon[c] != last_keyon[c]) struck |=", "        if (0 && keyon[c] != last_keyon[c]) struck |=", "fmdrums"),
     ("audio/fm_paula.c", "            if (r == 1 && o == drum_op[b]) v = 0;          /* its level is the volume's */\n", "", "fmdrums"),

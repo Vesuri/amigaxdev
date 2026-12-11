@@ -65,6 +65,7 @@ struct po_stats {
     uint32_t lines_max;             /* the latest a timed start came after its time, lines */
     uint32_t steps;                 /* steps applied */
     uint32_t stale;                 /* fields whose commands came after their vertical blank */
+    uint32_t scans;                 /* services that looked at the queue (the rest had nothing due) */
 };
 extern struct po_stats po_stats;
 

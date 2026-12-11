@@ -1791,6 +1791,12 @@ static void test_paulaout(void)
     po_step(200);                              /* T 1452: 263 lines in, step 3 */
     CHECK(po_regs[0].lc == c);
     CHECK_EQ(po_regs[0].vol, 30);
+    {   /* nothing queued or due: a step or tick does not scan the queue */
+        uint32_t scans = po_stats.scans;
+        po_step(230);
+        po_tick(5, 260);
+        CHECK_EQ(po_stats.scans, scans);
+    }
     /* field 4: a continuing command, at the vertical blank of field 6; its steps from there */
     po_cmd(&v[0], d, 20, 0, 2);
     v[0].steps = FM_STEPS;
@@ -1963,7 +1969,7 @@ static void test_paulaout(void)
     CHECK_EQ(po_dma_on, 0);
     fm_steps = 0;
     fm_keep = 1;
-    puts("paulaout: commands at the delay's field, key-ons at their tick's time plus the delay, held deliveries, late and untimed, superseded restarts, steps, lent voices, ticks before the vertical blank");
+    puts("paulaout: commands at the delay's field, key-ons at their tick's time plus the delay, held deliveries, late and untimed, superseded restarts, steps, lent voices, ticks before the vertical blank, nothing due no scan");
 }
 
 #if RT_DEV_DSP && !RT_DSP_CARD

@@ -33,6 +33,8 @@ FM_ALIGNED static uint32_t vfield;
 FM_ALIGNED static uint32_t last_line;
 FM_ALIGNED static uint32_t last_made;
 FM_ALIGNED static uint32_t ticks;
+FM_ALIGNED static uint32_t next_due;    /* no entry or step is due before this time */
+static uint8_t queued;                  /* entries queued since the last service */
 FM_ALIGNED static uint32_t ring_runs[PO_RING];
 FM_ALIGNED static uint32_t ring_time[PO_RING];
 static uint8_t last_keyon[FM_SOURCES];
@@ -107,6 +109,7 @@ void po_start(void)
     for (c = 0; c < FM_SOURCES; ++c) {
         last_keyon[c] = 0;
     }
+    queued = 1;
     plat_paula_dma((uint16_t)(DMAF_SETCLR | AUD_ALL));
     running = 1;
 }
@@ -190,6 +193,7 @@ void po_field(const struct fm_voice *v, uint8_t lent, const uint8_t *keyon, cons
     for (c = 0; c < FM_SOURCES; ++c) {
         last_keyon[c] = keyon[c];
     }
+    queued = 1;
 }
 
 /* At time t: each channel's newest due entry (a command whose vertical blank has come, a
@@ -199,6 +203,13 @@ static void service(uint32_t t, uint32_t early)
 {
     uint16_t restart = 0, outgoing = 0, n;
     uint8_t c, w;
+    uint32_t due;
+    /* nothing due: a compare (most ticks, steps and vertical blanks) */
+    if (!queued && (int32_t)(t + early - next_due) < 0) {
+        return;
+    }
+    queued = 0;
+    ++po_stats.scans;
     for (c = 0; c < FM_VOICES; ++c) {
         struct entry *best = 0, *wait = 0;
         uint8_t again = 0;
@@ -307,6 +318,30 @@ static void service(uint32_t t, uint32_t early)
             ++po_stats.steps;
         }
     }
+    /* the next time anything is due: a command at its vertical blank, a restart at its time (a
+     * tick's `early` reaches it sooner), a step at its quarter */
+    due = t + 0x40000000u;
+    for (c = 0; c < FM_VOICES; ++c) {
+        const struct fm_voice *v = &pl[c].v;
+        for (w = 0; w < NQ; ++w) {
+            const struct entry *e = &q[w][c];
+            uint32_t at;
+            if (e->state == E_NONE) {
+                continue;
+            }
+            at = e->state == E_RESTART ? e->start : e->window * lines;
+            if ((int32_t)(at - due) < 0) {
+                due = at;
+            }
+        }
+        if (v->steps && v->loop && pl[c].k < FM_STEPS - 1) {
+            uint32_t at = pl[c].origin + ((uint32_t)(pl[c].k + 1) * lines + FM_STEPS - 1) / FM_STEPS;
+            if ((int32_t)(at - due) < 0) {
+                due = at;
+            }
+        }
+    }
+    next_due = due;
 }
 
 /* A restart due less than half a tick after this tick starts at it: the tick nearest its time,
