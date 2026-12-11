@@ -262,7 +262,7 @@ PLANTS = [
      "dac"),
     ("ports.c", "        v = (uint8_t)(0x2a | dsp_busy);\n        dsp_busy ^= 0x80;\n        break;\n#else\n    case 0x22c: v = 0x2a;",
      "        v = (uint8_t)(0x2a | dsp_busy);\n        break;\n#else\n    case 0x22c: v = 0x2a;", "dsp"),
-    ("audio/fm_paula.c", "    bucket[bucket_of(key)] = (int8_t)slot;\n", "", "fmloops"),
+    ("audio/fm_paula.c", "    bucket[bucket_of(key)] = (int16_t)slot;\n", "", "fmloops"),
     ("audio/fm_paula.c", "if (lo && (hi - lo) * UNISON_DIV <= lo && same_patch(opl, c, d)) {", "if (lo && (hi - lo) * UNISON_DIV < lo / 1024 && same_patch(opl, c, d)) {", "fmvoices"),
     ("audio/fm_paula.c", "r = (opl[0xb0 + d] & 0x20) && !newkey[d] ? 3 : r > 1 ? r : 1;", "r = r > 1 ? r : 1;", "fmvoices"),
     ("audio/fm_paula.c", "            choice[i] = choose_channel(score, 0, FM_SOURCES - 1);",

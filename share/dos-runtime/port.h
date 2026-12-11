@@ -681,8 +681,9 @@
  * FILE_BUFFER_RELEASE           1: file_buffer_release, a handle's buffer freed before a large
  *                               allocation (a platform short of memory)
  * FM_LOOP_INDEX                 1: fm_paula.c's loop cache found through a hashed index of its
- *                               keys (a bucket per key hash, the slots chained); 0: a scan of
- *                               every slot per lookup
+ *                               keys (a bucket per key hash, the slots chained), 256 slots, a
+ *                               slot per pool page; 0: 64 slots, a scan of every slot per lookup
+ *                               (about twice the renders: loops evicted while their keys recur)
  * FM_EFFECT_ATTACK_END          1 (with FM_EFFECT_FIXES): an effect's attack that ends within a
  *                               tick's envelope step starts a slow decay at the chip's timer
  *                               from 0, not decayed twice over the tick

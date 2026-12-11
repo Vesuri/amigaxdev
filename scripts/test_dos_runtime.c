@@ -1195,7 +1195,31 @@ static void test_fmloops(void)
     fm_field(opl, keyon, 0, voice);
     CHECK_EQ(fm_renders, second);
     CHECK(voice[0].loop != 0 || voice[1].loop != 0 || voice[2].loop != 0 || voice[3].loop != 0);
-    puts("fmloops: a loop rendered before found in the cache");
+    /* 200 other loops, then the first again: still cached (the index's 256 slots, a slot per
+     * page); then past the slots, the oldest evicted and every key still played */
+    for (int k = 0; k < 200; ++k) {
+        opl[0x40] = (uint8_t)(k % 50);
+        opl[0x20] = (uint8_t)(0x22 + k / 50);
+        fm_field(opl, keyon, 0, voice);
+    }
+    opl[0x40] = 0x10;
+    opl[0x20] = 0x21;
+    uint32_t before = fm_renders;
+    fm_field(opl, keyon, 0, voice);
+#if FM_LOOP_INDEX
+    CHECK_EQ(fm_renders, before);
+#else
+    CHECK(fm_renders == before + 1);
+#endif
+    for (int k = 0; k < 400; ++k) {
+        opl[0x40] = (uint8_t)(k % 50);
+        opl[0x20] = (uint8_t)(0x26 + k / 50);
+        before = fm_renders;
+        fm_field(opl, keyon, 0, voice);
+        CHECK(fm_renders == before + 1);
+        CHECK(voice[0].loop != 0 || voice[1].loop != 0 || voice[2].loop != 0 || voice[3].loop != 0);
+    }
+    puts("fmloops: a loop rendered before found in the cache, 200 other loops later; past the slots the oldest evicted");
 }
 
 /* fm_steps: a key-on's steps from the attack's start (a slow attack louder step by step), a
