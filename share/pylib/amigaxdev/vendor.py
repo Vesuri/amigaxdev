@@ -191,6 +191,7 @@ def sync(tree: Tree, project: Path, src: str | None, commit: str | None) -> int:
         for p in listing:
             (dest / p).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(root / p, dest / p)
+            shutil.copymode(root / p, dest / p)   # a tool stays runnable
         for d in sorted((x for x in dest.rglob('*') if x.is_dir()), reverse=True):
             if not any(d.iterdir()):
                 d.rmdir()
@@ -418,6 +419,7 @@ def fleet(tree: Tree, candidate: Path, baselines: list[Path], overlays: dict[str
         for p in canon:
             (dest / p).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(candidate / p, dest / p)
+            shutil.copymode(candidate / p, dest / p)
         write_vendor(dest / 'VENDOR', tree, canon, '-')
         name = b.name
         if name in overlays:

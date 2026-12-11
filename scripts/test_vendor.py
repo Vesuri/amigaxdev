@@ -79,6 +79,7 @@ def main():
         (canon / 'core.py').write_text('def body():\n    return "code v1\\n"\n')
         (canon / 'harness').mkdir()
         (canon / 'harness/h.py').write_text('X = 1\n')
+        (canon / 'harness/h.py').chmod(0o755)      # a tool: it stays executable in the port
         commit(ax, 'tree v1')
         repo(port)
         (port / 'gen.py').write_text(GEN)
@@ -94,6 +95,8 @@ def main():
         quiet(lambda: V.sync(TREE, port, str(ax), None))
         if (port / 'translator/old.py').exists() or not (port / 'translator/harness/h.py').is_file():
             sys.exit('FAIL: sync did not replace the copy')
+        if not os.access(port / 'translator/harness/h.py', os.X_OK):
+            sys.exit('FAIL: sync dropped an executable file\'s mode')
         commit(port, 'sync')
         r, out = quiet(lambda: V.verify(TREE, port))
         if r or '3 files' not in out:
