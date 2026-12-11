@@ -1529,6 +1529,7 @@ void fm_field(const uint8_t *opl, const uint8_t *keyon, uint16_t mute_mask, stru
     {
         uint32_t x[9];
         uint8_t d, lead[9];
+        uint16_t grouped = 0;   /* the leads of two or more layers: a lone note's group is itself */
         for (c = 0; c < 9; ++c) {
             x[c] = (uint32_t)(opl[0xa0 + c] | (opl[0xb0 + c] & 3) << 8) << ((opl[0xb0 + c] >> 2) & 7);
             lead[c] = c;
@@ -1542,13 +1543,16 @@ void fm_field(const uint8_t *opl, const uint8_t *keyon, uint16_t mute_mask, stru
                 if ((taken >> d & 1) || att[d] >= ATT_SILENT || lead[d] != d) continue;
                 lo = x[c] < x[d] ? x[c] : x[d];
                 hi = x[c] < x[d] ? x[d] : x[c];
-                if (lo && (hi - lo) * UNISON_DIV <= lo) lead[d] = c;
+                if (lo && (hi - lo) * UNISON_DIV <= lo) {
+                    lead[d] = c;
+                    grouped |= (uint16_t)(1u << c);
+                }
             }
         }
         for (c = 0; c < 9; ++c) {
             uint8_t best = 0xff, rank = 0, r;
             uint16_t sum = 0xffff;
-            if (lead[c] != c) continue;
+            if (!(grouped >> c & 1)) continue;
             for (d = c; d < 9; ++d) {
                 if (lead[d] != c) continue;
                 r = newkey[d] ? 2 : 0;
