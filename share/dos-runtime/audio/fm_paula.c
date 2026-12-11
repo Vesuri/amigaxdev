@@ -469,27 +469,28 @@ static void render_add_run(int8_t *dst, uint16_t settle, uint16_t bytes, const u
  * chip samples (to half a step of the chip's phase), so the loop ends where it began. cc, cm: the
  * carrier's and modulator's cycles a loop, 16.16. Additive (cnt): the modulator's output
  * through lo and the unmodulated carrier through wc/lc, the sum halved. */
-static void render_chip_rate(int8_t *dst, uint16_t bytes, const uint16_t *wm, const uint16_t *lm,
-    const int16_t *cw, const uint16_t *lo, const uint16_t *wc, const uint16_t *lc, uint32_t cc, uint32_t cm,
-    uint8_t fb, uint8_t cnt, uint16_t r8)
+static inline __attribute__((always_inline)) void render_chip_rate(int8_t *dst, uint16_t bytes,
+    const uint16_t *wm, const uint16_t *lm, const int16_t *cw, const uint16_t *lo, const uint16_t *wc,
+    const uint16_t *lc, uint32_t cc, uint32_t cm, uint8_t fb, uint8_t cnt, uint16_t r8)
 {
     uint32_t steps = ((uint32_t)bytes * r8 + 4) >> 3, settle = FB_SETTLE;
-    /* the phases 8.24: a loop is under 256 cycles, and the increments' rounding moves its end
-     * at most half a step of the chip's 10-bit phase (2^-25 a sample, 2^14 samples at most) */
-    uint32_t ic = ((cc << 8) + steps / 2) / steps, im = ((cm << 8) + steps / 2) / steps;
+    /* the phases 6.26, the chip's 10-bit phase in the high word (a swap, not a shift): a loop
+     * is under 64 cycles (cc, cm under 2^22), and the increments' rounding moves its end at most
+     * a quarter step of the chip's phase (2^-27 a sample, 2^14 samples at most) */
+    uint32_t ic = ((cc << 10) + steps / 2) / steps, im = ((cm << 10) + steps / 2) / steps;
     uint32_t pc = 0, pm = 0, k = 0, next, q, r;
     int16_t p1 = 0, p2 = 0, m, c;
     int32_t sum;
     uint16_t i, w, n;
 #define CHIP_STEP do { \
-        w = wm[(uint16_t)((pm >> 14) + ((p1 + p2) >> (9 - fb))) & 0x3ff]; \
+        w = wm[(uint16_t)((pm >> 16) + ((p1 + p2) >> (9 - fb))) & 0x3ff]; \
         m = (int16_t)(lm[w & 0x7fff] ^ (uint16_t)((int16_t)w >> 15)); \
         if (cnt) { \
             int16_t o = (int16_t)(lo[w & 0x7fff] ^ (uint16_t)((int16_t)w >> 15)); \
-            uint16_t v = wc[(uint16_t)(pc >> 14) & 0x3ff]; \
+            uint16_t v = wc[(uint16_t)(pc >> 16) & 0x3ff]; \
             c = (int16_t)(((int16_t)(lc[v & 0x7fff] ^ (uint16_t)((int16_t)v >> 15)) + o) >> 1); \
         } else { \
-            c = cw[(uint16_t)((pc >> 14) + m) & 0x3ff]; \
+            c = cw[(uint16_t)((pc >> 16) + m) & 0x3ff]; \
         } \
         p2 = p1; \
         p1 = m; \
@@ -749,9 +750,13 @@ static __attribute__((noinline)) void render(int8_t *dst, uint64_t key, uint16_t
     }
     if (fb && r8) {
         uint16_t mo = (uint16_t)((key >> ADD_MOD) & 511), co = (uint16_t)((key >> ADD_CAR) & 511);
-        render_chip_rate(dst, bytes, wm, lm, cw, linear_exp + ((uint32_t)mo << 3), wave[wfc],
-                         linear_exp + ((uint32_t)co << 3), ((uint32_t)mt[mc] << 16) / g, ((uint32_t)mt[mm] << 16) / g,
-                         fb, cnt, r8);
+        const uint16_t *lo = linear_exp + ((uint32_t)mo << 3), *lc = linear_exp + ((uint32_t)co << 3);
+        uint32_t cc = ((uint32_t)mt[mc] << 16) / g, cm = ((uint32_t)mt[mm] << 16) / g;
+        if (cnt) {      /* each connection its own loop: the test out of the chip samples */
+            render_chip_rate(dst, bytes, wm, lm, cw, lo, wave[wfc], lc, cc, cm, fb, 1, r8);
+        } else {
+            render_chip_rate(dst, bytes, wm, lm, cw, lo, wave[wfc], lc, cc, cm, fb, 0, r8);
+        }
     } else if (cnt) {
         uint16_t mo = (uint16_t)((key >> ADD_MOD) & 511), co = (uint16_t)((key >> ADD_CAR) & 511);
         render_add_run(dst, fb ? FB_SETTLE : 0, bytes, wm, lm, linear_exp + ((uint32_t)mo << 3),
