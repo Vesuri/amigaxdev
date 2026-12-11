@@ -34,7 +34,7 @@ FM_ALIGNED static uint32_t last_line;
 FM_ALIGNED static uint32_t last_made;
 FM_ALIGNED static uint32_t ticks;
 FM_ALIGNED static uint32_t next_due;    /* no entry or step is due before this time */
-static uint8_t queued;                  /* entries queued since the last service */
+static uint8_t queued;                  /* a scan due whatever the time (the start) */
 FM_ALIGNED static uint32_t ring_runs[PO_RING];
 FM_ALIGNED static uint32_t ring_time[PO_RING];
 static uint8_t last_keyon[FM_SOURCES];
@@ -163,6 +163,9 @@ void po_field(const struct fm_voice *v, uint8_t lent, const uint8_t *keyon, cons
             n->timed = 0;
             n->state = v[c].restart && v[c].loop ? E_RESTART : E_CMD;
             lent_until[c] = vfield + 1;
+            if ((int32_t)(n->start - next_due) < 0) {
+                next_due = n->start;
+            }
             continue;
         }
         e->v = v[c];
@@ -189,11 +192,13 @@ void po_field(const struct fm_voice *v, uint8_t lent, const uint8_t *keyon, cons
                 }
             }
         }
+        if ((int32_t)(e->start - next_due) < 0) {
+            next_due = e->start;    /* a command's vertical blank or a restart's time */
+        }
     }
     for (c = 0; c < FM_SOURCES; ++c) {
         last_keyon[c] = keyon[c];
     }
-    queued = 1;
 }
 
 /* At time t: each channel's newest due entry (a command whose vertical blank has come, a
