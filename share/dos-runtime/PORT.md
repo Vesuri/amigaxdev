@@ -327,8 +327,11 @@ field task that finishes past the field's middle makes them late. Where `fm_fiel
 the first poll point after the vertical blank (`rt_video_refresh`), main-thread work gives the
 lag a long tail (one port: most within 7 ticks of 291.3 Hz, some past 63; another at 256 Hz on
 a 68030: about 90% within 31 ms, about 95% within 39 ms): take the bulk and bound the check at
-the measured ratio. Steps need an interrupt at least every quarter field: the game's timer, or
-`po_step` from a timer of the platform's own where the game's is slower. Check it with
+the measured ratio. The restarts' timing, and the steps, need an interrupt at least every
+quarter field: the game's timer, or `po_step` from a timer of the platform's own where the
+game's is slower. That holds with steps 0 too: a restart's time (its tick plus `delay` + 1.5
+fields) falls between a slow timer's ticks (one port at 65 Hz measured timed starts up to 180
+lines late without them, 0 with `po_step` at the field's quarters). Check it with
 `po_stats` against plants that start every note at the vertical blank, one field early, and
 never (the host test `paulaout` catches the backend's own). `keyon_at` all `0xffffffff` makes
 every restart untimed (it starts at its field's vertical blank): `key_time` compares the
