@@ -25,6 +25,9 @@ while [ $# -gt 0 ]; do
 done
 [ -f "$config/port_config.h" ] || { echo "fm-check: no port_config.h in $config" >&2; exit 2; }
 [ -n "$nuked" ] && [ -f "$nuked/nukedopl.cpp" ] || { echo "fm-check: -k NUKED_DIR with nukedopl.cpp needed" >&2; exit 2; }
+grep -q FM_LEVEL_SHIFT "$audio/fm_paula.h" "$audio/fm_paula.c" 2>/dev/null ||
+  case "${FM_CHECK_CFLAGS:-}" in *FM_LEVEL_SHIFT*) ;; *)
+    echo "fm-check: warning: $audio has no FM_LEVEL_SHIFT; levels assume loops at the chip's output >> 5 (FM_CHECK_CFLAGS=-DFM_LEVEL_SHIFT=N for an older copy's shift)" >&2 ;; esac
 work=$(mktemp -d "${TMPDIR:-/tmp}/fm-check.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 ${CC:-cc} -std=c99 -O2 -I "$config" -I "$audio" -I "$runtime" -c "$audio/fm_paula.c" -o "$work/fm_paula.o"

@@ -672,16 +672,13 @@ def test_render_tool(work: Path, port: Path) -> str | None:
 NUKED = Path(os.environ.get("NUKED_OPL_DIR", TREE.parents[1] / "tmp/build/dosbox-x/src/hardware"))
 
 
-def test_check_tool(work: Path, port: Path) -> str | None:
-    """tools/fm-check (with Nuked OPL, skipped without it): a held note and a unison pair pass
-    level and pitch; a planted level or pitch fault fails."""
-    if not (NUKED / "nukedopl.cpp").is_file():
-        print(f"fm-check: skipped, no Nuked OPL at {NUKED} (NUKED_OPL_DIR)")
-        return None
-    rows = [(0, 0x01, 0x20)]
+def check_trace(path: Path, mult: int = 0x21, bd: int = 0x00) -> None:
+    """A held note and a unison pair whose carriers' levels move, for fm-check: `mult` the
+    operators' 20h-35h, `bd` the BDh written first."""
+    rows = [(0, 0x01, 0x20), (0, 0xbd, bd)]
     for c, fnum in ((0, 0x141), (1, 0x142), (2, 0x1c0)):
         m = (c // 3) * 8 + c % 3
-        rows += [(0, 0x20 + m, 0x21), (0, 0x23 + m, 0x21), (0, 0x40 + m, 0x10), (0, 0x43 + m, 0x10),
+        rows += [(0, 0x20 + m, mult), (0, 0x23 + m, mult), (0, 0x40 + m, 0x10), (0, 0x43 + m, 0x10),
                  (0, 0x60 + m, 0xf0), (0, 0x63 + m, 0xf0), (0, 0x80 + m, 0x0f), (0, 0x83 + m, 0x0f),
                  (0, 0xc0 + c, 0x00), (0, 0xa0 + c, fnum & 0xff)]
     # the carriers' levels move 2.25 dB every two fields, up and down, so a stale volume shows
@@ -690,12 +687,27 @@ def test_check_tool(work: Path, port: Path) -> str | None:
     rows += [(200, 0xb0, 0x31 | 0x20), (200, 0xb1, 0x31 | 0x20), (200, 0xb2, 0x31 | 0x20),
              (2200, 0xb0, 0x11), (2200, 0xb1, 0x11), (2200, 0xb2, 0x11), (2600, 0xbd, 0x00)]
     rows.sort(key=lambda w: w[0])
+    path.write_text("ms,reg,value\n" + "".join(f"{ms:.3f},0x{r:02x},0x{v:02x}\n" for ms, r, v in rows))
+
+
+def test_check_tool(work: Path, port: Path) -> str | None:
+    """tools/fm-check (with Nuked OPL, skipped without it): a held note and a unison pair pass
+    level and pitch, with deep tremolo and vibrato too (pitch still checked); a planted level
+    or pitch fault fails."""
+    if not (NUKED / "nukedopl.cpp").is_file():
+        print(f"fm-check: skipped, no Nuked OPL at {NUKED} (NUKED_OPL_DIR)")
+        return None
     trace = work / "check.csv"
-    trace.write_text("ms,reg,value\n" + "".join(f"{ms:.3f},0x{r:02x},0x{v:02x}\n" for ms, r, v in rows))
+    check_trace(trace)
     tool = str(TREE / "tools/fm-check")
     r = run([tool, "-c", str(port), "-k", str(NUKED), str(trace), str(work / "check.wav")])
     if r.returncode or " ok" not in r.stdout:
         return f"fm-check fails a held note and a unison pair: {r.stdout.strip()} {r.stderr.strip()}"
+    lfo = work / "check-lfo.csv"
+    check_trace(lfo, 0xe1, 0x80)
+    r = run([tool, "-c", str(port), "-k", str(NUKED), str(lfo), str(work / "check.wav")])
+    if r.returncode or " ok" not in r.stdout or "pitch 0/0" in r.stdout:
+        return f"fm-check fails or skips pitch on notes with deep tremolo and vibrato: {r.stdout.strip()} {r.stderr.strip()}"
     for fault in ("level", "pitch"):
         r = run([tool, "-c", str(port), "-k", str(NUKED), str(trace), str(work / "check.wav"), "--sabotage", fault])
         if r.returncode == 0:
