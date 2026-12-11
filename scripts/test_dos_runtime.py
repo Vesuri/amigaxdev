@@ -61,6 +61,8 @@ no VGA registers), runs:
   sound kept once; a store too small keeps fewer; fm_init empties the kit.
 - fmsteps: fm_field's steps with fm_steps: a key-on's from its attack's start, a modulator decay's
   on loops of their own, none once settled or with fm_steps 0.
+- fmlfo: FM_FIELD_LFO's deep vibrato moves a VIB carrier's period, its deep tremolo an AM
+  operator's volume, and neither moves a note without them.
 - fmkeep: a loop stays the fm_keep fields after its last use (a pool of two loops, three patches).
 - paulaout: audio/paula_out.c plays a field's commands at the vertical blank its delay on, a
   key-on's restart at its tick's time plus the delay and 1.5 fields (held deliveries
@@ -137,7 +139,7 @@ CC = os.environ.get("CC", "cc")
 CFLAGS = ["-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror"]
 JOBS = max(1, int(os.environ.get("AMIGA_JOBS") or (os.cpu_count() or 2) // 2))
 TESTS = ("exec", "pit", "irq0", "kbc", "gameport", "opl", "dac", "chained", "frame", "files",
-         "memory", "int20", "fmfx", "filebuf", "palrows", "fmloops", "fmvoices", "fmfeedback", "fmpeak", "fmdrums", "fmdrumkit", "fmsteps", "fmkeep", "paulaout", "cursor", "guestcall", "biostick")
+         "memory", "int20", "fmfx", "filebuf", "palrows", "fmloops", "fmvoices", "fmfeedback", "fmpeak", "fmdrums", "fmdrumkit", "fmsteps", "fmkeep", "fmlfo", "paulaout", "cursor", "guestcall", "biostick")
 # Run in a second build, the example with the EGA version's options (EGA below).
 TESTS_EGA = ("ega", "egamouse", "patch")
 # Run in a third build, the example with the DSP's base model (DSP below).
@@ -198,6 +200,9 @@ PLANTS = [
     ("audio/fm_paula.c", "        int32_t a = (int32_t)att + lo - mid;", "        int32_t a = (int32_t)att + 0 * (lo - mid);", "fmsteps"),
     ("audio/fm_paula.c", "int16_t slot = loop_for(key, v->bytes, step_budget != 0);", "int16_t slot = loop_for(key, v->bytes, 0);", "fmsteps"),
     ("audio/fm_paula.c", "        oldest = stamp - fm_keep;", "        oldest = stamp - 1;", "fmkeep"),
+    ("audio/fm_paula.c", "        field_vib = (uint8_t)((mid >> 10) & 7);", "        field_vib = 0;", "fmlfo"),
+    ("audio/fm_paula.c", "#define FIELD_TREM(opl, off) ((opl)[0x20 + (off)] & 0x80 ? field_trem : 0)",
+     "#define FIELD_TREM(opl, off) 0", "fmlfo"),
     ("audio/paula_out.c", "e->start = t + (uint32_t)(delay + 1) * lines + lines / 2;", "e->start = t + lines + lines / 2;", "paulaout"),
     ("audio/paula_out.c", "if ((int32_t)(runs - ring_runs[i]) > 0) {", "if ((int32_t)(runs - ring_runs[i]) >= 0) {", "paulaout"),
     ("audio/paula_out.c", "if (e->state != E_NONE && !e->lent && (int32_t)(e->made - lent_until[c]) < 0) {", "if (0) {", "paulaout"),

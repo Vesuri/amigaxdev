@@ -228,6 +228,7 @@ writes; any other value stops. Chained video also stops on a memory mode without
 | `FM_EFFECT_ATTACK_END` | option (with `FM_EFFECT_FIXES`): 1 an effect's attack that ends within a tick's envelope step starts a slow decay at the chip's timer from 0, not decayed twice over the tick |
 | `FM_EFFECT_SHORT_FADE` | option (with `FM_EFFECT_FIXES`): 1 a render that fell silent less than the fade's length before its end fades over what it has; 0 it is kept as rendered |
 | `FM_EFFECT_CHIP_NUM`, `FM_EFFECT_CHIP_DEN` | optional: the chip samples per tick reduced (default 3 × `FM_EFFECT_TICK_NUM` / `FM_EFFECT_TICK_DEN`); an even numerator takes the tick's middle as tick × NUM + NUM / 2 |
+| `FM_FIELD_LFO` | optional, default 1: `fm_field` applies the chip's LFOs at the field's middle (BDh's depths): the tremolo on the level of an operator with AM, the vibrato on the carrier's F-number (the loop's period). Against Nuked OPL the attacks' error went from 4.56 to 4.35 dB on a song with shallow LFOs on most notes, 8.5 to 7.8 dB on one with deep ones, unchanged on one using them little; 0 the levels and pitches without them |
 | `SB_QUEUE` | option: 1 `sb_play.c` queues a block that comes at the same rate while one plays and latches it behind the last chunk (no restart); 0 a block replaces the playing one at once |
 | `FILE_BUFFER_RELEASE` | option: 1 `file_buffer_release`: a handle's buffer synced and freed before a large allocation (the next fill allocates it again) |
 

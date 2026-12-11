@@ -194,6 +194,32 @@ static uint8_t budget, step_budget;
  * with the ramp (0xffff: an FM channel's modulator), fm_steps */
 FM_ALIGNED static uint16_t step_mod[9][FM_STEPS], step_op[9][FM_STEPS][2];
 FM_ALIGNED uint32_t fm_renders;
+#if FM_FIELD_LFO
+/* The chip's LFOs at the field's middle: the chip samples since fm_init (8.8, CHIP_FIELD_* a
+ * field), the tremolo's attenuation and the vibrato's step (Nuked's tremolopos and vibpos). */
+#define CHIP_FIELD_PAL 254952u      /* 49,716 Hz x 71,051 / 3,546,895, 8.8 */
+#define CHIP_FIELD_NTSC 212738u     /* 49,716 Hz x 59,832.5 / 3,579,545 */
+static uint32_t chip_time;
+static uint8_t field_trem, field_vib;
+
+/* The vibrato's F-number offset this field (Nuked's OPL3_PhaseGenerate, as fm_effect's), for an
+ * operator with VIB (20h bit 6). */
+static int16_t vib_offset(const uint8_t *opl, uint16_t fnum)
+{
+    int16_t range = (int16_t)((fnum >> 7) & 7);
+    if (!(field_vib & 3)) {
+        return 0;
+    }
+    if (field_vib & 1) {
+        range >>= 1;
+    }
+    range = (int16_t)(range >> (opl[0xbd] & 0x40 ? 0 : 1));
+    return field_vib & 4 ? (int16_t)-range : range;
+}
+#define FIELD_TREM(opl, off) ((opl)[0x20 + (off)] & 0x80 ? field_trem : 0)
+#else
+#define FIELD_TREM(opl, off) 0
+#endif
 
 /* Envelope steps per field (8.8) of register rate r with key scaling ks
  * (steps[], fm_init); *hi the rate's high part (12+: attack within 2 ms). */
@@ -722,6 +748,9 @@ void fm_init(int8_t *p, uint32_t bytes)
     kit_n = 0;
     fm_drum_misses = 0;
     fm_renders = 0;
+#if FM_FIELD_LFO
+    chip_time = 0;
+#endif
     for (i = 0; i < 18; ++i) {
         ops[i].rout = 0x1ffu << 8;
         ops[i].acc = 0;
@@ -874,7 +903,13 @@ static void voice_cmd(struct fm_voice *v, uint8_t i, const uint8_t *opl, int8_t 
     uint8_t block = (b0 >> 2) & 7, ws = (opl[1] & 0x20) != 0, fb = (c0 >> 1) & 7, lg, g;
     uint8_t wfc = ws ? opl[0xe0 + co] & 3 : 0, wfm = ws ? opl[0xe0 + mo] & 3 : 0;
     uint64_t key;
+#if FM_FIELD_LFO
+    /* the carrier's vibrato moves the pitch (the loop's period) */
+    uint32_t d, x = (uint32_t)(fnum + (opl[0x20 + co] & 0x40 ? vib_offset(opl, fnum) : 0)) << block, period = 0,
+             renders = fm_renders;
+#else
     uint32_t d, x = (uint32_t)fnum << block, period = 0, renders = fm_renders;
+#endif
     uint16_t ml = 0;                /* additive: the modulator's relative level */
     struct memo *m = &memo[i];
     int16_t slot;
@@ -1321,6 +1356,14 @@ void fm_field(const uint8_t *opl, const uint8_t *keyon, uint16_t mute_mask, stru
     ++stamp;
     budget = RENDER_BUDGET;
     step_budget = STEP_BUDGET;
+#if FM_FIELD_LFO
+    {
+        uint32_t mid = (chip_time + (fm_ntsc ? CHIP_FIELD_NTSC : CHIP_FIELD_PAL) / 2) >> 8, tp = (mid >> 6) % 210u;
+        field_trem = (uint8_t)((tp < 105 ? tp : 210 - tp) >> (opl[0xbd] & 0x80 ? 2 : 4));
+        field_vib = (uint8_t)((mid >> 10) & 7);
+        chip_time += fm_ntsc ? CHIP_FIELD_NTSC : CHIP_FIELD_PAL;
+    }
+#endif
 #if FM_RESERVE_SLOTS
     if (mute_mask & 0x1c0) taken |= 1u << FM_DRUMS;
 #else
@@ -1396,7 +1439,7 @@ void fm_field(const uint8_t *opl, const uint8_t *keyon, uint16_t mute_mask, stru
             if (newkey[c] && (rate_step(opl[0x60 + off] >> 4, ksr, &hi), hi >= 12)) {
                 o.rout = 0;
             }
-            a = op_att(&o, opl, off, fnum, block);
+            a = (uint16_t)(op_att(&o, opl, off, fnum, block) + FIELD_TREM(opl, off));
             a = (uint16_t)(o.slope < 0 && a < (uint16_t)(-2 * o.slope) ? 0 : a + 2 * o.slope);
             opatt[c][k] = a;
             if (a < att[c]) {
@@ -1417,6 +1460,7 @@ void fm_field(const uint8_t *opl, const uint8_t *keyon, uint16_t mute_mask, stru
                     if (!k) {
                         step_mod[c][s] = (uint16_t)a;
                     }
+                    a += FIELD_TREM(opl, off);
                     a += r;
                     step_op[c][s][k] = !k && !(opl[0xc0 + c] & 1) ? 0xffff : (uint16_t)(a < 0 ? 0 : a);
                 }

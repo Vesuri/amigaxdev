@@ -1412,6 +1412,58 @@ static void test_fmpeak(void)
     puts("fmpeak: a fast-decaying note's key-on field at its peak, the next at its middle");
 }
 
+/* FM_FIELD_LFO: a sustained note under deep tremolo and vibrato (BDh C0h) moves its period with
+ * the carrier's VIB and its volume with its AM over the fields; without them both hold. */
+static void fmlfo_note(int am, int vib, int *periods, int *volumes)
+{
+    static uint8_t opl[256], keyon[FM_KEYS];
+    struct fm_voice voice[FM_VOICES];
+    int pmin = 1 << 30, pmax = 0, vmin = 1 << 30, vmax = 0;
+    memset(opl, 0, sizeof opl);
+    memset(keyon, 0, sizeof keyon);
+    fm_init(calloc(1, FM_POOL_BYTES), FM_POOL_BYTES);
+    opl[0x20] = 0x21;
+    opl[0x23] = (uint8_t)(0x21 | (am ? 0x80 : 0) | (vib ? 0x40 : 0));
+    opl[0x40] = 0x3f;
+    opl[0x60] = opl[0x63] = 0xf0;               /* instant attack, no decay: the level holds */
+    opl[0x80] = opl[0x83] = 0x0f;
+    opl[0xa0] = 0xff;
+    opl[0xb0] = 0x33;                           /* F-number 3FFh: the vibrato's widest range */
+    opl[0xbd] = 0xc0;
+    keyon[0] = 1;
+    for (int f = 0; f < 50; ++f) {
+        fm_field(opl, keyon, 0, voice);
+        int v = fm_voiced(voice, 0);
+        CHECK(v >= 0);
+        if (f < 2) continue;
+        if (voice[v].period < pmin) pmin = voice[v].period;
+        if (voice[v].period > pmax) pmax = voice[v].period;
+        if (voice[v].volume < vmin) vmin = voice[v].volume;
+        if (voice[v].volume > vmax) vmax = voice[v].volume;
+    }
+    *periods = pmax - pmin;
+    *volumes = vmax - vmin;
+}
+
+static void test_fmlfo(void)
+{
+#if FM_FIELD_LFO
+    int dp, dv;
+    fmlfo_note(0, 0, &dp, &dv);
+    CHECK_EQ(dp, 0);
+    CHECK_EQ(dv, 0);
+    fmlfo_note(0, 1, &dp, &dv);
+    CHECK(dp > 0);
+    CHECK_EQ(dv, 0);
+    fmlfo_note(1, 0, &dp, &dv);
+    CHECK_EQ(dp, 0);
+    CHECK(dv >= 8);                             /* deep tremolo: 4.8 dB, a third of the volume */
+    puts("fmlfo: deep vibrato moves a VIB carrier's period, deep tremolo an AM operator's volume");
+#else
+    puts("fmlfo: FM_FIELD_LFO 0, nothing to check");
+#endif
+}
+
 /* Rhythm-mode drum patches: bass drum (channel 6, connection 1), hi-hat (channel 7's
  * modulator), snare (its carrier), percussive with instant attacks; rhythm mode on. */
 static void fm_drum_regs(uint8_t *opl)
@@ -2551,7 +2603,7 @@ static const struct { const char *name; void (*run)(void); } tests[] = {
     {"gameport", test_gameport}, {"opl", test_opl}, {"dac", test_dac},
     {"chained", test_chained}, {"frame", test_frame}, {"files", test_files}, {"memory", test_memory},
     {"int20", test_int20}, {"fmfx", test_fmfx}, {"filebuf", test_filebuf}, {"palrows", test_palrows},
-    {"fmloops", test_fmloops}, {"fmvoices", test_fmvoices}, {"fmfeedback", test_fmfeedback}, {"fmpeak", test_fmpeak}, {"fmdrums", test_fmdrums}, {"fmdrumkit", test_fmdrumkit}, {"fmsteps", test_fmsteps}, {"fmkeep", test_fmkeep}, {"paulaout", test_paulaout}, {"cursor", test_cursor},
+    {"fmloops", test_fmloops}, {"fmvoices", test_fmvoices}, {"fmfeedback", test_fmfeedback}, {"fmpeak", test_fmpeak}, {"fmdrums", test_fmdrums}, {"fmdrumkit", test_fmdrumkit}, {"fmsteps", test_fmsteps}, {"fmkeep", test_fmkeep}, {"fmlfo", test_fmlfo}, {"paulaout", test_paulaout}, {"cursor", test_cursor},
 #if !RT_EMS_GUARDS && !RT_EMS_MERGED_ALIASES
     {"guestcall", test_guestcall},
 #endif

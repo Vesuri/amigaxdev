@@ -692,6 +692,10 @@
  * FM_EFFECT_CHIP_NUM, FM_EFFECT_CHIP_DEN  optional: the chip samples per tick reduced (default
  *                               3 * FM_EFFECT_TICK_NUM / FM_EFFECT_TICK_DEN); an even
  *                               numerator takes the tick's middle as tick * NUM + NUM / 2
+ * FM_FIELD_LFO                  optional, default 1: fm_field applies the chip's LFOs at the
+ *                               field's middle (BDh's depths): the tremolo on the level of an
+ *                               operator with AM, the vibrato on the carrier's F-number (the
+ *                               loop's period)
  * SB_QUEUE                      1: sb_play.c queues a block that comes at the same rate while
  *                               one plays and latches it behind the last chunk (no restart);
  *                               0: a block replaces the playing one at once */

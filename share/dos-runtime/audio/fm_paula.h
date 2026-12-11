@@ -14,6 +14,9 @@
     !defined(FM_EFFECT_ATTACK_END) || !defined(FM_EFFECT_SHORT_FADE)
 #error "port_config.h: an audio constant is missing (port.h lists them)"
 #endif
+#ifndef FM_FIELD_LFO
+#define FM_FIELD_LFO 1              /* optional (port.h) */
+#endif
 
 #define FM_VOICES 4
 #define FM_PAULA_CLOCK 3546895      /* PAL */
