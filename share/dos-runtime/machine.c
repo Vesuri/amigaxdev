@@ -1104,6 +1104,31 @@ int rt_irq0_take(void)
     return 1;
 }
 
+/* IRQ0 deliveries owed at a platform tick's entry, before it posts or runs: those run and the
+ * ticks posted for a guest handler, not yet taken (with RT_IRQ_COUNTED the ticks counted onto
+ * an entry too). A delivery that runs a tick or more after it was posted then counts as the
+ * tick it was posted at (paula_out.h po_tick: its key-ons start on time). With the BIOS's own
+ * vector the posted ticks are the BIOS's: rt_irq0_runs alone. */
+uint32_t rt_irq0_owed(void)
+{
+    uint32_t n = rt_irq0_runs;
+    uint8_t i;
+    if (!guest_vector(8)) {
+        return n;
+    }
+    for (i = irq_head; i != rt_irq_tail; ++i) {
+        uint8_t slot = i % RT_IRQ_RING;
+        if (rt_irq_ring[slot] == 8) {
+#if RT_IRQ_COUNTED
+            n += 1u + rt_irq_more[slot];
+#else
+            ++n;
+#endif
+        }
+    }
+    return n;
+}
+
 #if RT_IRQ_COUNTED && RT_IRQ_POST_RAISES
 void rt_irq_post(uint8_t vector)
 {

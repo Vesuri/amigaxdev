@@ -164,6 +164,8 @@ PLANTS = [
     ("machine.c", "        wr16(a, rd16(a) + load);\n    }\n    if (rest) {", "        wr16(a, rd16(a));\n    }\n    if (rest) {",
      "exec"),
     ("machine.c", "wr16(p + 0x10, RT_PSP_HANDLER_SEG);", "wr16(p + 0x10, RT_PARENT_PSP);", "exec"),
+    ("machine.c", "        if (rt_irq_ring[slot] == 8) {\n", "        if (0) {\n", "irq0"),
+    ("machine.c", "    if (!guest_vector(8)) {\n        return n;", "    if (0) {\n        return n;", "irq0"),
     ("machine.c", "wr16(p + 0x14, RT_PSP_HANDLER_SEG);", "wr16(p + 0x14, RT_PARENT_PSP);", "exec"),
     ("machine.c", "relocs_at >= sizeof h ? plat_alloc(skip + size) : 0;", "relocs_at >= sizeof h ? (uint8_t *)0 : 0;", "exec"),
     ("machine.c", "        if (!rest && k % BLOCK == 0) {", "        if (!rest && k % BLOCK == 1) {", "exec"),

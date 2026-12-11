@@ -420,22 +420,26 @@ static void test_irq0(void)
     CHECK_EQ(rt_int_c((uint32_t)LOAD << 16 | 0x1a, 0x0200), 0);
     CHECK_EQ((uint32_t)rt_r.cx << 16 | rt_r.dx, 8);
     /* A long service: 1000 ticks posted before the guest polls, all delivered. */
+    CHECK_EQ(rt_irq0_owed(), 64);
     for (int k = 0; k < 1000; ++k) {
         rt_irq_post(8);
     }
+    CHECK_EQ(rt_irq0_owed(), 64 + 1000);       /* po_tick's count: run and posted */
     RT_RAISE_IRQ();
     CHECK_EQ(deliver_posted(), 1000);
+    CHECK_EQ(rt_irq0_owed(), 64 + 1000);
     CHECK_EQ(rd32(0x46c), (64 + 1000) / 8);
     /* The BIOS's own vector: each tick its count, no guest handler. */
     set_vector(8, RT_BIOS_INT08_SEG, RT_BIOS_INT08_OFF);
     for (int k = 0; k < 3; ++k) {
         rt_irq_post(8);
     }
+    CHECK_EQ(rt_irq0_owed(), 64 + 1000);       /* the BIOS's ticks: no delivery owed */
     RT_RAISE_IRQ();
     CHECK_EQ(rt_irq_c((uint32_t)LOAD << 16 | 1, 0x0200), 0);
     CHECK_EQ(rt_irq0_bios, 3);
     CHECK_EQ(rd32(0x46c), (64 + 1000) / 8 + 3);
-    puts("irq0: ticks counted and delivered in order, the BIOS tick only by the chain");
+    puts("irq0: ticks counted and delivered in order, the BIOS tick only by the chain; deliveries owed count the posted ticks");
 }
 
 #if RT_IRQ0_BIOS_TICK && RT_IRQ_POST_RAISES

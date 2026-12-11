@@ -363,6 +363,7 @@ extern volatile uint8_t rt_irq0_running, rt_irq_mask, rt_opl_pair, rt_irq_hold, 
 extern volatile uint8_t rt_key_hook_running;    /* machine.c rt_key_hook_enter/leave */
 int rt_irq0_ready(void);
 int rt_irq0_take(void);
+uint32_t rt_irq0_owed(void);   /* deliveries run and posted: po_tick's count (machine.c) */
 #if RT_IRQ0_BIOS_TICK
 int rt_irq0_bios_tick(void);   /* production: the BIOS INT 08h at the platform's tick (port.h) */
 #endif

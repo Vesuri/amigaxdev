@@ -272,7 +272,8 @@ planted defects; a port needs no copies of those unit tests.
 A port with a runtime of its own vendors only this directory, at `src/audio/`, with
 `python3 -m amigaxdev.dosaudio sync|verify` (as `amigaxdev.dosrt` does the whole tree), and gives
 it a `port_config.h` holding the audio options above; the audio uses nothing else of the runtime.
-Its runtime provides what `paula_out.c`'s calls take: an IRQ0 delivery count (`rt_irq0_runs`) and
+Its runtime provides what `paula_out.c`'s calls take: an IRQ0 delivery count (`rt_irq0_runs`, and
+for `po_tick` that count plus the ticks posted not yet delivered) and
 per key-on source the count at its last key-on edge (`rt_opl_keyon_at`), and `FM_KEYS` key-on
 counts with the rhythm drums' (a runtime that never sees rhythm mode may count only the channels'
 but must pass `FM_KEYS` bytes).
@@ -296,8 +297,10 @@ than half a tick before it (with a slow timer the tick nearest, so starts keep t
 rhythm when the latency is not a whole number of ticks) or other interrupt at or after it, in
 one DMA-off wait for the restarts of that interrupt (Paula
 idles only at a period's end: a busy wait of up to some 16 lines, at the interrupt's level).
-A key-on's time is the tick its delivery ran in (each tick's entry records `rt_irq0_runs` and
-the beam's time), so deliveries the runtime held or posted late keep the wall-clock latency.
+A key-on's time is the tick its delivery was owed at (each tick's entry records `rt_irq0_owed()`,
+the deliveries run and those posted not yet taken, and the beam's time), so a tick a service held
+and the next tick ran starts its notes on the beat, not a tick late (a game polling a BIOS
+service in a busy loop has most of its ticks held).
 A restart without a key-on edge (a voice moved to another channel) or older than the ticks kept
 starts at its field's vertical blank; one past its time when it comes starts at the next
 interrupt, counted late; a newer command for the voice waits for a restart still waiting, and
@@ -320,7 +323,8 @@ was lent never play on it. The platform keeps the sample players, Chip RAM and t
   vertical-blank or copper interrupt (level 3) runs below a level-6 CIA tick, so it masks the
   tick (`Disable()` or INTENA) around `po_vblank` and `po_step`, as the field task does around
   `po_field`.
-- `po_tick(rt_irq0_runs, line)` at each tick's entry, before that tick's IRQ0 delivery; `line`
+- `po_tick(rt_irq0_owed(), line)` at each tick's entry, before that tick's IRQ0 delivery or post
+  (a runtime of its own: its deliveries run plus its ticks posted not yet delivered); `line`
   is the beam's (VPOSR's V8 with VHPOSR's line), read as one longword at `0xdff004` (`>> 8 & 511`): two word reads with only VHPOSR read again when VPOSR changed keep the old V8, and give line 256 for line 0 at the field's end, a tick 256 lines ahead.
 - `po_stats`: restarts on their time and the latest one came after it (lines), late, untimed,
   steps, and fields whose commands came after their vertical blank.
