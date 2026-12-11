@@ -29,6 +29,8 @@ FM_ALIGNED static const int8_t *silence;
 static uint8_t delay, running;
 static uint16_t lines;
 FM_ALIGNED static uint32_t vfield;
+FM_ALIGNED static uint32_t base;      /* vfield * lines: this field's time */
+FM_ALIGNED static uint32_t lead;      /* (delay + 1) * lines: a field's commands' time ahead */
 FM_ALIGNED static uint32_t last_line;
 FM_ALIGNED static uint32_t last_made;
 FM_ALIGNED static uint32_t ticks;
@@ -50,6 +52,7 @@ void po_init(volatile struct po_channel *regs, const int8_t *zero, uint8_t d, ui
     silence = zero;
     delay = d < PO_DELAY_MAX ? d : PO_DELAY_MAX;
     lines = fm_ntsc ? PO_LINES_NTSC : PO_LINES_PAL;
+    lead = (uint32_t)(delay + 1) * lines;
     fm_steps = steps ? 1 : 0;
     fm_keep = (uint8_t)(delay + 1);
     running = 0;
@@ -67,7 +70,23 @@ static uint32_t now_at(uint16_t line)
         l = last_line;
     }
     last_line = l;
-    return vfield * lines + l;
+    return base + l;
+}
+
+/* A voice command: its steps only when they play (steps off: the 12 bytes before step[]) */
+static inline __attribute__((always_inline)) void copy_voice(struct fm_voice *d, const struct fm_voice *s)
+{
+    if (fm_steps) {
+        *d = *s;
+    } else {
+        d->loop = s->loop;
+        d->bytes = s->bytes;
+        d->period = s->period;
+        d->volume = s->volume;
+        d->restart = s->restart;
+        d->channel = s->channel;
+        d->steps = 0;
+    }
 }
 
 static void show(uint8_t c, const int8_t *loop, uint16_t bytes)
@@ -92,7 +111,7 @@ static void volume(uint8_t c, uint8_t vol)
 void po_start(void)
 {
     uint8_t c, w;
-    vfield = last_line = last_made = ticks = 0;
+    vfield = base = last_line = last_made = ticks = 0;
     for (c = 0; c < FM_VOICES; ++c) {
         paula[c].vol = 0;
         paula[c].lc = silence;
@@ -148,7 +167,7 @@ static int key_time(uint32_t runs, uint32_t *t)
 
 void po_field(const struct fm_voice *v, uint8_t lent, const uint8_t *keyon, const uint32_t *keyon_at)
 {
-    uint32_t w = vfield + 1 + delay, known = vfield * lines + last_line;
+    uint32_t w = vfield + 1 + delay, known = base + last_line;
     uint8_t c;
     if (po_stats.fields && vfield != last_made + 1) {
         ++po_stats.stale;       /* a field task missed its field, or two came in one */
@@ -172,9 +191,9 @@ void po_field(const struct fm_voice *v, uint8_t lent, const uint8_t *keyon, cons
                 live[c] &= (uint8_t)~(1u << (w % NQ));
                 restarts[c] &= (uint8_t)~(1u << (w % NQ));
             }
-            n->v = v[c];
+            copy_voice(&n->v, &v[c]);
             n->window = vfield + 1;
-            n->start = n->window * lines;
+            n->start = base + lines;
             n->lent = 1;
             n->timed = 0;
             n->state = v[c].restart && v[c].loop ? E_RESTART : E_CMD;
@@ -196,9 +215,9 @@ void po_field(const struct fm_voice *v, uint8_t lent, const uint8_t *keyon, cons
             restarts[c] &= (uint8_t)~(1u << (w % NQ));
             continue;
         }
-        e->v = v[c];
+        copy_voice(&e->v, &v[c]);
         e->window = w;
-        e->start = w * lines;
+        e->start = base + lead;
         e->lent = 0;
         e->timed = 0;
         e->state = E_CMD;
@@ -211,7 +230,7 @@ void po_field(const struct fm_voice *v, uint8_t lent, const uint8_t *keyon, cons
             restarts[c] |= (uint8_t)(1u << (w % NQ));
             if (ch >= 0 && ch < FM_SOURCES && keyon[(uint8_t)ch] != last_keyon[(uint8_t)ch]) {
                 if (key_time(keyon_at[(uint8_t)ch], &t)) {
-                    e->start = t + (uint32_t)(delay + 1) * lines + lines / 2;
+                    e->start = t + lead + lines / 2;
                     e->timed = 1;
                     if ((int32_t)(e->start - known) <= 0) {
                         ++po_stats.late;
@@ -298,7 +317,7 @@ static __attribute__((noinline)) void scan(uint32_t t, uint32_t early)
         if (!best) {
             continue;
         }
-        pl[c].v = best->v;
+        copy_voice(&pl[c].v, &best->v);
         pl[c].k = 0;
         if (best->state == E_RESTART || again) {
             pl[c].origin = t;
@@ -317,7 +336,9 @@ static __attribute__((noinline)) void scan(uint32_t t, uint32_t early)
             }
             volume(c, 0);
         } else {
-            pl[c].origin = best->window * lines;
+            if (fm_steps) {
+                pl[c].origin = best->window * lines;    /* the steps' time only */
+            }
             if (!best->v.loop) {
                 volume(c, 0);   /* silence: the loop plays on, unheard */
             } else {
@@ -391,7 +412,7 @@ static inline __attribute__((always_inline)) void service(uint32_t t, uint32_t e
  * quarter field. */
 void po_tick(uint32_t irq0_runs, uint16_t line)
 {
-    uint32_t t = vfield * lines + line, early = 0;
+    uint32_t t = base + line, early = 0;
     if (ticks && t <= ring_time[(ticks - 1) % PO_RING]) {
         /* two ticks never share a line of one field: this one is in the next field, before its
          * vertical blank (a timer slower than two ticks a field, or one at the field's rate) */
@@ -402,8 +423,8 @@ void po_tick(uint32_t irq0_runs, uint16_t line)
     } else {
         t = now_at(line);
     }
-    if (t - vfield * lines > last_line) {
-        last_line = t - vfield * lines;
+    if (t - base > last_line) {
+        last_line = t - base;
     }
     if (ticks) {
         early = t - ring_time[(ticks - 1) % PO_RING];
@@ -429,21 +450,22 @@ void po_vblank(void)
 {
     uint32_t i, ahead;
     ++vfield;
+    base += lines;
     last_line = 0;
     /* a tick more than half a field into this field before its vertical blank is a field ahead
      * (its line read before a vertical blank that ran first, or a tick after it pushed): a field
      * back, else every tick after it is pushed too, each a scan. Only the newest can be: from
      * the last tick back while they are */
-    ahead = vfield * lines + lines / 2;
+    ahead = base + lines / 2;
     for (i = ticks; i && ticks - i < PO_RING && (int32_t)(ring_time[(i - 1) % PO_RING] - ahead) > 0; --i) {
         ring_time[(i - 1) % PO_RING] -= lines;
     }
     if (running) {
         ++po_stats.fields;
         if (live[0] | live[1] | live[2] | live[3]) {
-            scan(vfield * lines, 0);    /* the commands of this vertical blank: not in next_due */
+            scan(base, 0);    /* the commands of this vertical blank: not in next_due */
         } else {
-            service(vfield * lines, 0);
+            service(base, 0);
         }
     }
 }
