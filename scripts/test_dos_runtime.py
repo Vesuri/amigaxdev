@@ -278,7 +278,7 @@ PLANTS = [
      "#define CHIP_RATE(fb, lg, matt) ((fb) && (lg) < 7 + chip_matt[0] + chip_matt_short[0])", "fmfeedback"),
     ("audio/fm_paula.c", "#define CHIP_RATE(fb, lg, matt) ((fb) && (matt) < ((lg) < 7 ? chip_matt_short[fb] : chip_matt[fb]))",
      "#define CHIP_RATE(fb, lg, matt) ((fb) && ((lg) < 7 + chip_matt_short[0] || (matt) < chip_matt[fb]))", "fmfeedback"),
-    ("audio/paula_out.c", "    if (!queued && (int32_t)(t + early - next_due) < 0) {", "    if (0) {", "paulaout"),
+    ("audio/paula_out.c", "    if (queued || (int32_t)(t + early - next_due) >= 0) {", "    if (1) {", "paulaout"),
     ("audio/fm_paula.c", "                o.rout = 0;\n            }", "            }", "fmpeak"),
     ("audio/fm_paula.c", "            struck |= (uint8_t)(1u << (c - FM_DRUMS - 1));\n", "", "fmdrums"),
     ("audio/fm_paula.c", "            if (r == 1 && o == drum_op[b]) v = 0;          /* its level is the volume's */\n", "", "fmdrums"),
