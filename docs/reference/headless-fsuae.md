@@ -474,8 +474,12 @@ after `make setup` rebuilds it.
   "output stops after the header" as a stale script.
 - **`$d0`–`$d7`, `$a0`–`$a6`, `$sp`, `$sr`, `$pc` and `$fp0`… are registers in m68k gdb**, not
   free convenience variables: `set $a0 = counter` writes A0 (the stub may drop it) and later
-  arithmetic fails with "Argument to arithmetic operation not a number or boolean". Name
-  saved values `$ticks0` and the like.
+  arithmetic fails with "Argument to arithmetic operation not a number or boolean". `$ps` is
+  the status register too. Name saved values `$ticks0` and the like.
+- **A C++ unit that names `struct x` makes `x` a type in gdb's C++ parser**: a breakpoint
+  condition parses in its location's language, so in a C++ function a C global `x` sharing a
+  struct's name (a stats record and its type) reads as a type and the condition fails. Read
+  such a global through a pointer of another name (a probe record's field).
 - **`--gc-sections` drops unused probe globals**, and gdb then resolves the name into `.text` and
   prints instruction bytes, not 0 (`painted=1223110688`). Keep the probe list in the
   Makefile as `--undefined=` roots and audit it on every link
