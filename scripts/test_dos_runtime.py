@@ -64,7 +64,8 @@ no VGA registers), runs:
   on loops of their own, none once settled or with fm_steps 0.
 - fmlfo: FM_FIELD_LFO's deep vibrato moves a VIB carrier's period, its deep tremolo an AM
   operator's volume, and neither moves a note without them.
-- fmlayers: fm_layers, a unison voice's channels its group's, a single note's its own.
+- fmlayers: fm_layers, a unison voice's channels its group's, a single note's its own; another
+  instrument (a different multiplier) on the same note is not a layer.
 - fmkeep: a loop stays the fm_keep fields after its last use (a pool of two loops, three patches).
 - paulaout: audio/paula_out.c plays a field's commands at the vertical blank its delay on, a
   key-on's restart at its tick's time plus the delay and 1.5 fields (held deliveries
@@ -261,7 +262,7 @@ PLANTS = [
     ("ports.c", "        v = (uint8_t)(0x2a | dsp_busy);\n        dsp_busy ^= 0x80;\n        break;\n#else\n    case 0x22c: v = 0x2a;",
      "        v = (uint8_t)(0x2a | dsp_busy);\n        break;\n#else\n    case 0x22c: v = 0x2a;", "dsp"),
     ("audio/fm_paula.c", "    bucket[bucket_of(key)] = (int8_t)slot;\n", "", "fmloops"),
-    ("audio/fm_paula.c", "if (lo && (hi - lo) * UNISON_DIV <= lo) {", "if (lo && (hi - lo) * UNISON_DIV < lo / 1024) {", "fmvoices"),
+    ("audio/fm_paula.c", "if (lo && (hi - lo) * UNISON_DIV <= lo && same_patch(opl, c, d)) {", "if (lo && (hi - lo) * UNISON_DIV < lo / 1024 && same_patch(opl, c, d)) {", "fmvoices"),
     ("audio/fm_paula.c", "r = (opl[0xb0 + d] & 0x20) && !newkey[d] ? 3 : r > 1 ? r : 1;", "r = r > 1 ? r : 1;", "fmvoices"),
     ("audio/fm_paula.c", "            choice[i] = choose_channel(score, 0, FM_SOURCES - 1);",
      "            choice[i] = choose_channel(score, (uint8_t)(i < 3 ? 3 * i : 0), (uint8_t)(i < 3 ? 3 * i + 2 : 8));", "fmvoices"),
@@ -280,6 +281,7 @@ PLANTS = [
     ("audio/fm_paula.c", "            if (i < drum_srclen[k]) sum += drum_src[k][i] * (int32_t)drum_gain[k];", "            if (i < drum_srclen[k] && !k) sum += drum_src[k][i] * (int32_t)drum_gain[k];", "fmdrums"),
     ("audio/fm_paula.c", "        if (kit_key[j] == *key) {", "        if (0) {", "fmdrumkit"),
     ("audio/fm_paula.c", "        if (kit_drum[j] == b) {", "        if (0) {", "fmdrumkit"),
+    ("audio/fm_paula.c", "    if ((opl[0xc0 + c] ^ opl[0xc0 + d]) & 0x0f) return 0;\n    for (k = 0; k < 2; ++k) {", "    for (k = 0; k < 0; ++k) {", "fmlayers"),
     ("audio/fm_paula.c", "        if (j < kit_n) continue;", "", "fmdrumkit"),
     ("audio/fm_paula.c", "        if (used + size > bytes) break;", "        if (0 && used + size > bytes) break;", "fmdrumkit"),
     ("audio/fm_paula.c", "    kit_n = 0;\n    fm_drum_misses = 0;", "    fm_drum_misses = 0;", "fmdrumkit"),

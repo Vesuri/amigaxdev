@@ -1473,7 +1473,11 @@ static void test_fmlayers(void)
     CHECK_EQ(fm_layers[1 - a], 0u);
     CHECK(b >= 0);
     CHECK_EQ(fm_layers[2], 4u);
-    puts("fmlayers: a unison voice's layers its group's channels, a single note's its own");
+    opl[0x23 + 1] = 0x22;                       /* channel 1 another instrument on the same note */
+    fm_field(opl, keyon, 0, voice);
+    CHECK_EQ(fm_layers[0], 1u);
+    CHECK_EQ(fm_layers[1], 2u);
+    puts("fmlayers: a unison voice's layers its group's channels, a single note's its own, another instrument on the note not a layer");
 }
 
 static void test_fmlfo(void)

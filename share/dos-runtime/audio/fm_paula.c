@@ -1072,6 +1072,21 @@ static uint16_t mod_quant(uint16_t raw)
  * level (rendered within the field's step budget, else the step before's loop), its volume the
  * command's moved by the louder operator's change from `mid` (the field's middle). The period
  * holds: a step whose loop length would change keeps the command's loop. */
+/* Channels c and d play one instrument: the same connection and feedback, and per operator the
+ * same multiplier and waveform (their levels may differ). Different instruments on one note
+ * are not unison: one loop at their summed level plays neither's timbre or level. */
+static uint8_t same_patch(const uint8_t *opl, uint8_t c, uint8_t d)
+{
+    uint8_t k, ws = (opl[1] & 0x20) != 0;
+    if ((opl[0xc0 + c] ^ opl[0xc0 + d]) & 0x0f) return 0;
+    for (k = 0; k < 2; ++k) {
+        uint8_t oc = (uint8_t)(op_off[c] + 3 * k), od = (uint8_t)(op_off[d] + 3 * k);
+        if ((opl[0x20 + oc] ^ opl[0x20 + od]) & 0x0f) return 0;
+        if (ws && ((opl[0xe0 + oc] ^ opl[0xe0 + od]) & 3)) return 0;
+    }
+    return 1;
+}
+
 /* Channel c's steps' envelopes (step_op, step_mod): each step's from the steps' start
  * (step_from), the total level's ramp carried on to its time. Only for a voiced channel. */
 static void step_env(const uint8_t *opl, uint8_t c)
@@ -1513,8 +1528,9 @@ void fm_field(const uint8_t *opl, const uint8_t *keyon, uint16_t mute_mask, stru
             uint8_t ksr = (opl[0x20 + off] & 0x10) ? ksv : ksv >> 2, hi;
             o.rout = eg_mid(&o, opl, off, ksr);
             /* a key-on's field at the note's peak: an instant attack's loudest stretch came
-             * between the key-on and this field, and a fast decay has lost it by mid-field */
-            if (newkey[c] && (rate_step(opl[0x60 + off] >> 4, ksr, &hi), hi >= 12)) {
+             * between the key-on and this field, and a fast decay has lost it by mid-field;
+             * not a note released again within the field (its release is what follows) */
+            if (newkey[c] && (b0 & 0x20) && (rate_step(opl[0x60 + off] >> 4, ksr, &hi), hi >= 12)) {
                 o.rout = 0;
             }
             a = (uint16_t)(op_att(&o, opl, off, fnum, block) + FIELD_TREM(opl, off));
@@ -1585,7 +1601,7 @@ void fm_field(const uint8_t *opl, const uint8_t *keyon, uint16_t mute_mask, stru
                 if (lead[d] != d) continue;
                 lo = x[c] < x[d] ? x[c] : x[d];
                 hi = x[c] < x[d] ? x[d] : x[c];
-                if (lo && (hi - lo) * UNISON_DIV <= lo) {
+                if (lo && (hi - lo) * UNISON_DIV <= lo && same_patch(opl, c, d)) {
                     lead[d] = c;
                     grouped |= (uint16_t)(1u << c);
                 }

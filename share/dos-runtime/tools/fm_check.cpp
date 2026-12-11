@@ -47,7 +47,7 @@ struct Voice {
     unsigned bytes = 0, next_bytes = 0, vol = 0;
     double pos = 0, step = 0;
 };
-struct FieldVoice { int ch; unsigned layers; double paula, freq; };
+struct FieldVoice { int ch; unsigned layers; double paula, freq; unsigned c0; };
 
 #ifndef FM_KEYS
 #define FM_KEYS 9
@@ -242,6 +242,7 @@ int main(int argc, char **argv)
                 unsigned volume = v[i].volume;
                 if (!strcmp(sabotage, "level")) volume = vols.size() > 3 ? vols[vols.size() - 4][i] : 0;
                 cur[i].ch = v[i].loop && v[i].channel >= 0 && v[i].channel < 9 ? v[i].channel : -1;
+                cur[i].c0 = cur[i].ch >= 0 ? shadow[0xc0 + cur[i].ch] : 0;
 #ifdef FM_FIELD_LFO
                 cur[i].layers = cur[i].ch >= 0 ? fm_layers[cur[i].ch] : 0;
 #else
@@ -308,7 +309,7 @@ int main(int argc, char **argv)
             }
             if (best <= LEVEL_DB) level_ok++;
             else if (getenv("FM_CHECK_DUMP")) {   // the voice's and its channels' levels
-                printf("field %zu voice %d ch %d layers %03x paula %.1f chip %.1f dB (", k, i, f.ch, f.layers, f.paula, group(k));
+                printf("field %zu voice %d ch %d layers %03x c0 %02x paula %.1f chip %.1f dB (", k, i, f.ch, f.layers, f.c0, f.paula, group(k));
                 for (int c = 0; c < 9; c++)
                     if (f.layers >> c & 1) printf(" %d:%.1f", c, nuked[k][c]);
                 printf(" )\n");
