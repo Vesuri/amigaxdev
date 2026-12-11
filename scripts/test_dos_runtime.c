@@ -2123,6 +2123,29 @@ static void test_paulaout(void)
         }
         CHECK_EQ(at_start, 4u);                /* tick 1 + 3 ticks */
     }
+    /* a key-on's start whose time passes with no tick (interrupts held off): the vertical blank
+     * after it starts it, its lateness, field, line and the lines since the last tick kept */
+    po_init(po_regs, silence, 1, 0);
+    po_start();
+    memset(&po_stats, 0, sizeof po_stats);
+    po_vblank();                               /* field 1 */
+    po_tick(500, 20);                          /* T L + 20 */
+    for (int i = 0; i < FM_VOICES; ++i) po_cmd(&v[i], 0, 0, 0, -1);
+    po_cmd(&v[0], a, 40, 1, 0);
+    keyon[0] = 7;
+    at[0] = 501;
+    po_field(v, 0, keyon, at);                 /* start L + 20 + 2 L + L / 2 */
+    po_vblank();
+    po_vblank();
+    CHECK_EQ(po_stats.restarts, 0u);
+    po_vblank();                               /* field 4: past its time, no tick since */
+    CHECK_EQ(po_stats.restarts, 1u);
+    CHECK_EQ(po_stats.timed, 1u);
+    CHECK_EQ(po_stats.lines_max, (uint32_t)(4 * L - (3 * L + 20 + L / 2)));
+    CHECK_EQ(po_stats.max_field, 4u);
+    CHECK_EQ(po_stats.max_line, 0u);
+    CHECK_EQ(po_stats.max_gap, (uint32_t)(3 * L - 20));
+    keyon[0] = 0;
     po_stop();
     CHECK_EQ(po_dma_on, 0);
     fm_steps = 0;

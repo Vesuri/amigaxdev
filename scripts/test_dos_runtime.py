@@ -229,6 +229,8 @@ PLANTS = [
     ("audio/paula_out.c", "    fm_keep = (uint8_t)(delay + 1);", "    fm_keep = 1;", "paulaout"),
     ("audio/paula_out.c", "        plat_paula_dma(restart);\n", "", "paulaout"),
     ("audio/paula_out.c", "            volume(c, v->volume);\n        }\n        e->state = E_NONE;", "        }\n        e->state = E_NONE;", "paulaout"),
+    ("audio/paula_out.c", "        gap = base - last_t;\n", "", "paulaout"),
+    ("audio/paula_out.c", "                    po_stats.max_field = vfield;\n", "", "paulaout"),
     ("audio/fm_paula.c", "    osh = (uint8_t)FX_SHIFT(channels);\n", "    osh = 0;\n", "fmfx"),
     ("dos.c", "rd8(DOS_SDA + 0x16)); break;", "rd8(DOS_SDA + 0x17)); break;", "files"),
     ("dos.c", "    wr16(lin(seg - 1, 1), 0);\n    set_cf(0);", "    wr16(lin(seg - 1, 1), 1);\n    set_cf(0);",
