@@ -7,12 +7,17 @@
 
 enum { E_NONE, E_CMD, E_RESTART };
 
+#define PO_ENTRY_USED (sizeof(struct fm_voice) + 2 * sizeof(uint32_t) + 3)
 struct entry {
     struct fm_voice v;
     uint32_t window;                /* the vertical blank it takes effect at */
     uint32_t start;                 /* a restart's time */
     uint8_t state, lent, timed;
+    /* to 64 bytes (128 on a host whose voice is larger): q[][] indexed by shifts, not a 68k
+     * multiply by 7 for 56 */
+    uint8_t pad[(PO_ENTRY_USED <= 64 ? 64 : 128) - PO_ENTRY_USED];
 };
+typedef char po_entry_pow2[(sizeof(struct entry) & (sizeof(struct entry) - 1)) == 0 ? 1 : -1];
 
 /* what a channel plays: its command, the time its steps run from, the registers as written */
 struct play {
@@ -38,6 +43,7 @@ FM_ALIGNED static uint32_t next_due;    /* no entry or step is due before this t
 static uint8_t queued;                  /* a scan due whatever the time (the start) */
 FM_ALIGNED static uint32_t ring_runs[PO_RING];
 FM_ALIGNED static uint32_t ring_time[PO_RING];
+FM_ALIGNED static uint32_t last_t;    /* the newest tick's time (ring_time's, while ticks) */
 static uint8_t last_keyon[FM_SOURCES];
 FM_ALIGNED static uint32_t lent_until[FM_VOICES];
 FM_ALIGNED static uint8_t live[FM_VOICES];    /* a channel's queued windows (bit w: q[w][c] not E_NONE) */
@@ -413,12 +419,12 @@ static inline __attribute__((always_inline)) void service(uint32_t t, uint32_t e
 void po_tick(uint32_t irq0_runs, uint16_t line)
 {
     uint32_t t = base + line, early = 0;
-    if (ticks && t <= ring_time[(ticks - 1) % PO_RING]) {
+    if (ticks && t <= last_t) {
         /* two ticks never share a line of one field: this one is in the next field, before its
          * vertical blank (a timer slower than two ticks a field, or one at the field's rate) */
         t += lines;
-        if (t <= ring_time[(ticks - 1) % PO_RING]) {
-            t = ring_time[(ticks - 1) % PO_RING] + 1;
+        if (t <= last_t) {
+            t = last_t + 1;
         }
     } else {
         t = now_at(line);
@@ -427,11 +433,12 @@ void po_tick(uint32_t irq0_runs, uint16_t line)
         last_line = t - base;
     }
     if (ticks) {
-        early = t - ring_time[(ticks - 1) % PO_RING];
+        early = t - last_t;
         early = (early < lines / 2u ? early : lines / 2u) / 2u;
     }
     ring_runs[ticks % PO_RING] = irq0_runs;
     ring_time[ticks % PO_RING] = t;
+    last_t = t;
     ++ticks;
     if (running) {
         service(t, early);
@@ -457,8 +464,11 @@ void po_vblank(void)
      * back, else every tick after it is pushed too, each a scan. Only the newest can be: from
      * the last tick back while they are */
     ahead = base + lines / 2;
-    for (i = ticks; i && ticks - i < PO_RING && (int32_t)(ring_time[(i - 1) % PO_RING] - ahead) > 0; --i) {
-        ring_time[(i - 1) % PO_RING] -= lines;
+    if (ticks && (int32_t)(last_t - ahead) > 0) {
+        for (i = ticks; i && ticks - i < PO_RING && (int32_t)(ring_time[(i - 1) % PO_RING] - ahead) > 0; --i) {
+            ring_time[(i - 1) % PO_RING] -= lines;
+        }
+        last_t = ring_time[(ticks - 1) % PO_RING];
     }
     if (running) {
         ++po_stats.fields;
