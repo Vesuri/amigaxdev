@@ -259,6 +259,10 @@ checkout's `src/hardware`): per field, each voice's level within 3 dB of the cha
 (`fm_layers`: a unison group's members summed in power) on 95% of fields, its pitch within 10
 cents on 99% of the checks (a channel the chip itself plays aperiodic left out). A port's own
 checker comparing a voice with one channel fails unison voices by design: use this one.
+AmigaXDev's `scripts/test_fm_oracles.py` checks the re-hoster's internals against independent
+oracles (exact loop samples from the OPL ROMs' closed forms, synthesis phase, envelope
+resolution, allocation contracts, loop-cache placement, low-note rate and NTSC), each with
+planted defects; a port needs no copies of those unit tests.
 
 A port with a runtime of its own vendors only this directory, at `src/audio/`, with
 `python3 -m amigaxdev.dosaudio sync|verify` (as `amigaxdev.dosrt` does the whole tree), and gives
