@@ -111,9 +111,9 @@ The files test also checks IOCTL 07h of a file (RT_DOS_STATUS_FILES), AH=0Eh
 (RT_DOS_SELECT_DRIVE) and AH=2Ah (RT_DOS_GET_DATE).
 
 And with the m68k cross compiler (M68K_CC, default ~/.local/opt/bin/m68k-amiga-elf-gcc;
-skipped without it) align: every static the tree declares RT_ALIGNED is long-aligned in
-the example port's m68k objects, and in its EMS variants' (RT_STATICS_ALIGNED; GCC aligns
-32-bit data to 2 there).
+skipped without it) align: every static the tree declares RT_ALIGNED (and the audio
+FM_ALIGNED) is long-aligned in the example port's m68k objects, and in its EMS variants'
+(RT_STATICS_ALIGNED, FM_STATICS_ALIGNED; GCC aligns 32-bit data to 2 there).
 
 The profile also compiles (-Werror) in variants: the example as a sync build, with the
 planar VGA and the pointer, with EMS, the DSP and the other options, and a missing option
@@ -232,6 +232,7 @@ PLANTS = [
      "    b->data = 0;\n    return 0;", "filebuf"),
     ("audio/file_buffer.c", "    if (file_buffer_sync(b, f) < 0) return -1;\n", "    (void)f;\n", "filebuf"),
     ("runtime.h", "#define RT_ALIGNED __attribute__((aligned(4)))", "#define RT_ALIGNED", "align"),
+    ("audio/fm_paula.h", "#define FM_ALIGNED __attribute__((aligned(4)))", "#define FM_ALIGNED", "align"),
     ("video.c", "    if (rt_vram_top < rt_vram_bottom) {\n        present();", "    if (0) {\n        present();",
      "palrows"),
     ("ega.c", "    case 0: return (uint8_t)((d & mask) | (latch & ~mask));", "    case 0: return (uint8_t)(d | (latch & ~mask));",
@@ -497,11 +498,11 @@ def build(tree: Path, out: Path, port: Path | None = None) -> str | None:
     return None if r.returncode == 0 else r.stderr
 
 
-ALIGNED_DECL = re.compile(r"^RT_ALIGNED\s+((?:[^;={}]|\{[^}]*\})*?)(?:=[^;]*)?;", re.M)
+ALIGNED_DECL = re.compile(r"^(?:RT|FM)_ALIGNED\s+((?:[^;={}]|\{[^}]*\})*?)(?:=[^;]*)?;", re.M)
 
 
 def aligned_names(src: str) -> list[str]:
-    """The objects a source declares RT_ALIGNED (each declarator of the line)."""
+    """The objects a source declares RT_ALIGNED or FM_ALIGNED (each declarator of the line)."""
     out = []
     for m in ALIGNED_DECL.finditer(src):
         for part in re.sub(r"\{[^}]*\}", "", m.group(1)).split(","):
@@ -535,7 +536,7 @@ def check_align(tree: Path, work: Path) -> str | None:
             shutil.copytree(tree / "example-port", port)
             (port / "port_config.h").write_text(port_config(overrides, extra, tree))
         ports.append(port)
-    for c in sorted(tree.glob("*.c")):
+    for c in sorted(tree.glob("*.c")) + sorted(tree.glob("audio/*.c")):
         names = aligned_names(c.read_text())
         if not names:
             continue
@@ -544,7 +545,7 @@ def check_align(tree: Path, work: Path) -> str | None:
             o = work / f"align-{tree.name}-{c.stem}-{k}.o"
             r = run([M68K_CC, "-m68020", "-O2", "-ffreestanding", "-nostdlib", "-fdata-sections",
                      "-Wall", "-Wextra", "-Werror", "-c",
-                     f"-I{port}", f"-I{tree}", str(c), "-o", str(o)])
+                     f"-I{port}", f"-I{tree}", f"-I{tree / 'audio'}", str(c), "-o", str(o)])
             if r.returncode:
                 return f"align: {c.name} does not compile for the 68020: {r.stderr.strip().splitlines()[0]}"
             h = run([M68K_OBJDUMP, "-h", str(o)]).stdout
@@ -757,7 +758,7 @@ def main(argv: list[str]) -> int:
             if msg:
                 failed.append(msg)
             else:
-                print("align: the RT_ALIGNED statics long-aligned" if Path(M68K_CC).is_file()
+                print("align: the RT_ALIGNED and FM_ALIGNED statics long-aligned" if Path(M68K_CC).is_file()
                       else "align: skipped (no m68k cross compiler)")
             for msg in pool.map(lambda v: compile_variant(work, v), VARIANTS):
                 if msg:

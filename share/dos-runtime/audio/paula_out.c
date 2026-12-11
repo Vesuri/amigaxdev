@@ -25,17 +25,21 @@ struct play {
     uint8_t vol;
 };
 
-static volatile struct po_channel *paula;
-static const int8_t *silence;
+FM_ALIGNED static volatile struct po_channel *paula;
+FM_ALIGNED static const int8_t *silence;
 static uint8_t delay, running;
 static uint16_t lines;
-static uint32_t vfield, last_line, last_made;
-static uint32_t ring_runs[PO_RING], ring_time[PO_RING], ticks;
+FM_ALIGNED static uint32_t vfield;
+FM_ALIGNED static uint32_t last_line;
+FM_ALIGNED static uint32_t last_made;
+FM_ALIGNED static uint32_t ticks;
+FM_ALIGNED static uint32_t ring_runs[PO_RING];
+FM_ALIGNED static uint32_t ring_time[PO_RING];
 static uint8_t last_keyon[FM_SOURCES];
-static uint32_t lent_until[FM_VOICES];
-static struct entry q[NQ][FM_VOICES];
-static struct play pl[FM_VOICES];
-struct po_stats po_stats;
+FM_ALIGNED static uint32_t lent_until[FM_VOICES];
+FM_ALIGNED static struct entry q[NQ][FM_VOICES];
+FM_ALIGNED static struct play pl[FM_VOICES];
+FM_ALIGNED struct po_stats po_stats;
 
 void po_init(volatile struct po_channel *regs, const int8_t *zero, uint8_t d, uint8_t steps)
 {

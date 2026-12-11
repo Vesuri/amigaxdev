@@ -18,6 +18,14 @@
 #define FM_FIELD_LFO 1              /* optional (port.h) */
 #endif
 
+/* The audio's state long-aligned (port.h FM_STATICS_ALIGNED): m68k GCC aligns 32-bit data to 2,
+ * and a misaligned longword costs a 68020 a second bus cycle. */
+#if FM_STATICS_ALIGNED
+#define FM_ALIGNED __attribute__((aligned(4)))
+#else
+#define FM_ALIGNED
+#endif
+
 #define FM_VOICES 4
 #define FM_PAULA_CLOCK 3546895      /* PAL */
 #define FM_FIELD_HZ 49.92           /* PAL field: 313 lines of 227 colour clocks */

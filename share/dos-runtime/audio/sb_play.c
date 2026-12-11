@@ -19,7 +19,7 @@
 
 enum { IDLE, PLAY, PAUSED };
 #if SB_QUEUE
-static struct {
+FM_ALIGNED static struct {
     const int8_t *pcm;
     uint32_t bytes, rate;
     uint32_t base;                  /* the sample the voice restarted at */
@@ -28,14 +28,15 @@ static struct {
     uint32_t chunk;                 /* bytes a chunk from base, even */
     uint8_t chunks, segment, phase;
 } b;
-static struct {
+FM_ALIGNED static struct {
     const int8_t *pcm;
     uint32_t bytes;
     uint8_t valid;
-} q;                                /* the block queued behind the playing one */
+} q;                              /* the block queued behind the playing one */
 static uint8_t handover;            /* the block before the playing one not yet out */
-static const int8_t *silence;
-uint32_t sb_started, sb_ended;
+FM_ALIGNED static const int8_t *silence;
+FM_ALIGNED uint32_t sb_started;
+FM_ALIGNED uint32_t sb_ended;
 
 static void restart_at(uint32_t base)
 {
@@ -173,7 +174,7 @@ uint16_t sb_field(uint8_t speaker, struct fm_voice *voice, uint8_t *ended)
 }
 #else
 /* Without the queue (SB_QUEUE 0): a block replaces the playing one at once. */
-static struct {
+FM_ALIGNED static struct {
     const int8_t *pcm;
     uint32_t bytes, rate;
     uint32_t base;                  /* the sample the voice restarted at */
@@ -181,8 +182,9 @@ static struct {
     uint32_t chunk;                 /* bytes a chunk from base, even */
     uint8_t chunks, segment, phase;
 } b;
-static const int8_t *silence;
-uint32_t sb_started, sb_ended;
+FM_ALIGNED static const int8_t *silence;
+FM_ALIGNED uint32_t sb_started;
+FM_ALIGNED uint32_t sb_ended;
 
 static void restart_at(uint32_t base)
 {

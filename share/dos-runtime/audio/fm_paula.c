@@ -12,13 +12,6 @@
  * voices. Sample-owned voices remain reserved. */
 #include "fm_paula.h"
 
-/* The renderer's state long-aligned (port.h FM_STATICS_ALIGNED). */
-#if FM_STATICS_ALIGNED
-#define FM_ALIGNED __attribute__((aligned(4)))
-#else
-#define FM_ALIGNED
-#endif
-
 /* OPL2 ROM tables: -log2(sin) quarter wave and 2^-x, x 1/256 steps (the
  * closed forms reproduce them exactly). Paula volume of an attenuation in
  * 0.1875 dB steps. */
@@ -531,7 +524,8 @@ static const uint8_t drum_bit[6] = {4, 4, 0, 3, 2, 1};
 FM_ALIGNED static const uint8_t *drum_opl;
 static uint8_t drum_one, drum_n;
 FM_ALIGNED static const int8_t *drum_src[5];
-static uint16_t drum_srclen[5], drum_gain[5];
+FM_ALIGNED static uint16_t drum_srclen[5];
+FM_ALIGNED static uint16_t drum_gain[5];
 static uint16_t drum_period, drum_spf;
 FM_ALIGNED static uint32_t drum_dt;         /* envelope per DRUM_CHUNK samples: 1/256 field, 16.16 */
 
@@ -554,7 +548,8 @@ FM_ALIGNED static uint16_t drum_bytes[CACHE];
 /* The kit (fm_drum_kit): its sounds' keys and samples, rendered at startup and kept. */
 FM_ALIGNED static uint64_t kit_key[FM_DRUM_KIT_MAX];
 FM_ALIGNED static const int8_t *kit_data[FM_DRUM_KIT_MAX];
-static uint16_t kit_bytes[FM_DRUM_KIT_MAX], kit_n;
+FM_ALIGNED static uint16_t kit_bytes[FM_DRUM_KIT_MAX];
+static uint16_t kit_n;
 uint32_t fm_drum_misses;
 
 static uint8_t op_ch(uint8_t o) { return o >> 1; }
