@@ -573,6 +573,7 @@ FM_ALIGNED static uint16_t drum_bytes[CACHE];
 FM_ALIGNED static uint64_t kit_key[FM_DRUM_KIT_MAX];
 FM_ALIGNED static const int8_t *kit_data[FM_DRUM_KIT_MAX];
 FM_ALIGNED static uint16_t kit_bytes[FM_DRUM_KIT_MAX];
+static uint8_t kit_drum[FM_DRUM_KIT_MAX];
 static uint16_t kit_n;
 FM_ALIGNED uint32_t fm_drum_misses;
 
@@ -1254,6 +1255,7 @@ uint16_t fm_drum_kit(const struct fm_drum_patch *kit, uint16_t n, int8_t *store,
         if (used + size > bytes) break;
         drum_render(store + used, DRUM_MAX, size, kit[i].drum);
         kit_key[kit_n] = key;
+        kit_drum[kit_n] = kit[i].drum;
         kit_data[kit_n] = store + used;
         kit_bytes[kit_n++] = size;
         used += size;
@@ -1274,6 +1276,15 @@ static const int8_t *drum_sample(const uint8_t *opl, uint8_t b, uint16_t *bytes,
 #endif
     for (j = 0; j < kit_n; ++j) {
         if (kit_key[j] == *key) {
+            *bytes = kit_bytes[j];
+            return kit_data[j];
+        }
+    }
+    /* not in the kit: the kit's sound of the same drum, if it has one, rather than a render at
+     * the strike (a slow 68020's render stalls the field task for several fields); counted */
+    for (j = 0; j < kit_n; ++j) {
+        if (kit_drum[j] == b) {
+            ++fm_drum_misses;
             *bytes = kit_bytes[j];
             return kit_data[j];
         }

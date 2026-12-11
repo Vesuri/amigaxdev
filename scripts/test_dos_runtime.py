@@ -58,8 +58,8 @@ no VGA registers), runs:
   level reuses its sample at a lower volume; five drums beside three notes take one voice;
   without rhythm mode no drums.
 - fmdrumkit: audio/fm_paula.c's drum kit: sounds rendered at startup are the samples a strike
-  plays, the bytes a strike would render, with no render at the strike at any level; a repeated
-  sound kept once; a store too small keeps fewer; fm_init empties the kit.
+  plays, the bytes a strike would render, with no render at the strike at any level; a sound
+  the kit lacks plays its sound of that drum (a miss, no render); a repeated sound kept once; a store too small keeps fewer; fm_init empties the kit.
 - fmsteps: fm_field's steps with fm_steps: a key-on's from its attack's start, a modulator decay's
   on loops of their own, none once settled or with fm_steps 0.
 - fmlfo: FM_FIELD_LFO's deep vibrato moves a VIB carrier's period, its deep tremolo an AM
@@ -277,6 +277,7 @@ PLANTS = [
     ("audio/fm_paula.c", "        for (i = 0; i < FM_VOICES; ++i) {\n            if (voice_ch[i] == FM_DRUMS) att[FM_DRUMS] = a;\n        }", "        att[FM_DRUMS] = a;", "fmdrums"),
     ("audio/fm_paula.c", "            if (i < drum_srclen[k]) sum += drum_src[k][i] * (int32_t)drum_gain[k];", "            if (i < drum_srclen[k] && !k) sum += drum_src[k][i] * (int32_t)drum_gain[k];", "fmdrums"),
     ("audio/fm_paula.c", "        if (kit_key[j] == *key) {", "        if (0) {", "fmdrumkit"),
+    ("audio/fm_paula.c", "        if (kit_drum[j] == b) {", "        if (0) {", "fmdrumkit"),
     ("audio/fm_paula.c", "        if (j < kit_n) continue;", "", "fmdrumkit"),
     ("audio/fm_paula.c", "        if (used + size > bytes) break;", "        if (0 && used + size > bytes) break;", "fmdrumkit"),
     ("audio/fm_paula.c", "    kit_n = 0;\n    fm_drum_misses = 0;", "    fm_drum_misses = 0;", "fmdrumkit"),

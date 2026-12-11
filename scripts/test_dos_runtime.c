@@ -1640,7 +1640,8 @@ static void test_fmdrums(void)
 
 /* audio/fm_paula.c's drum kit: sounds rendered at startup (fm_drum_kit) are the samples a
  * strike plays, the same bytes a strike would render, with no render or miss at the strike,
- * whatever its level; a repeated sound kept once; a store too small keeps fewer; fm_drum_bytes
+ * whatever its level; a sound the kit lacks its sound of that drum (a miss, no render); a
+ * repeated sound kept once; a store too small keeps fewer; fm_drum_bytes
  * the store a sound takes; fm_init empties the kit. */
 static void test_fmdrumkit(void)
 {
@@ -1689,6 +1690,14 @@ static void test_fmdrumkit(void)
     CHECK(v >= 0 && voice[v].loop == store + hh);
     CHECK_EQ(fm_renders, renders);
     CHECK_EQ(fm_drum_misses, 0u);
+    opl[0x20 + 0x11] ^= 0x02;                   /* a hi-hat the kit lacks: its hi-hat, a miss, no render */
+    fm_strike(opl, keyon, 0x01);
+    fm_field(opl, keyon, 0, voice);
+    v = fm_voiced(voice, FM_DRUMS);
+    CHECK(v >= 0 && voice[v].loop == store);
+    CHECK_EQ(fm_renders, renders);
+    CHECK_EQ(fm_drum_misses, 1u);
+    opl[0x20 + 0x11] ^= 0x02;
 
     fm_init(pool, FM_POOL_BYTES);
     CHECK_EQ(fm_drum_kit(kit, 3, store, (uint32_t)hh - 2), 0);
@@ -1699,7 +1708,7 @@ static void test_fmdrumkit(void)
     fm_field(opl, keyon, 0, voice);
     CHECK_EQ(fm_drum_misses, 1u);
     free(pool);
-    puts("fmdrumkit: the kit's samples a strike's, rendered at startup, no render at the strike");
+    puts("fmdrumkit: the kit's samples a strike's, rendered at startup, no render at the strike, a sound it lacks its drum's");
 }
 
 /* audio/paula_out.c: the platform's Paula, recorded */
