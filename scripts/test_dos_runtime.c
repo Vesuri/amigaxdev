@@ -1352,7 +1352,9 @@ static void test_fmfeedback(void)
     static uint8_t opl[256], keyon[FM_KEYS];
     static int8_t first[128];
     struct fm_voice voice[FM_VOICES];
-    for (int fb = 7; fb >= 0; fb -= 7) {
+    static const int fbs[3] = {7, 3, 0};
+    for (int f = 0; f < 3; ++f) {
+        int fb = fbs[f];
         memset(opl, 0, sizeof opl);
         memset(keyon, 0, sizeof keyon);
         fm_init(calloc(1, FM_POOL_BYTES), FM_POOL_BYTES);
@@ -1376,7 +1378,7 @@ static void test_fmfeedback(void)
         v = fm_voiced(voice, 0);
         CHECK(v >= 0);
         CHECK_EQ(voice[v].bytes, 128);
-        if (fb) {
+        if (fb >= 4) {
             CHECK(fm_renders > renders);
             CHECK(memcmp(first, voice[v].loop, sizeof first) != 0);
         } else {
@@ -1384,7 +1386,7 @@ static void test_fmfeedback(void)
             CHECK(voice[v].loop == loop);
         }
     }
-    puts("fmfeedback: a feedback loop follows the chip's rate, a loop without feedback a new period");
+    puts("fmfeedback: a feedback 4-7 loop follows the chip's rate; feedback 1-3 a loop of 128 bytes, and a loop without feedback, a new period");
 }
 
 /* audio/fm_paula.c's key-on field: a note with an instant attack and a fast decay plays its

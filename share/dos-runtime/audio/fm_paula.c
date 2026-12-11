@@ -110,10 +110,14 @@ static const uint8_t op_off[9] = {0, 1, 2, 8, 9, 10, 16, 17, 18};
 #define ADD_HEADROOM 32             /* the halved sum's 6 dB, back in the volume */
 #define FB_SETTLE 32                /* samples before a feedback loop's period */
 /* A feedback loop's render runs the modulator at the chip's rate: key bits 50-57 hold its chip
- * samples per loop sample in eighths (RATE8_MIN-RATE8_MAX), from the loop's Paula period. */
+ * samples per loop sample in eighths (RATE8_MIN-RATE8_MAX), from the loop's Paula period. Only
+ * feedback 4-7, or a loop shorter than 128 bytes: feedback 1-3 a period of 128 samples or more
+ * at the loop's own rate has the chip rate's harmonics within 0.25 dB, for a quarter of the
+ * render (most feedback renders are 1-3). */
 #define RATE8 50
 #define RATE8_MIN 8
 #define RATE8_MAX 32
+#define CHIP_RATE(fb, lg) ((fb) >= 4 || ((fb) && (lg) < 7))
 /* eighths of chip samples per Paula period unit, 16.16: 2^40 / PERIOD_NUM (folded at compile time) */
 #define RATE_K_PAL ((uint32_t)((1ull << 40) / PERIOD_NUM_PAL))
 #define RATE_K_NTSC ((uint32_t)((1ull << 40) / PERIOD_NUM_NTSC))
@@ -453,7 +457,7 @@ static void render_chip_rate(int8_t *dst, uint16_t bytes, const uint16_t *wm, co
 {
     uint32_t steps = ((uint32_t)bytes * r8 + 4) >> 3, settle = ((uint32_t)FB_SETTLE * r8 + 4) >> 3;
     uint32_t ic = cc / steps, rc = cc % steps, im = cm / steps, rm = cm % steps;
-    uint32_t pc = 0, pm = 0, ec = 0, em = 0, k = 0, next;
+    uint32_t pc = 0, pm = 0, ec = 0, em = 0, k = 0, next, q, r;
     int16_t p1 = 0, p2 = 0, m, c;
     int32_t sum;
     uint16_t i, w, n;
@@ -477,13 +481,31 @@ static void render_chip_rate(int8_t *dst, uint16_t bytes, const uint16_t *wm, co
     for (k = 0; k < settle; ++k) {
         CHIP_STEP;
     }
+    /* each loop sample the mean of its q or q + 1 chip samples, without a division a sample
+     * (a 68030's divs.l is about 90 cycles): the count by the remainder carried, the mean by a
+     * constant divisor */
+    q = steps / bytes;
+    r = steps % bytes;
     for (i = 0, k = 0; i < bytes; ++i) {
-        next = (uint32_t)(i + 1) * steps / bytes;
-        for (sum = 0, n = 0; k < next; ++k, ++n) {
+        n = (uint16_t)q;
+        if ((k += r) >= bytes) {
+            k -= bytes;
+            ++n;
+        }
+        for (sum = 0, next = n; next; --next) {
             CHIP_STEP;
             sum += c;
         }
-        *dst++ = (int8_t)((n ? sum / n : c) >> FM_LEVEL_SHIFT);
+        switch (n) {
+        case 0: sum = c; break;
+        case 1: break;
+        case 2: sum /= 2; break;
+        case 3: sum /= 3; break;
+        case 4: sum /= 4; break;
+        case 5: sum /= 5; break;
+        default: sum /= n; break;
+        }
+        *dst++ = (int8_t)(sum >> FM_LEVEL_SHIFT);
     }
 #undef CHIP_STEP
 }
@@ -967,7 +989,7 @@ static void voice_cmd(struct fm_voice *v, uint8_t i, const uint8_t *opl, int8_t 
                     period = 0;
                 }
                 /* a feedback loop's chip rate follows the period: past its eighth, a new render */
-                if (period && fb && rate8(period, lg) != ((m->key >> RATE8) & 0xff)) {
+                if (period && CHIP_RATE(fb, lg) && rate8(period, lg) != ((m->key >> RATE8) & 0xff)) {
                     period = 0;
                 }
             }
@@ -1011,7 +1033,7 @@ static void voice_cmd(struct fm_voice *v, uint8_t i, const uint8_t *opl, int8_t 
         period = 0xffff;
     }
     key |= (uint32_t)lg << 25;
-    if (fb) {
+    if (CHIP_RATE(fb, lg)) {
         key |= (uint64_t)rate8(period, lg) << RATE8;
     }
     bytes = (uint16_t)(1u << lg);

@@ -47,9 +47,10 @@ no VGA registers), runs:
 - fmvoices: audio/fm_paula.c's voice selection: a unison (channels layering one note) takes one
   voice at the layers' summed power, the voice stays on the held layer when another layer keys
   on later, and the loudest notes of all nine channels take the voices.
-- fmfeedback: audio/fm_paula.c renders a feedback loop with its modulator at the chip's rate:
-  one feedback-7 patch at two pitches of one loop length renders two different loops, a patch
-  without feedback reuses its loop at a new period.
+- fmfeedback: audio/fm_paula.c renders a feedback 4-7 loop with its modulator at the chip's
+  rate: one feedback-7 patch at two pitches of one loop length renders two different loops; a
+  feedback-3 patch with a 128-byte loop, and a patch without feedback, reuse their loop at a new
+  period.
 - fmpeak: audio/fm_paula.c plays a key-on field of an instant attack at the note's peak, the
   next field at its middle.
 - fmdrums: audio/fm_paula.c's rhythm mode: drums struck in one field play as one sample on one
@@ -265,6 +266,8 @@ PLANTS = [
      "            choice[i] = choose_channel(score, (uint8_t)(i < 3 ? 3 * i : 0), (uint8_t)(i < 3 ? 3 * i + 2 : 8));", "fmvoices"),
     ("audio/fm_paula.c", "        key |= (uint64_t)rate8(period, lg) << RATE8;\n", "        (void)rate8;\n", "fmfeedback"),
     ("audio/fm_paula.c", "    if (fb && r8) {", "    if (fb && r8 && 0) {", "fmfeedback"),
+    ("audio/fm_paula.c", "#define CHIP_RATE(fb, lg) ((fb) >= 4 || ((fb) && (lg) < 7))", "#define CHIP_RATE(fb, lg) (fb)",
+     "fmfeedback"),
     ("audio/fm_paula.c", "                o.rout = 0;\n            }", "            }", "fmpeak"),
     ("audio/fm_paula.c", "        if (c > FM_DRUMS && keyon[c] != last_keyon[c]) struck |=", "        if (0 && keyon[c] != last_keyon[c]) struck |=", "fmdrums"),
     ("audio/fm_paula.c", "            if (r == 1 && o == drum_op[b]) v = 0;          /* its level is the volume's */\n", "", "fmdrums"),
