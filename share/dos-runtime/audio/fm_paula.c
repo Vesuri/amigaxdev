@@ -1076,20 +1076,27 @@ static void step_env(const uint8_t *opl, uint8_t c)
     uint8_t b0 = opl[0xb0 + c], block = (b0 >> 2) & 7, mo = op_off[c], k, s;
     uint16_t fnum = (uint16_t)(opl[0xa0 + c] | (b0 & 3) << 8);
     uint8_t ksv = (uint8_t)(block << 1 | ((fnum >> 9) & 1));
-    for (s = 0; s < FM_STEPS; ++s) {
-        uint32_t dt = (uint32_t)(2 * s + 1) * 128 / FM_STEPS;
-        for (k = 0; k < 2; ++k) {
-            struct op o = step_from[c][k];
-            uint8_t off = (uint8_t)(mo + 3 * k), ksr = (opl[0x20 + off] & 0x10) ? ksv : ksv >> 2;
-            int32_t a, r = (int32_t)ops[2 * c + k].slope * (int32_t)(2 * s + 1) * 2 / FM_STEPS;
+    for (k = 0; k < 2; ++k) {
+        uint8_t off = (uint8_t)(mo + 3 * k), ksr = (opl[0x20 + off] & 0x10) ? ksv : ksv >> 2;
+        uint8_t out = k || (opl[0xc0 + c] & 1);     /* heard: the carrier, an additive modulator */
+        int32_t lv, trem = FIELD_TREM(opl, off), slope = ops[2 * c + k].slope;
+        struct op o = step_from[c][k];
+        lv = (int32_t)op_att(&o, opl, off, fnum, block) - (int32_t)(o.rout >> 8);  /* its level aside the envelope */
+        for (s = 0; s < FM_STEPS; ++s) {
+            uint32_t dt = (uint32_t)(2 * s + 1) * 128 / FM_STEPS;
+            int32_t a, r = slope * (int32_t)(2 * s + 1) * 2 / FM_STEPS;
+            o = step_from[c][k];
             eg_advance(&o, opl, off, ksr, dt);
-            a = op_att(&o, opl, off, fnum, block);
+            a = (int32_t)(o.rout >> 8) + lv;
             if (!k) {
                 step_mod[c][s] = (uint16_t)a;
             }
-            a += FIELD_TREM(opl, off);
-            a += r;
-            step_op[c][s][k] = !k && !(opl[0xc0 + c] & 1) ? 0xffff : (uint16_t)(a < 0 ? 0 : a);
+            if (!out) {
+                step_op[c][s][k] = 0xffff;
+                continue;
+            }
+            a += trem + r;
+            step_op[c][s][k] = (uint16_t)(a < 0 ? 0 : a);
         }
     }
 }
@@ -1098,7 +1105,7 @@ static void voice_steps(struct fm_voice *v, uint8_t i, const uint8_t *opl, uint8
 {
     struct memo *m = &memo[i];
     uint8_t s, add = opl[0xc0 + c] & 1, mo = op_off[c], co = (uint8_t)(mo + 3), ws = (opl[1] & 0x20) != 0;
-    uint8_t wfc = ws ? opl[0xe0 + co] & 3 : 0, wfm = ws ? opl[0xe0 + mo] & 3 : 0, moved = 0;
+    uint8_t wfc = ws ? opl[0xe0 + co] & 3 : 0, wfm = ws ? opl[0xe0 + mo] & 3 : 0, moved = 0, g_on, g_off;
     uint64_t base;
     const int8_t *loop = v->loop;
     if (!m->key || !v->loop) {
@@ -1108,6 +1115,9 @@ static void voice_steps(struct fm_voice *v, uint8_t i, const uint8_t *opl, uint8
         att = att > ADD_HEADROOM ? (uint16_t)(att - ADD_HEADROOM) : 0;
     }
     base = m->key & ~((uint64_t)511 << 16 | ADD_LEVELS);
+    /* the loop's repeats with the modulator heard and silent: the steps' loop length test */
+    g_on = repeats(wfc, wfm, opl[0x20 + co] & 15, opl[0x20 + mo] & 15, 0);
+    g_off = repeats(wfc, wfm, opl[0x20 + co] & 15, opl[0x20 + mo] & 15, 1);
     for (s = 0; s < FM_STEPS; ++s) {
         const uint16_t *op = step_op[c][s];
         uint16_t lo = op[0] < op[1] ? op[0] : op[1], matt = mod_quant(step_mod[c][s]), ml = 0, cl;
@@ -1118,7 +1128,7 @@ static void voice_steps(struct fm_voice *v, uint8_t i, const uint8_t *opl, uint8
             cl = mod_quant((uint16_t)(op[1] - lo));
             key |= (uint64_t)ml << ADD_MOD | (uint64_t)cl << ADD_CAR;
         }
-        if (repeats(wfc, wfm, opl[0x20 + co] & 15, opl[0x20 + mo] & 15, (add ? ml : matt) >= MOD_SILENT) != m->g) {
+        if (((add ? ml : matt) >= MOD_SILENT ? g_off : g_on) != m->g) {
             key = m->key;
         }
         if (key == m->key) {
