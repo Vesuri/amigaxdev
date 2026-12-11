@@ -211,7 +211,7 @@ PLANTS = [
      "#define FIELD_TREM(opl, off) 0", "fmlfo"),
     ("audio/paula_out.c", "e->start = t + (uint32_t)(delay + 1) * lines + lines / 2;", "e->start = t + lines + lines / 2;", "paulaout"),
     ("audio/paula_out.c", "if ((int32_t)(runs - ring_runs[i]) > 0) {", "if ((int32_t)(runs - ring_runs[i]) >= 0) {", "paulaout"),
-    ("audio/paula_out.c", "if (e->state != E_NONE && !e->lent && (int32_t)(e->made - lent_until[c]) < 0) {", "if (0) {", "paulaout"),
+    ("audio/paula_out.c", "                if (!q[k][c].lent) {\n", "                if (0) {\n", "paulaout"),
     ("audio/paula_out.c", "    if (l + lines / 2 < last_line) {", "    if (0) {", "paulaout"),
     ("audio/paula_out.c", "    if (ticks && t <= ring_time[(ticks - 1) % PO_RING]) {", "    if (0) {", "paulaout"),
     ("audio/paula_out.c", "            if (wait && (int32_t)(e->window - wait->window) > 0) {", "            if (0) {", "paulaout"),
