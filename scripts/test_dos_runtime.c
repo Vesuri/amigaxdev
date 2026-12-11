@@ -1558,6 +1558,29 @@ static void fm_strike(uint8_t *opl, uint8_t *keyon, uint8_t m)
     }
 }
 
+/* FM_RHYTHM 0: rhythm mode set in BDh and drums struck play nothing, and channel 7 keyed on
+ * plays its note as a melodic channel (the DSP build's config) */
+static void test_fmnorhythm(void)
+{
+#if FM_RHYTHM
+    puts("fmnorhythm: FM_RHYTHM 1, nothing to check");
+#else
+    static uint8_t opl[256], keyon[FM_KEYS];
+    struct fm_voice voice[FM_VOICES];
+    fm_init(calloc(1, FM_POOL_BYTES), FM_POOL_BYTES);
+    fm_drum_regs(opl);
+    fm_strike(opl, keyon, 0x11);
+    fm_field(opl, keyon, 0, voice);
+    CHECK(fm_voiced(voice, FM_DRUMS) < 0);
+    opl[0xb7] |= 0x20;
+    keyon[7]++;
+    fm_field(opl, keyon, 0, voice);
+    CHECK(fm_voiced(voice, FM_DRUMS) < 0);
+    CHECK(fm_voiced(voice, 7) >= 0);
+    puts("fmnorhythm: FM_RHYTHM 0, rhythm mode's drums silent, channel 7 melodic");
+#endif
+}
+
 /* audio/fm_paula.c's rhythm mode: drums struck in one field play as one sample on one voice
  * (channel FM_DRUMS) at the chip's rate / 3, once (silent samples after its sound, the voice
  * silenced before Paula would wrap), continuing without a restart; a drum struck at another
@@ -2804,7 +2827,7 @@ static const struct { const char *name; void (*run)(void); } tests[] = {
     {"gameport", test_gameport}, {"opl", test_opl}, {"dac", test_dac},
     {"chained", test_chained}, {"frame", test_frame}, {"files", test_files}, {"memory", test_memory},
     {"int20", test_int20}, {"fmfx", test_fmfx}, {"filebuf", test_filebuf}, {"palrows", test_palrows},
-    {"fmloops", test_fmloops}, {"fmvoices", test_fmvoices}, {"fmfeedback", test_fmfeedback}, {"fmpeak", test_fmpeak}, {"fmdrums", test_fmdrums}, {"fmdrumkit", test_fmdrumkit}, {"fmsteps", test_fmsteps}, {"fmkeep", test_fmkeep}, {"fmlfo", test_fmlfo}, {"fmlayers", test_fmlayers}, {"paulaout", test_paulaout}, {"cursor", test_cursor},
+    {"fmloops", test_fmloops}, {"fmvoices", test_fmvoices}, {"fmfeedback", test_fmfeedback}, {"fmpeak", test_fmpeak}, {"fmdrums", test_fmdrums}, {"fmdrumkit", test_fmdrumkit}, {"fmsteps", test_fmsteps}, {"fmkeep", test_fmkeep}, {"fmlfo", test_fmlfo}, {"fmlayers", test_fmlayers}, {"fmnorhythm", test_fmnorhythm}, {"paulaout", test_paulaout}, {"cursor", test_cursor},
 #if !RT_EMS_GUARDS && !RT_EMS_MERGED_ALIASES
     {"guestcall", test_guestcall},
 #endif

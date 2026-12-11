@@ -228,6 +228,7 @@ writes; any other value stops. Chained video also stops on a memory mode without
 | `FM_EFFECT_ATTACK_END` | option (with `FM_EFFECT_FIXES`): 1 an effect's attack that ends within a tick's envelope step starts a slow decay at the chip's timer from 0, not decayed twice over the tick |
 | `FM_EFFECT_SHORT_FADE` | option (with `FM_EFFECT_FIXES`): 1 a render that fell silent less than the fade's length before its end fades over what it has; 0 it is kept as rendered, the example's. Choose by the game's effect check: on one game 1 ended an effect while Nuked still sounded (its tail 34 dB under the peak) |
 | `FM_EFFECT_CHIP_NUM`, `FM_EFFECT_CHIP_DEN` | optional: the chip samples per tick reduced (default 3 × `FM_EFFECT_TICK_NUM` / `FM_EFFECT_TICK_DEN`); an even numerator takes the tick's middle as tick × NUM + NUM / 2 |
+| `FM_RHYTHM` | optional, default 0: 1 plays the OPL's rhythm-mode drums (BDh bit 5, `fm_drum_kit` and `tools/fm-drum-kit` below) for a game whose songs use them; 0 leaves them out of `fm_field` (about 350 68020 cycles a field less), channels 6-8 melodic whatever BDh says. Check a game's OPL traces for BDh writes with bit 5 set |
 | `FM_FIELD_LFO` | optional, default 1: `fm_field` applies the chip's LFOs at the field's middle (BDh's depths): the tremolo on the level of an operator with AM, the vibrato on the carrier's F-number (the loop's period). Against Nuked OPL the attacks' error went from 4.56 to 4.35 dB on a song with shallow LFOs on most notes, 8.5 to 7.8 dB on one with deep ones, unchanged on one using them little; 0 the levels and pitches without them |
 | `SB_QUEUE` | option: 1 `sb_play.c` queues a block that comes at the same rate while one plays and latches it behind the last chunk (no restart); 0 a block replaces the playing one at once |
 | `FILE_BUFFER_RELEASE` | option: 1 `file_buffer_release`: a handle's buffer synced and freed before a large allocation (the next fill allocates it again) |
@@ -238,7 +239,7 @@ sample, once (its loop silent after the sound, the voice silenced before it woul
 `rt_opl_keyon_at[FM_DRUMS]`'s tick like a channel's key-on. A copy of the counts takes all
 `FM_KEYS` of them.
 
-A game with rhythm-mode drums renders its drum kit at startup: `tools/fm-drum-kit` replays OPL
+A game with rhythm-mode drums (`FM_RHYTHM` 1) renders its drum kit at startup: `tools/fm-drum-kit` replays OPL
 traces of its songs (the DOS reference's `opl.csv`, `DOSREF_OPL=1`, one per song) through the
 re-hoster and writes the drum sounds their strikes play as a C header (`NAME`, `NAME_COUNT`,
 `NAME_BYTES`, the samples' store). The header is made from the game's music: generate it in the

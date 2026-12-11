@@ -216,6 +216,7 @@
 #define FM_LOOP_INDEX 1
 #define FM_EFFECT_ATTACK_END 1
 #define FM_EFFECT_SHORT_FADE 0
+#define FM_RHYTHM 0                /* the songs use no rhythm-mode drums */
 #define SB_QUEUE 1
 
 #endif

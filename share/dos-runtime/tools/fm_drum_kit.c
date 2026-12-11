@@ -10,6 +10,10 @@
 #include <string.h>
 #include "fm_paula.h"
 
+#if !FM_RHYTHM
+#error "fm-drum-kit: the port's port_config.h sets FM_RHYTHM 0 (rhythm-mode drums off)"
+#endif
+
 #define MAX_SOUNDS 1024
 #define PHASES 8
 

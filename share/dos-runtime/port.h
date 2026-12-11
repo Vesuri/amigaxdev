@@ -694,6 +694,10 @@
  * FM_EFFECT_CHIP_NUM, FM_EFFECT_CHIP_DEN  optional: the chip samples per tick reduced (default
  *                               3 * FM_EFFECT_TICK_NUM / FM_EFFECT_TICK_DEN); an even
  *                               numerator takes the tick's middle as tick * NUM + NUM / 2
+ * FM_RHYTHM                     optional, default 0: 1 plays the OPL's rhythm-mode drums (BDh
+ *                               bit 5; fm_drum_kit, tools/fm-drum-kit) for a game whose songs
+ *                               use them; 0 leaves them out of fm_field (about 350 68020 cycles
+ *                               a field less), channels 6-8 melodic whatever BDh says
  * FM_FIELD_LFO                  optional, default 1: fm_field applies the chip's LFOs at the
  *                               field's middle (BDh's depths): the tremolo on the level of an
  *                               operator with AM, the vibrato on the carrier's F-number (the

@@ -66,6 +66,8 @@ no VGA registers), runs:
   operator's volume, and neither moves a note without them.
 - fmlayers: fm_layers, a unison voice's channels its group's, a single note's its own; another
   instrument (a different multiplier) on the same note is not a layer.
+- fmnorhythm: FM_RHYTHM 0 (run in the DSP build, whose example config leaves it off): with
+  rhythm mode set, the drums play nothing and channel 7's note plays as a melodic channel.
 - fmkeep: a loop stays the fm_keep fields after its last use (a pool of two loops, three patches).
 - paulaout: audio/paula_out.c plays a field's commands at the vertical blank its delay on, a
   key-on's restart at its tick's time plus the delay and 1.5 fields (held deliveries
@@ -143,7 +145,7 @@ CC = os.environ.get("CC", "cc")
 CFLAGS = ["-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror"]
 JOBS = max(1, int(os.environ.get("AMIGA_JOBS") or (os.cpu_count() or 2) // 2))
 TESTS = ("exec", "pit", "irq0", "kbc", "gameport", "opl", "dac", "chained", "frame", "files",
-         "memory", "int20", "fmfx", "filebuf", "palrows", "fmloops", "fmvoices", "fmfeedback", "fmpeak", "fmdrums", "fmdrumkit", "fmsteps", "fmkeep", "fmlfo", "fmlayers", "paulaout", "cursor", "guestcall", "biostick")
+         "memory", "int20", "fmfx", "filebuf", "palrows", "fmloops", "fmvoices", "fmfeedback", "fmpeak", "fmdrums", "fmdrumkit", "fmsteps", "fmkeep", "fmlfo", "fmlayers", "fmnorhythm", "paulaout", "cursor", "guestcall", "biostick")
 # Run in a second build, the example with the EGA version's options (EGA below).
 TESTS_EGA = ("ega", "egamouse", "patch")
 # Run in a third build, the example with the DSP's base model (DSP below).
@@ -283,6 +285,7 @@ PLANTS = [
     ("audio/paula_out.c", "    if (queued || (int32_t)(t + early - next_due) >= 0) {", "    if (1) {", "paulaout"),
     ("audio/fm_paula.c", "                o.rout = 0;\n            }", "            }", "fmpeak"),
     ("audio/fm_paula.c", "            struck |= (uint8_t)(1u << (c - FM_DRUMS - 1));\n", "", "fmdrums"),
+    ("audio/fm_paula.c", "rhythm = FM_RHYTHM && (opl[0xbd] & 0x20), struck = 0;", "rhythm = (opl[0xbd] & 0x20) != 0, struck = 0;", "fmnorhythm"),
     ("audio/fm_paula.c", "            if (r == 1 && o == drum_op[b]) v = 0;          /* its level is the volume's */\n", "", "fmdrums"),
     ("audio/fm_paula.c", "    if (drum.fields && !--drum.fields) drum.mask = 0;", "    if (drum.fields && !--drum.fields) ++drum.fields;", "fmdrums"),
     ("audio/fm_paula.c", "        for (i = 0; i < FM_VOICES; ++i) {\n            if (voice_ch[i] == FM_DRUMS) att[FM_DRUMS] = a;\n        }", "        att[FM_DRUMS] = a;", "fmdrums"),
@@ -333,7 +336,7 @@ PLANTS = [
 
 # The main build's profile over the example: the shell's handlers in another segment than
 # the parent PSP (a loader such as LOADFIX between them), so that exec tells them apart.
-MAIN = {"RT_PSP_HANDLER_SEG": "0x0712"}
+MAIN = {"RT_PSP_HANDLER_SEG": "0x0712", "FM_RHYTHM": "1"}
 # Profile variants: (name, extra cc flags, {option: value} over the example's port_config.h,
 # lines appended, whether it must compile)
 POINTER = ["#define RT_POINTER_TRANSPARENT 0xfd", "#define RT_POINTER_FILL 0xfe",
@@ -359,7 +362,8 @@ VRAM_WINDOW = {"RT_VRAM_WINDOW": "1", "RT_VRAM_STRAY_AT": "0", "RT_PRESENT_WINDO
 # The profile (overrides, appended lines) of each test's build.
 PROFILE_OF = dict([(t, (EGA, [])) for t in TESTS_EGA] + [(t, (DSP, [])) for t in TESTS_DSP] +
                   [(t, (EMS, EMS_CONSTANTS)) for t in TESTS_EMS] + [(t, (EXEPACK, [])) for t in TESTS_EXEPACK] +
-                  [(t, (UNLATCHED, UNLATCHED_CONSTANTS)) for t in TESTS_UNLATCHED])
+                  [(t, (UNLATCHED, UNLATCHED_CONSTANTS)) for t in TESTS_UNLATCHED] +
+                  [("fmnorhythm", (DSP, []))])
 VARIANTS = [
     ("example", [], {}, [], True),
     ("the main build's: the handlers' segment apart from the parent PSP", [], MAIN, [], True),
@@ -538,7 +542,8 @@ def aligned_names(src: str) -> list[str]:
 # options the example leaves off: the EMS models), and checks each name where it exists.
 ALIGN_PROFILES = [
     ({}, []),
-    ({"RT_EMS": "1", "RT_EMS_GUARDS": "1", "RT_EMS_V4_CALLS": "1", "RT_DEV_DSP": "1"}, EMS_CONSTANTS),
+    ({"RT_EMS": "1", "RT_EMS_GUARDS": "1", "RT_EMS_V4_CALLS": "1", "RT_DEV_DSP": "1", "FM_RHYTHM": "1"},
+     EMS_CONSTANTS),
     ({"RT_EMS": "1", "RT_EMS_MAP_COPY": "1", "RT_EMS_SAVE_MAP": "0"}, EMS_CONSTANTS),
     ({"RT_EMS": "1", "RT_EMS_GUARDS": "1", "RT_EMS_MERGED_ALIASES": "1"}, EMS_CONSTANTS),
     (dict(EGA, RT_POINTER_SPRITE="1"), POINTER),
@@ -834,7 +839,7 @@ def main(argv: list[str]) -> int:
             failed.append(f"the unlatched build lists {listed}, the script {list(TESTS + TESTS_UNLATCHED)}")
 
         def binary_of(n: str) -> Path:
-            return (ega_binary if n in TESTS_EGA else dsp_binary if n in TESTS_DSP
+            return (ega_binary if n in TESTS_EGA else dsp_binary if n in TESTS_DSP or n == "fmnorhythm"
                     else ems_binary if n in TESTS_EMS else exepack_binary if n in TESTS_EXEPACK
                     else unlatched_binary if n in TESTS_UNLATCHED else binary)
         with ThreadPoolExecutor(JOBS) as pool:
