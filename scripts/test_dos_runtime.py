@@ -549,8 +549,12 @@ def check_align(tree: Path, work: Path) -> str | None:
             if r.returncode:
                 return f"align: {c.name} does not compile for the 68020: {r.stderr.strip().splitlines()[0]}"
             h = run([M68K_OBJDUMP, "-h", str(o)]).stdout
-            for n, a in re.findall(r"^\s*\d+\s+\.(?:bss|data|rodata)\.(\S+)\s.*\s2\*\*(\d+)\s*$", h, re.M):
+            for n, size, a in re.findall(r"^\s*\d+\s+\.(?:bss|data|rodata)\.(\S+)\s+([0-9a-f]+)\s.*\s2\*\*(\d+)\s*$",
+                                         h, re.M):
                 aligns[n] = min(int(a), aligns.get(n, 99))
+                if (c.parent.name == "audio" and int(size, 16) == 4 and int(a) < 2 and n not in names
+                        and not re.search(rf"\b(?:u?int8_t|char)\b[^;(]*\b{n}\b", c.read_text())):
+                    names.append(n)     # an audio scalar of 32 bits (or a pointer): FM_ALIGNED
         for n in names:
             if n not in aligns:
                 bad.append(f"{c.name} {n}: no section")

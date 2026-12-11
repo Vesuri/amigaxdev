@@ -192,7 +192,7 @@ FM_ALIGNED uint32_t fm_renders;
  * field), the tremolo's attenuation and the vibrato's step (Nuked's tremolopos and vibpos). */
 #define CHIP_FIELD_PAL 254952u      /* 49,716 Hz x 71,051 / 3,546,895, 8.8 */
 #define CHIP_FIELD_NTSC 212738u     /* 49,716 Hz x 59,832.5 / 3,579,545 */
-static uint32_t chip_time;
+FM_ALIGNED static uint32_t chip_time;
 static uint8_t field_trem, field_vib;
 
 /* The vibrato's F-number offset this field (Nuked's OPL3_PhaseGenerate, as fm_effect's), for an
@@ -550,7 +550,7 @@ FM_ALIGNED static uint64_t kit_key[FM_DRUM_KIT_MAX];
 FM_ALIGNED static const int8_t *kit_data[FM_DRUM_KIT_MAX];
 FM_ALIGNED static uint16_t kit_bytes[FM_DRUM_KIT_MAX];
 static uint16_t kit_n;
-uint32_t fm_drum_misses;
+FM_ALIGNED uint32_t fm_drum_misses;
 
 static uint8_t op_ch(uint8_t o) { return o >> 1; }
 static uint8_t op_reg(uint8_t o) { return (uint8_t)(op_off[o >> 1] + 3 * (o & 1)); }
@@ -579,7 +579,11 @@ static uint8_t op_wf(const uint8_t *opl, uint8_t n)
 static inline __attribute__((always_inline)) int16_t op_out(uint8_t wf, uint16_t phase, uint16_t a)
 {
     uint16_t w = wave[wf][phase & 0x3ff];
-    return (int16_t)(linear_exp[(w & 0x7fff) + (a << 3)] ^ (uint16_t)((int16_t)w >> 15));
+    uint32_t level = (w & 0x7fffu) + ((uint32_t)a << 3);
+    if (level > 0x1fff) {
+        level = 0x1fff;     /* past the table: silent, as the chip */
+    }
+    return (int16_t)(linear_exp[level] ^ (uint16_t)((int16_t)w >> 15));
 }
 
 /* Drum b alone (bit b of BDh) at its peak, rendered into dst (dst 0: its length alone): `len`
