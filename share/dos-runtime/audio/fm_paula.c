@@ -111,13 +111,16 @@ static const uint8_t op_off[9] = {0, 1, 2, 8, 9, 10, 16, 17, 18};
 #define FB_SETTLE 32                /* samples before a feedback loop's period */
 /* A feedback loop's render runs the modulator at the chip's rate: key bits 50-57 hold its chip
  * samples per loop sample in eighths (RATE8_MIN-RATE8_MAX), from the loop's Paula period. Only
- * feedback 4-7, or a loop shorter than 128 bytes: feedback 1-3 a period of 128 samples or more
- * at the loop's own rate has the chip rate's harmonics within 0.25 dB, for a quarter of the
- * render (most feedback renders are 1-3). */
+ * where the rate shows: a loop shorter than 128 bytes, or a modulator loud enough for its
+ * feedback (attenuation `matt` under chip_matt[fb]: feedback 4 under 6 dB, 5 under 9, 6 under
+ * 12, 7 always). Quieter, the loop's own rate has the chip rate's harmonics within the chip
+ * rate's own spread over neighbouring rates (feedback 1-3 within 0.25 dB), for a fraction of
+ * the render: most feedback renders are of those. */
 #define RATE8 50
 #define RATE8_MIN 8
 #define RATE8_MAX 32
-#define CHIP_RATE(fb, lg) ((fb) >= 4 || ((fb) && (lg) < 7))
+static const uint16_t chip_matt[8] = {0, 0, 0, 0, 32, 48, 64, 0xffff};
+#define CHIP_RATE(fb, lg, matt) ((fb) && ((lg) < 7 || (matt) < chip_matt[fb]))
 /* eighths of chip samples per Paula period unit, 16.16: 2^40 / PERIOD_NUM (folded at compile time) */
 #define RATE_K_PAL ((uint32_t)((1ull << 40) / PERIOD_NUM_PAL))
 #define RATE_K_NTSC ((uint32_t)((1ull << 40) / PERIOD_NUM_NTSC))
@@ -991,7 +994,7 @@ static void voice_cmd(struct fm_voice *v, uint8_t i, const uint8_t *opl, int8_t 
                     period = 0;
                 }
                 /* a feedback loop's chip rate follows the period: past its eighth, a new render */
-                if (period && CHIP_RATE(fb, lg) && rate8(period, lg) != ((m->key >> RATE8) & 0xff)) {
+                if (period && CHIP_RATE(fb, lg, (m->key >> 16) & 511) && rate8(period, lg) != ((m->key >> RATE8) & 0xff)) {
                     period = 0;
                 }
             }
@@ -1035,7 +1038,7 @@ static void voice_cmd(struct fm_voice *v, uint8_t i, const uint8_t *opl, int8_t 
         period = 0xffff;
     }
     key |= (uint32_t)lg << 25;
-    if (CHIP_RATE(fb, lg)) {
+    if (CHIP_RATE(fb, lg, matt)) {
         key |= (uint64_t)rate8(period, lg) << RATE8;
     }
     bytes = (uint16_t)(1u << lg);

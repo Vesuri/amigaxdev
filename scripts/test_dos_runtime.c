@@ -1352,9 +1352,10 @@ static void test_fmfeedback(void)
     static uint8_t opl[256], keyon[FM_KEYS];
     static int8_t first[128];
     struct fm_voice voice[FM_VOICES];
-    static const int fbs[3] = {7, 3, 0};
-    for (int f = 0; f < 3; ++f) {
-        int fb = fbs[f];
+    /* feedback, modulator total level, chip rate: a modulator loud enough for its feedback */
+    static const int fbs[5][3] = {{7, 0, 1}, {4, 0, 1}, {4, 12, 0}, {3, 0, 0}, {0, 0, 0}};
+    for (int f = 0; f < 5; ++f) {
+        int fb = fbs[f][0];
         memset(opl, 0, sizeof opl);
         memset(keyon, 0, sizeof keyon);
         fm_init(calloc(1, FM_POOL_BYTES), FM_POOL_BYTES);
@@ -1362,6 +1363,7 @@ static void test_fmfeedback(void)
         opl[0x60] = opl[0x63] = 0xf0;           /* the fastest attack, full levels */
         opl[0x80] = opl[0x83] = 0x0f;
         opl[0xc0] = (uint8_t)(fb << 1);
+        opl[0x40] = (uint8_t)fbs[f][1];         /* 9 dB: feedback 4 at the loop's own rate */
         opl[0xa0] = 0x00;
         opl[0xb0] = 0x31;                       /* F-number 100h, block 4: 194 Hz, period 143 */
         keyon[0] = 1;
@@ -1378,7 +1380,7 @@ static void test_fmfeedback(void)
         v = fm_voiced(voice, 0);
         CHECK(v >= 0);
         CHECK_EQ(voice[v].bytes, 128);
-        if (fb >= 4) {
+        if (fbs[f][2]) {
             CHECK(fm_renders > renders);
             CHECK(memcmp(first, voice[v].loop, sizeof first) != 0);
         } else {
@@ -1386,7 +1388,7 @@ static void test_fmfeedback(void)
             CHECK(voice[v].loop == loop);
         }
     }
-    puts("fmfeedback: a feedback 4-7 loop follows the chip's rate; feedback 1-3 a loop of 128 bytes, and a loop without feedback, a new period");
+    puts("fmfeedback: a feedback loop with a loud modulator follows the chip's rate; feedback 4 with a 9 dB softer one, feedback 3, and no feedback, a new period");
 }
 
 /* audio/fm_paula.c's key-on field: a note with an instant attack and a fast decay plays its

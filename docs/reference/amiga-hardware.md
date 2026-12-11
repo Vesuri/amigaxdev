@@ -607,9 +607,12 @@ re-inserts the system copper list after every `WaitTOF`.
     kHz) it was several dB too bright, and fixed noise tables (one carrier ratio, a period that
     cannot follow the pitch past Paula's fastest) turned a pitched feedback-7 sweep into hiss.
     Cap the chip samples per render at the longest loop's, so a sub-audio loop costs no more
-    than before. Do it for feedback 4–7 only, and for loops under 128 samples: feedback 1–3 on
-    a longer loop has the chip rate's harmonics within 0.25 dB at the loop's own rate. Those
-    are most of a game's feedback renders, and a chip-rate step costs several plain ones;
+    than before. Do it only where the rate shows: loops under 128 samples, and a modulator loud
+    enough for its feedback (feedback 4 within 6 dB of full level, 5 within 9 dB, 6 within 12,
+    7 always). Quieter, the loop's own rate has the chip rate's harmonics within the chip rate's
+    own spread over neighbouring rates (on four games' traces about 0.4 dB at most, mostly
+    under 0.1). Those are most of a game's feedback renders, and a chip-rate step costs several
+    plain ones;
   - average the chip samples without a division per loop sample (the count from a carried
     remainder, the mean by a constant divisor): a 68030's 32-bit divide costs more than the
     chip samples it averages;
