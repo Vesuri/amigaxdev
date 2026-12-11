@@ -319,7 +319,7 @@ was lent never play on it. The platform keeps the sample players, Chip RAM and t
   tick (`Disable()` or INTENA) around `po_vblank` and `po_step`, as the field task does around
   `po_field`.
 - `po_tick(rt_irq0_runs, line)` at each tick's entry, before that tick's IRQ0 delivery; `line`
-  is the beam's (VPOSR's V8 with VHPOSR's line).
+  is the beam's (VPOSR's V8 with VHPOSR's line), read as one longword at `0xdff004` (`>> 8 & 511`): two word reads with only VHPOSR read again when VPOSR changed keep the old V8, and give line 256 for line 0 at the field's end, a tick 256 lines ahead.
 - `po_stats`: restarts on their time and the latest one came after it (lines), late, untimed,
   steps, and fields whose commands came after their vertical blank.
 
