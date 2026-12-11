@@ -16,7 +16,8 @@
 // patches, feedback 5 with waveform 3 or a x3 modulator with feedback, correlate at most
 // 0.65-0.88 at the integer lags of a non-integer period even alone in Nuked, 0.97-0.99
 // low-passed); a key-on or key-off counts as a change (a window holding a release and a
-// retrigger is not steady). Coverage is reported, not gated: the channel fields Nuked renders
+// retrigger is not steady); a measured period within 1% of the chip's exact one (or a divisor),
+// from the registers without vibrato, counts as that (exact_period). Coverage is reported, not gated: the channel fields Nuked renders
 // above the floor and how many a voice plays.
 // Rhythm-mode drums (channel FM_DRUMS) are left to their own tests. Writes the Paula mix as a
 // mono 16-bit WAV at the OPL rate. --sabotage pitch|level plants a fault the check must catch.
@@ -103,6 +104,27 @@ static double period_near(const std::vector<double> &x, double tc)
     if (r[best] < 0.9 || r[best] < r[best - 1] || r[best] < r[best + 1]) return 0;
     double d = r[best - 1] - 2 * r[best] + r[best + 1];
     return best + (d < 0 ? 0.5 * (r[best - 1] - r[best + 1]) / d : 0);
+}
+
+// The chip's exact period near a measured one t: without vibrato Nuked's two phase accumulators
+// (19 bits, increments ((F-number << block) >> 1) * mult[] >> 1) come round together every
+// 2^19 / gcd(both increments) samples (a fraction of one), and the output with them (feedback
+// below 6 settles on that cycle); the fundamental is that or a divisor of it up to 4 (waveforms
+// 2-3 halve a cycle). Returns it when t is within 1% of one, else t: an estimate over a timbre
+// still moving (a modulator decaying through the window) lands up to 12 cents off on a low
+// note's broad peak, the chip exact throughout.
+static double exact_period(const uint8_t *sh, int c, double t)
+{
+    static const uint8_t mult[16] = {1, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 20, 24, 24, 30, 30};
+    int mo = op_off[c], co = mo + 3;
+    if ((sh[0x20 + mo] | sh[0x20 + co]) & 0x40) return t;    // vibrato: the increments move
+    uint32_t base = ((uint32_t)(sh[0xa0 + c] | (sh[0xb0 + c] & 3) << 8) << ((sh[0xb0 + c] >> 2) & 7)) >> 1;
+    uint32_t a = (base * mult[sh[0x20 + mo] & 15]) >> 1, b = (base * mult[sh[0x20 + co] & 15]) >> 1, g = a;
+    for (uint32_t x = b; x; ) { uint32_t r = g % x; g = x; x = r; }
+    if (!g) return t;
+    double L = (double)(1u << 19) / g;
+    int k = (int)(L / t + 0.5);
+    return k >= 1 && k <= 4 && fabs(L / k - t) <= 0.01 * t ? L / k : t;
 }
 
 int main(int argc, char **argv)
@@ -198,6 +220,7 @@ int main(int argc, char **argv)
                     for (int j = 0; j < len; j++) mean += x[j] = hist[c][(samples - len + j) % WINDOW];
                     for (auto &e : x) e -= mean / len;  // waveforms 1-3 carry DC
                     double t = period_near(x, tc);
+                    if (t) t = exact_period(shadow, c, t);
                     double cents = t ? 1200 * log2(tc / t) : 1200;
                     pitch_due[i] = (unsigned)fields.size() + PITCH_EVERY;
                     if (!t) {   // the chip aperiodic everywhere near the note: nothing to check

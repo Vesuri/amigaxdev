@@ -701,10 +701,19 @@ def check_trace(path: Path, mult: int = 0x21, bd: int = 0x00) -> None:
     path.write_text("ms,reg,value\n" + "".join(f"{ms:.3f},0x{r:02x},0x{v:02x}\n" for ms, r, v in rows))
 
 
+def low_note_trace(path: Path) -> None:
+    """A low note (98 Hz) whose modulator, at half the carrier's rate, decays through the whole
+    note: its timbre moves under every pitch check while the chip's period stays exact."""
+    rows = [(0, 0x01, 0x20), (0, 0x20, 0x10), (0, 0x23, 0x31), (0, 0x40, 0x46), (0, 0x43, 0x17),
+            (0, 0x60, 0xe5), (0, 0x63, 0xe2), (0, 0x80, 0xf5), (0, 0x83, 0x62), (0, 0xe0, 0x01),
+            (0, 0xe3, 0x01), (0, 0xc0, 0x00), (0, 0xa0, 0x05), (200, 0xb0, 0x2a), (1400, 0xb0, 0x0a)]
+    path.write_text("ms,reg,value\n" + "".join(f"{ms:.3f},0x{r:02x},0x{v:02x}\n" for ms, r, v in rows))
+
+
 def test_check_tool(work: Path, port: Path) -> str | None:
     """tools/fm-check (with Nuked OPL, skipped without it): a held note and a unison pair pass
-    level and pitch, with deep tremolo and vibrato too (pitch still checked); a planted level
-    or pitch fault fails."""
+    level and pitch, with deep tremolo and vibrato too (pitch still checked), and a low note
+    under a decaying modulator (the chip's exact period); a planted level or pitch fault fails."""
     if not (NUKED / "nukedopl.cpp").is_file():
         print(f"fm-check: skipped, no Nuked OPL at {NUKED} (NUKED_OPL_DIR)")
         return None
@@ -719,11 +728,17 @@ def test_check_tool(work: Path, port: Path) -> str | None:
     r = run([tool, "-c", str(port), "-k", str(NUKED), str(lfo), str(work / "check.wav")])
     if r.returncode or " ok" not in r.stdout or "pitch 0/0" in r.stdout:
         return f"fm-check fails or skips pitch on notes with deep tremolo and vibrato: {r.stdout.strip()} {r.stderr.strip()}"
+    low = work / "check-low.csv"
+    low_note_trace(low)
+    r = run([tool, "-c", str(port), "-k", str(NUKED), str(low), str(work / "check.wav")])
+    if r.returncode or " ok" not in r.stdout or "pitch 0/0" in r.stdout:
+        return f"fm-check fails or skips pitch on a low note under a decaying modulator: {r.stdout.strip()} {r.stderr.strip()}"
     for fault in ("level", "pitch"):
         r = run([tool, "-c", str(port), "-k", str(NUKED), str(trace), str(work / "check.wav"), "--sabotage", fault])
         if r.returncode == 0:
             return f"fm-check misses a planted {fault} fault: {r.stdout.strip()}"
-    print("fm-check: a held note and a unison pair against Nuked OPL, planted level and pitch faults caught")
+    print("fm-check: a held note, a unison pair and a low note under a decaying modulator against Nuked OPL, "
+          "planted level and pitch faults caught")
     return None
 
 
