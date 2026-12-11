@@ -215,7 +215,7 @@ PLANTS = [
     ("audio/paula_out.c", "    if (l + lines / 2 < last_line) {", "    if (0) {", "paulaout"),
     ("audio/paula_out.c", "    if (ticks && t <= ring_time[(ticks - 1) % PO_RING]) {", "    if (0) {", "paulaout"),
     ("audio/paula_out.c", "            if (wait && (int32_t)(e->window - wait->window) > 0) {", "            if (0) {", "paulaout"),
-    ("audio/paula_out.c", "                    due = e->start;\n", "", "paulaout"),
+    ("audio/paula_out.c", "                    due = e->start;     /* a command waits for its vertical blank's scan */\n", "", "paulaout"),
     ("audio/paula_out.c", "                due = at;\n", "", "paulaout"),
     ("audio/paula_out.c", "        ring_time[(i - 1) % PO_RING] -= lines;\n", "", "paulaout"),
     ("audio/paula_out.c", "        if (best->state == E_RESTART || again) {", "        if (best->state == E_RESTART || (again && 0)) {", "paulaout"),
