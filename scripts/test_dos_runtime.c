@@ -1868,7 +1868,8 @@ static void test_paulaout(void)
     po_vblank();
     po_tick(7, 160 + L / 2 - 100);             /* more than half a tick early */
     CHECK_EQ(po_stats.restarts, 4u);
-    po_tick(8, 160 + L / 2 - 1);               /* 1 line early: the tick nearest */
+    po_vblank();
+    po_tick(8, 160 + L / 2 - 1 - L);           /* 1 line early: the tick nearest */
     CHECK_EQ(po_stats.restarts, 5u);
     /* a key-on late in the field its field task ran in: its time after the next window's
      * vertical blank; the newer command waits and the restart starts with it */
@@ -1949,6 +1950,44 @@ static void test_paulaout(void)
     po_tick(11, 2 + L / 2 - 100);
     CHECK_EQ(po_stats.restarts, before);
     po_tick(12, 2 + L / 2);
+    CHECK_EQ(po_stats.restarts, before + 1);
+    /* the same less than half a field after the last tick (a 60 Hz timer, no po_step): a tick
+     * at line 52, then one at line 1 before the vertical blank, is in the next field */
+    po_vblank();
+    po_tick(13, 52);
+    po_tick(14, 1);
+    keyon[4] = 2;
+    at[4] = 15;
+    po_cmd(&v[1], e, 40, 1, 4);
+    before = po_stats.restarts;
+    po_vblank();
+    po_field(v, 0, keyon, at);                 /* start (vfield + 1) L + 1 + 3 L + L / 2 */
+    po_vblank();
+    po_vblank();
+    po_vblank();
+    CHECK_EQ(po_stats.restarts, before);
+    po_tick(15, 1 + L / 2 - 100);
+    CHECK_EQ(po_stats.restarts, before);
+    po_tick(16, 1 + L / 2);
+    CHECK_EQ(po_stats.restarts, before + 1);
+    CHECK_EQ(po_stats.late, 1u);
+    /* and a tick at line 1 after a po_step at line 250, before the vertical blank: the next field */
+    po_vblank();
+    po_step(250);                              /* the last tick a field back */
+    po_tick(18, 1);
+    keyon[4] = 3;
+    at[4] = 19;
+    po_cmd(&v[1], a, 40, 1, 4);
+    before = po_stats.restarts;
+    po_vblank();
+    po_field(v, 0, keyon, at);
+    po_vblank();
+    po_vblank();
+    po_vblank();
+    CHECK_EQ(po_stats.restarts, before);
+    po_tick(19, 1 + L / 2 - 100);
+    CHECK_EQ(po_stats.restarts, before);
+    po_tick(20, 1 + L / 2);
     CHECK_EQ(po_stats.restarts, before + 1);
     /* a slow timer (60 Hz, 260 lines a tick) and a latency of 2.5 fields, a line more than three
      * ticks: the start at the third tick after its key-on's, not the fourth */
