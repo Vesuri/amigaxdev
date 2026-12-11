@@ -240,9 +240,11 @@ static void service(uint32_t t, uint32_t early)
             if (e->state == E_NONE) {
                 continue;
             }
-            if ((e->state == E_RESTART ? (int32_t)(e->start - t) > (int32_t)early :
-                                         (int32_t)(e->window - vfield) > 0) ||
-                (wait && (int32_t)(e->window - wait->window) > 0)) {    /* newer than a restart still waiting */
+            if (wait && (int32_t)(e->window - wait->window) > 0) {
+                continue;           /* newer than a restart still waiting: due with it, whose time counts */
+            }
+            if (e->state == E_RESTART ? (int32_t)(e->start - t) > (int32_t)early :
+                                        (int32_t)(e->window - vfield) > 0) {
                 if ((int32_t)(e->start - due) < 0) {
                     due = e->start;
                 }
