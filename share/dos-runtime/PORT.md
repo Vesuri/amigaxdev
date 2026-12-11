@@ -244,8 +244,11 @@ re-hoster and writes the drum sounds their strikes play as a C header (`NAME`, `
 `NAME_BYTES`, the samples' store). The header is made from the game's music: generate it in the
 build from the traces, never commit it. After each `fm_init` the platform calls
 `fm_drum_kit(NAME, NAME_COUNT, store, NAME_BYTES)` with `store` in Chip RAM; a strike then plays
-the kit's sample without a render. `fm_drum_misses` counts drum sounds rendered at a strike
-instead, a song the traces missed: add its trace.
+the kit's sample without a render. `fm_drum_misses` counts strikes of sounds the kit lacks, a
+song the traces missed: add its trace. Such a strike plays the kit's sound of the same drum, or
+renders at the strike when the kit has none of that drum (a slow 68020's render stalls the field
+task for several fields). The tool replays each trace at eight field phases: a strike whose
+patch writes straddle the field's register copy plays a sound only some phases see.
 
 `tools/fm-render` plays an `opl.csv` through the re-hoster and a modelled Paula into a WAV on
 the host, on the Amiga's timeline (the game's timer, `-t` its rate; the field task `-g` ms after
@@ -280,6 +283,8 @@ guest IRQ0 comes from its own timer interrupt (a CIA timer at the programmed rat
 the restart from the tick a fixed time after the key-on's. A runtime of its own records its
 count of posted IRQ0 periods, whatever it calls it, at the point where it counts the edge.
 
+#### Shared Paula backend (`audio/paula_out.c`)
+
 `audio/paula_out.c` (`paula_out.h`) is the Paula backend that does this, and plays the rest of
 the commands to match: every command plays a fixed number of fields after the field that made
 it, so starts, steps, envelopes and key-offs keep one latency and notes keep their lengths. A
@@ -307,7 +312,10 @@ was lent never play on it. The platform keeps the sample players, Chip RAM and t
 - `po_start()` / `po_stop()` when the platform takes Paula and gives it back.
 - `po_field(v, lent, keyon, keyon_at)` after `fm_field` and the sample players, with the
   field's copies of `rt_opl_keyon` and `rt_opl_keyon_at`; `po_vblank()` at each vertical
-  blank; `po_step(line)` from any other interrupt; all three with the tick held off.
+  blank; `po_step(line)` from any other interrupt; all three with the tick held off. A
+  vertical-blank or copper interrupt (level 3) runs below a level-6 CIA tick, so it masks the
+  tick (`Disable()` or INTENA) around `po_vblank` and `po_step`, as the field task does around
+  `po_field`.
 - `po_tick(rt_irq0_runs, line)` at each tick's entry, before that tick's IRQ0 delivery; `line`
   is the beam's (VPOSR's V8 with VHPOSR's line).
 - `po_stats`: restarts on their time and the latest one came after it (lines), late, untimed,
@@ -322,7 +330,17 @@ a 68030: about 90% within 31 ms, about 95% within 39 ms): take the bulk and boun
 the measured ratio. Steps need an interrupt at least every quarter field: the game's timer, or
 `po_step` from a timer of the platform's own where the game's is slower. Check it with
 `po_stats` against plants that start every note at the vertical blank, one field early, and
-never (the host test `paulaout` catches the backend's own).
+never (the host test `paulaout` catches the backend's own). `keyon_at` all `0xffffffff` makes
+every restart untimed (it starts at its field's vertical blank): `key_time` compares the
+delivery counts signed, and no kept tick is older than -1.
+
+A port moving to this backend from its own drops its restart code: the DMA-off write, the wait
+for Paula to idle (a VHPOSR poll) and the DMA-on write are `plat_paula_dma` and
+`plat_paula_wait`, and an audit of them (a count, a timestamp) belongs there.
+
+`amigaxdev.dosrt sync` keeps the files' executable mode, so a vendored tree's `tools/fm-render`,
+`fm-check` and `fm-drum-kit` run directly (a tree synced before needs a sync again, or `bash`);
+a port vendoring only `audio/` runs them from `~/.local/share/amiga/dos-runtime/tools`.
 
 ### The port's own declarations
 
