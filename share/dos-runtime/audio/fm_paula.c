@@ -182,7 +182,7 @@ FM_ALIGNED static uint32_t cache_used[CACHE];
 FM_ALIGNED static struct entry cache[CACHE];
 static uint16_t cache_n;           /* slots holding a key */
 static uint16_t hand;              /* the eviction scan's next slot */
-#define EVICT_AGE 250               /* fields idle (5 s): evicted without a full scan */
+#define EVICT_SAMPLE 16             /* evictable loops compared a miss */
 #if FM_LOOP_INDEX
 /* the slots by key: a bucket's first slot, each slot's next in its bucket
  * (-1 none). A key is in one slot at most: a slot takes a key only on its miss. */
@@ -883,21 +883,25 @@ static int16_t loop_for(uint64_t key, uint16_t bytes, int render_ok)
      * fills) has nothing to look for */
     p = pages_free >= pages ? fit_from((uint16_t)(first_free - first_free % pages), pool_pages, pages) : NO_FIT;
     while (p == NO_FIT || slot < 0) {
-        /* evict a loop no voice may still play: from the hand, the first idle EVICT_AGE fields,
-         * else the least recently used (a full scan for the oldest per miss cost more than the
-         * hits it kept over this: renders within 0.1% on two traces) */
+        /* evict a loop no voice may still play: the least recently used of the next EVICT_SAMPLE
+         * such loops from the hand (all 256 scanned on every miss cost more than the hits exact
+         * LRU kept: renders 1% more on two traces) */
         k = CACHE;
         oldest = stamp - fm_keep;
-        for (n = 0; n < CACHE; ++n) {
-            i = hand;
-            hand = (uint16_t)((hand + 1) & (CACHE - 1));
-            if (cache_used[i] < oldest && cache_key[i]) {
-                oldest = cache_used[i];
-                k = i;
-                if (stamp - oldest >= EVICT_AGE) {
-                    break;
+        {
+            uint16_t h = hand, seen = 0;
+            uint32_t limit = oldest;
+            for (n = 0; n < CACHE && seen < EVICT_SAMPLE; ++n) {
+                if (cache_used[h] < limit && cache_key[h]) {
+                    ++seen;
+                    if (cache_used[h] < oldest) {
+                        oldest = cache_used[h];
+                        k = h;
+                    }
                 }
+                h = (uint16_t)((h + 1) & (CACHE - 1));
             }
+            hand = h;
         }
         if (k == CACHE) {
             return -1;
