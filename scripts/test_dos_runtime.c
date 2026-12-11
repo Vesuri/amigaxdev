@@ -2018,6 +2018,26 @@ static void test_paulaout(void)
     CHECK_EQ(po_stats.restarts, before);
     po_tick(20, 1 + L / 2);
     CHECK_EQ(po_stats.restarts, before + 1);
+    /* a tick a field ahead (its line read before a vertical blank that ran first) pushes the
+     * ticks after it in its field into the next; at the next vertical blank they are a field
+     * back again, not each tick after it a field ahead too, every one a scan with the next
+     * window's commands due by then (a 291 Hz timer, six ticks a field) */
+    po_init(po_regs, silence, 1, 0);
+    po_start();
+    {
+        uint32_t runs = 100, scans = 0;
+        for (int f = 0; f < 6; ++f) {
+            for (int i = 0; i < FM_VOICES; ++i) po_cmd(&v[i], a, 40, 0, -1);
+            po_vblank();
+            if (f == 2) po_tick(runs++, 300);
+            po_field(v, 0, keyon, at);
+            if (f == 5) scans = po_stats.scans;
+            for (int k = 0; k < 6; ++k) po_tick(runs++, (uint16_t)(20 + 54 * k));
+        }
+        po_vblank();
+        CHECK(po_stats.scans - scans <= 2);    /* field 5: its last tick (its early reaching the
+                                                * vertical blank) and the vertical blank (7 pushed) */
+    }
     /* a slow timer (60 Hz, 260 lines a tick) and a latency of 2.5 fields, a line more than three
      * ticks: the start at the third tick after its key-on's, not the fourth */
     po_init(po_regs, silence, 1, 0);

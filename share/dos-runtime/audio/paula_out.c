@@ -384,8 +384,17 @@ void po_step(uint16_t line)
 
 void po_vblank(void)
 {
+    uint8_t i;
     ++vfield;
     last_line = 0;
+    /* a tick more than half a field into this field before its vertical blank is a field ahead
+     * (its line read before a vertical blank that ran first, or a tick after it pushed): a field
+     * back, else every tick after it is pushed too, each a scan */
+    for (i = 0; i < PO_RING; ++i) {
+        if ((int32_t)(ring_time[i] - vfield * lines) > (int32_t)(lines / 2)) {
+            ring_time[i] -= lines;
+        }
+    }
     if (running) {
         ++po_stats.fields;
         service(vfield * lines, 0);
