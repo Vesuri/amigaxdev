@@ -191,7 +191,7 @@ void po_field(const struct fm_voice *v, uint8_t lent, const uint8_t *keyon, cons
 /* At time t: each channel's newest due entry (a command whose vertical blank has come, a
  * restart whose time has; a command newer than a restart still waiting waits for it, and the
  * restart starts with the newest), its restarts in one DMA-off wait, then the steps due. */
-static void service(uint32_t t)
+static void service(uint32_t t, uint32_t early)
 {
     uint16_t restart = 0, outgoing = 0, n;
     uint8_t c, w;
@@ -203,7 +203,7 @@ static void service(uint32_t t)
             if (e->state != E_NONE && !e->lent && (int32_t)(e->made - lent_until[c]) < 0) {
                 e->state = E_NONE;  /* made while the voice was a sample's */
             }
-            if (e->state == E_RESTART && (int32_t)(e->start - t) > 0 &&
+            if (e->state == E_RESTART && (int32_t)(e->start - t) > (int32_t)early &&
                 (!wait || (int32_t)(e->window - wait->window) < 0)) {
                 wait = e;
             }
@@ -213,7 +213,8 @@ static void service(uint32_t t)
             if (e->state == E_NONE) {
                 continue;
             }
-            if (e->state == E_RESTART ? (int32_t)(e->start - t) > 0 : (int32_t)(e->window - vfield) > 0) {
+            if (e->state == E_RESTART ? (int32_t)(e->start - t) > (int32_t)early :
+                                        (int32_t)(e->window - vfield) > 0) {
                 continue;
             }
             if (wait && (int32_t)(e->window - wait->window) > 0) {
@@ -238,9 +239,9 @@ static void service(uint32_t t)
         if (best->state == E_RESTART || again) {
             pl[c].origin = t;
             if (best->timed && best->state == E_RESTART) {
-                uint32_t late = t - best->start;
+                int32_t late = (int32_t)(t - best->start);
                 ++po_stats.timed;
-                if (late > po_stats.lines_max) {
+                if (late > (int32_t)po_stats.lines_max) {
                     po_stats.lines_max = late;
                 }
             }
@@ -304,14 +305,22 @@ static void service(uint32_t t)
     }
 }
 
+/* A restart due less than half a tick after this tick starts at it: the tick nearest its time,
+ * so starts keep the timer's rhythm when the latency is not a whole number of ticks (a slow
+ * timer's next interrupt can be most of a tick away). Half the last tick interval, at most a
+ * quarter field. */
 void po_tick(uint32_t irq0_runs, uint16_t line)
 {
-    uint32_t t = now_at(line);
+    uint32_t t = now_at(line), early = 0;
+    if (ticks) {
+        early = t - ring_time[(ticks - 1) % PO_RING];
+        early = (early < lines / 2u ? early : lines / 2u) / 2u;
+    }
     ring_runs[ticks % PO_RING] = irq0_runs;
     ring_time[ticks % PO_RING] = t;
     ++ticks;
     if (running) {
-        service(t);
+        service(t, early);
     }
 }
 
@@ -319,7 +328,7 @@ void po_step(uint16_t line)
 {
     uint32_t t = now_at(line);
     if (running) {
-        service(t);
+        service(t, 0);
     }
 }
 
@@ -329,6 +338,6 @@ void po_vblank(void)
     last_line = 0;
     if (running) {
         ++po_stats.fields;
-        service(vfield * lines);
+        service(vfield * lines, 0);
     }
 }

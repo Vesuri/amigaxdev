@@ -200,6 +200,7 @@ PLANTS = [
     ("audio/fm_paula.c", "        int32_t a = (int32_t)att + lo - mid;", "        int32_t a = (int32_t)att + 0 * (lo - mid);", "fmsteps"),
     ("audio/fm_paula.c", "int16_t slot = loop_for(key, v->bytes, step_budget != 0);", "int16_t slot = loop_for(key, v->bytes, 0);", "fmsteps"),
     ("audio/fm_paula.c", "        oldest = stamp - fm_keep;", "        oldest = stamp - 1;", "fmkeep"),
+    ("audio/paula_out.c", "        early = (early < lines / 2u ? early : lines / 2u) / 2u;", "        early = 0;", "paulaout"),
     ("audio/fm_paula.c", "        field_vib = (uint8_t)((mid >> 10) & 7);", "        field_vib = 0;", "fmlfo"),
     ("audio/fm_paula.c", "#define FIELD_TREM(opl, off) ((opl)[0x20 + (off)] & 0x80 ? field_trem : 0)",
      "#define FIELD_TREM(opl, off) 0", "fmlfo"),

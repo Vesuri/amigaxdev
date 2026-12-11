@@ -274,8 +274,10 @@ count of posted IRQ0 periods, whatever it calls it, at the point where it counts
 the commands to match: every command plays a fixed number of fields after the field that made
 it, so starts, steps, envelopes and key-offs keep one latency and notes keep their lengths. A
 field's commands take effect at the vertical blank `delay` + 1 after the field task that made
-them; a key-on's restart at its tick's time plus `delay` + 1.5 fields, from the first tick or
-other interrupt at or after it, in one DMA-off wait for the restarts of that interrupt (Paula
+them; a key-on's restart at its tick's time plus `delay` + 1.5 fields, from the first tick less
+than half a tick before it (with a slow timer the tick nearest, so starts keep the timer's
+rhythm when the latency is not a whole number of ticks) or other interrupt at or after it, in
+one DMA-off wait for the restarts of that interrupt (Paula
 idles only at a period's end: a busy wait of up to some 16 lines, at the interrupt's level).
 A key-on's time is the tick its delivery ran in (each tick's entry records `rt_irq0_runs` and
 the beam's time), so deliveries the runtime held or posted late keep the wall-clock latency.

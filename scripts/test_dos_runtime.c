@@ -1699,7 +1699,8 @@ static void po_cmd(struct fm_voice *v, const int8_t *loop, uint8_t vol, uint8_t 
 }
 
 /* audio/paula_out.c: a field's commands at the vertical blank delay + 1 on; a key-on's restart
- * at its tick's time plus delay + 1.5 fields, from the first interrupt at or after it, in a
+ * at its tick's time plus delay + 1.5 fields, from the first tick less than half a tick before
+ * it (a slow timer: the tick nearest) or other interrupt at or after it, in a
  * DMA-off wait; deliveries held behind the ticks still find the tick they ran in; a restart
  * without an edge or without a kept tick at its field, one past its time late; a restart its
  * time never reached restarted with the newer command; steps a quarter field apart from the
@@ -1739,13 +1740,13 @@ static void test_paulaout(void)
     po_vblank();
     po_vblank();                               /* T 939: its window, not its time */
     CHECK_EQ(po_stats.restarts, 0u);
-    po_tick(3, 250);                           /* T 1189 */
+    po_tick(3, 150);                           /* T 1089: 106 lines before its time */
     CHECK_EQ(po_stats.restarts, 0u);
     po_dma_n = 0;
-    po_tick(4, 260);                           /* T 1199: started */
+    po_tick(4, 250);                           /* T 1189: 6 lines before, within half a tick */
     CHECK_EQ(po_stats.restarts, 1u);
     CHECK_EQ(po_stats.timed, 1u);
-    CHECK_EQ(po_stats.lines_max, 4u);
+    CHECK_EQ(po_stats.lines_max, 0u);
     CHECK_EQ(po_dma_n, 2);
     CHECK_EQ(po_dma_log[0], 1);
     CHECK_EQ(po_dma_log[1], 0x8001);
@@ -1753,12 +1754,12 @@ static void test_paulaout(void)
     CHECK_EQ(po_regs[0].vol, 40);
     CHECK_EQ(po_regs[0].per, 200);
     /* steps a quarter field apart from the start */
-    po_vblank();                               /* T 1252: 53 lines in, step 0 */
+    po_vblank();                               /* T 1252: 63 lines in, step 0 */
     CHECK(po_regs[0].lc == a);
     po_step(30);                               /* T 1282: step 1 */
     CHECK(po_regs[0].lc == b);
     CHECK_EQ(po_regs[0].vol, 36);
-    po_step(200);                              /* T 1452: 253 lines in, step 3 */
+    po_step(200);                              /* T 1452: 263 lines in, step 3 */
     CHECK(po_regs[0].lc == c);
     CHECK_EQ(po_regs[0].vol, 30);
     /* field 4: a continuing command, at the vertical blank of field 6; its steps from there */
@@ -1815,9 +1816,9 @@ static void test_paulaout(void)
     po_field(v, 0, keyon, at);
     po_vblank();
     po_vblank();
-    po_tick(7, 160 + L / 2 - 1);
+    po_tick(7, 160 + L / 2 - 100);             /* more than half a tick early */
     CHECK_EQ(po_stats.restarts, 4u);
-    po_tick(8, 160 + L / 2);
+    po_tick(8, 160 + L / 2 - 1);               /* 1 line early: the tick nearest */
     CHECK_EQ(po_stats.restarts, 5u);
     /* a key-on late in the field its field task ran in: its time after the next window's
      * vertical blank; the newer command waits and the restart starts with it */
@@ -1895,10 +1896,40 @@ static void test_paulaout(void)
     po_vblank();
     po_vblank();
     po_vblank();
-    po_tick(11, 2 + L / 2 - 1);
+    po_tick(11, 2 + L / 2 - 100);
     CHECK_EQ(po_stats.restarts, before);
     po_tick(12, 2 + L / 2);
     CHECK_EQ(po_stats.restarts, before + 1);
+    /* a slow timer (60 Hz, 260 lines a tick) and a latency of 2.5 fields, a line more than three
+     * ticks: the start at the third tick after its key-on's, not the fourth */
+    po_init(po_regs, silence, 1, 0);
+    po_start();
+    keyon[1] = 1;
+    {
+        uint32_t tick_t = 0;
+        unsigned at_start = 0;
+        for (uint32_t k = 0; k < 12; ++k) {
+            uint32_t tt = 20 + k * 260;
+            while (tick_t + L <= tt) {
+                tick_t += L;
+                po_vblank();
+            }
+            po_tick(k, (uint16_t)(tt - tick_t));
+            if (k == 1) {
+                at[1] = 2;                     /* tick 1's delivery */
+                po_cmd(&v[2], e, 40, 1, 1);
+                v[1].restart = 0;
+                v[0].restart = 0;
+                v[3].restart = 0;
+                before = po_stats.restarts;
+                po_field(v, 0, keyon, at);
+            }
+            if (!at_start && po_stats.restarts > before) {
+                at_start = k;
+            }
+        }
+        CHECK_EQ(at_start, 4u);                /* tick 1 + 3 ticks */
+    }
     po_stop();
     CHECK_EQ(po_dma_on, 0);
     fm_steps = 0;

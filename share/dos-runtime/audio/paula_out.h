@@ -6,8 +6,8 @@
  * one latency: a field's commands take effect at the vertical blank `delay` + 1 after the field
  * task that made them (delay 0: the next one), their steps (fm_voice.step) at their times
  * within the field, and a key-on's restart at its tick's time plus delay + 1.5 fields, from the
- * first tick (po_tick) or other interrupt (po_step) at or after it: the timer's rhythm, not
- * the fields'. Key-offs and envelopes come as late as the starts, so notes keep their lengths.
+ * first tick (po_tick) less than half a tick before it or other interrupt (po_step) at or after
+ * it: the timer's rhythm, not the fields'. Key-offs and envelopes come as late as the starts, so notes keep their lengths.
  * A restart without a key-on edge (a voice moved to another channel), or whose key-on's tick
  * is no longer kept, starts at its field's vertical blank; one whose time has passed when its
  * field arrives starts at the next interrupt (late). A restart's steps run from its start, a
