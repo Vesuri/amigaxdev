@@ -1445,6 +1445,33 @@ static void fmlfo_note(int am, int vib, int *periods, int *volumes)
     *volumes = vmax - vmin;
 }
 
+/* fm_layers: two channels in unison play as one voice whose layers are both; a third at another
+ * pitch its own; the member another plays none. */
+static void test_fmlayers(void)
+{
+    static uint8_t opl[256], keyon[FM_KEYS];
+    struct fm_voice voice[FM_VOICES];
+    fm_init(calloc(1, FM_POOL_BYTES), FM_POOL_BYTES);
+    for (int c = 0; c < 3; ++c) {
+        uint8_t m = (uint8_t)((c / 3) * 8 + c % 3);
+        opl[0x20 + m] = opl[0x23 + m] = 0x21;
+        opl[0x40 + m] = 0x3f;
+        opl[0x60 + m] = opl[0x63 + m] = 0xf0;
+        opl[0x80 + m] = opl[0x83 + m] = 0x0f;
+        opl[0xa0 + c] = c == 2 ? 0x80 : 0x41;
+        opl[0xb0 + c] = 0x32;
+        keyon[c] = 1;
+    }
+    fm_field(opl, keyon, 0, voice);
+    int a = fm_voiced(voice, 0) >= 0 ? 0 : 1, b = fm_voiced(voice, 2);
+    CHECK(fm_voiced(voice, 0) < 0 || fm_voiced(voice, 1) < 0);
+    CHECK_EQ(fm_layers[a], 3u);
+    CHECK_EQ(fm_layers[1 - a], 0u);
+    CHECK(b >= 0);
+    CHECK_EQ(fm_layers[2], 4u);
+    puts("fmlayers: a unison voice's layers its group's channels, a single note's its own");
+}
+
 static void test_fmlfo(void)
 {
 #if FM_FIELD_LFO
@@ -2634,7 +2661,7 @@ static const struct { const char *name; void (*run)(void); } tests[] = {
     {"gameport", test_gameport}, {"opl", test_opl}, {"dac", test_dac},
     {"chained", test_chained}, {"frame", test_frame}, {"files", test_files}, {"memory", test_memory},
     {"int20", test_int20}, {"fmfx", test_fmfx}, {"filebuf", test_filebuf}, {"palrows", test_palrows},
-    {"fmloops", test_fmloops}, {"fmvoices", test_fmvoices}, {"fmfeedback", test_fmfeedback}, {"fmpeak", test_fmpeak}, {"fmdrums", test_fmdrums}, {"fmdrumkit", test_fmdrumkit}, {"fmsteps", test_fmsteps}, {"fmkeep", test_fmkeep}, {"fmlfo", test_fmlfo}, {"paulaout", test_paulaout}, {"cursor", test_cursor},
+    {"fmloops", test_fmloops}, {"fmvoices", test_fmvoices}, {"fmfeedback", test_fmfeedback}, {"fmpeak", test_fmpeak}, {"fmdrums", test_fmdrums}, {"fmdrumkit", test_fmdrumkit}, {"fmsteps", test_fmsteps}, {"fmkeep", test_fmkeep}, {"fmlfo", test_fmlfo}, {"fmlayers", test_fmlayers}, {"paulaout", test_paulaout}, {"cursor", test_cursor},
 #if !RT_EMS_GUARDS && !RT_EMS_MERGED_ALIASES
     {"guestcall", test_guestcall},
 #endif

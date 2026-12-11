@@ -254,6 +254,12 @@ backend did (`-l N`: a key-on's restart N ticks after its tick), and from anothe
 (`-a`, a port's older copy), for a port's before and after. The WAV is made from the game's
 music: keep it in the port's ignored `tmp/`.
 
+`tools/fm-check` is the re-hoster's gate against Nuked OPL on a trace (`-k` the pinned DOSBox-X
+checkout's `src/hardware`): per field, each voice's level within 3 dB of the channels it plays
+(`fm_layers`: a unison group's members summed in power) on 95% of fields, its pitch within 10
+cents on 99% of the checks (a channel the chip itself plays aperiodic left out). A port's own
+checker comparing a voice with one channel fails unison voices by design: use this one.
+
 A port with a runtime of its own vendors only this directory, at `src/audio/`, with
 `python3 -m amigaxdev.dosaudio sync|verify` (as `amigaxdev.dosrt` does the whole tree), and gives
 it a `port_config.h` holding the audio options above; the audio uses nothing else of the runtime.

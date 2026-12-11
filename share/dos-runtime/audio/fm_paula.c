@@ -129,6 +129,7 @@ enum { ATTACK, DECAY, SUSTAIN, RELEASE };
  * else to the loudest. Voices that toggled between the layers changed the note's timbre and
  * cut it in mid-waveform. */
 #define UNISON_DIV 64
+FM_ALIGNED uint16_t fm_layers[FM_SOURCES];
 static const uint8_t power_add[64] = {16, 16, 15, 15, 14, 14, 13, 13, 12, 12, 12, 11, 11, 10, 10, 10,
     9, 9, 9, 8, 8, 8, 8, 7, 7, 7, 7, 6, 6, 6, 6, 5, 5, 5, 5, 5, 4, 4, 4, 4, 4, 4, 3, 3, 3, 3, 3, 3,
     3, 3, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1};
@@ -1509,7 +1510,9 @@ void fm_field(const uint8_t *opl, const uint8_t *keyon, uint16_t mute_mask, stru
         for (c = 0; c < 9; ++c) {
             x[c] = (uint32_t)(opl[0xa0 + c] | (opl[0xb0 + c] & 3) << 8) << ((opl[0xb0 + c] >> 2) & 7);
             lead[c] = c;
+            fm_layers[c] = (uint16_t)(1u << c);
         }
+        fm_layers[FM_DRUMS] = 1u << FM_DRUMS;
         for (c = 0; c < 9; ++c) {
             if ((taken >> c & 1) || att[c] >= ATT_SILENT || lead[c] != c) continue;
             for (d = (uint8_t)(c + 1); d < 9; ++d) {
@@ -1540,6 +1543,10 @@ void fm_field(const uint8_t *opl, const uint8_t *keyon, uint16_t mute_mask, stru
                 if (lead[d] != c) continue;
                 if (d == best) att[d] = sum;
                 else att[d] = ATT_SILENT;
+                if (d != best) {
+                    fm_layers[best] |= (uint16_t)(1u << d);
+                    fm_layers[d] = 0;
+                }
             }
         }
     }

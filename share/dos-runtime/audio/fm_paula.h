@@ -81,6 +81,10 @@ void fm_init(int8_t *pool, uint32_t bytes);
  * `voice[FM_VOICES]`. */
 #define FM_RESERVE(v) (1u << (12 + (v)))
 void fm_field(const uint8_t *opl, const uint8_t *keyon, uint16_t mute_mask, struct fm_voice *voice);
+/* After fm_field, per source: the channels (bits 0-8) a voice playing it plays, a unison
+ * group's members summed in power into it (its own bit always set; 0 for a member another
+ * plays); FM_DRUMS its own bit. For a checker comparing a voice with the chip. */
+extern uint16_t fm_layers[FM_SOURCES];
 /* Rhythm-mode drum kit, rendered at startup. A drum sound (one drum with its patch, its level
  * aside) is the registers its sample depends on: reg[0] register 01h; reg[1 + 5k + r] operator
  * 12 + k's (channels 6-8) register 20h, 40h, 60h, 80h, E0h (r 0-4); then A6h-A8h, B6h-B8h,

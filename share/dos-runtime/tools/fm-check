@@ -1,0 +1,33 @@
+#!/bin/bash
+# The re-hoster against Nuked OPL on an OPL trace (tools/fm_check.cpp): each voice's level against
+# the channels it plays and its pitch, per field; exits 1 below 95% of levels or 99% of pitches.
+#   fm-check [-c PORT_CONFIG_DIR] [-a AUDIO_DIR] -k NUKED_DIR OPL.CSV OUT.wav [--sabotage pitch|level]
+# PORT_CONFIG_DIR holds the port's port_config.h (default: example-port); AUDIO_DIR the
+# re-hoster's sources (default: this runtime's audio/); NUKED_DIR holds nukedopl.cpp and .h
+# (src/hardware of the pinned DOSBox-X checkout, manifest/git.tsv). The WAV is made from the
+# game's music: keep it in the port's ignored tmp/. FM_CHECK_CFLAGS: extra flags for the checker
+# (an older re-hoster without FM_LEVEL_SHIFT: -DFM_LEVEL_SHIFT=N).
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+runtime=$(dirname "$here")
+config="$runtime/example-port"
+audio="$runtime/audio"
+nuked=
+args=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -c) config=$2; shift 2 ;;
+    -a) audio=$2; shift 2 ;;
+    -k) nuked=$2; shift 2 ;;
+    -h|--help) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) args+=("$1"); shift ;;
+  esac
+done
+[ -f "$config/port_config.h" ] || { echo "fm-check: no port_config.h in $config" >&2; exit 2; }
+[ -n "$nuked" ] && [ -f "$nuked/nukedopl.cpp" ] || { echo "fm-check: -k NUKED_DIR with nukedopl.cpp needed" >&2; exit 2; }
+work=$(mktemp -d "${TMPDIR:-/tmp}/fm-check.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+${CC:-cc} -std=c99 -O2 -I "$config" -I "$audio" -I "$runtime" -c "$audio/fm_paula.c" -o "$work/fm_paula.o"
+${CXX:-c++} -std=c++17 -O2 -w ${FM_CHECK_CFLAGS:-} -I "$config" -I "$audio" -I "$runtime" -I "$nuked" \
+  "$here/fm_check.cpp" "$nuked/nukedopl.cpp" "$work/fm_paula.o" -o "$work/fm_check"
+"$work/fm_check" ${args[@]+"${args[@]}"}

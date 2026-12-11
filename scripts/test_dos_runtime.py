@@ -63,6 +63,7 @@ no VGA registers), runs:
   on loops of their own, none once settled or with fm_steps 0.
 - fmlfo: FM_FIELD_LFO's deep vibrato moves a VIB carrier's period, its deep tremolo an AM
   operator's volume, and neither moves a note without them.
+- fmlayers: fm_layers, a unison voice's channels its group's, a single note's its own.
 - fmkeep: a loop stays the fm_keep fields after its last use (a pool of two loops, three patches).
 - paulaout: audio/paula_out.c plays a field's commands at the vertical blank its delay on, a
   key-on's restart at its tick's time plus the delay and 1.5 fields (held deliveries
@@ -139,7 +140,7 @@ CC = os.environ.get("CC", "cc")
 CFLAGS = ["-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror"]
 JOBS = max(1, int(os.environ.get("AMIGA_JOBS") or (os.cpu_count() or 2) // 2))
 TESTS = ("exec", "pit", "irq0", "kbc", "gameport", "opl", "dac", "chained", "frame", "files",
-         "memory", "int20", "fmfx", "filebuf", "palrows", "fmloops", "fmvoices", "fmfeedback", "fmpeak", "fmdrums", "fmdrumkit", "fmsteps", "fmkeep", "fmlfo", "paulaout", "cursor", "guestcall", "biostick")
+         "memory", "int20", "fmfx", "filebuf", "palrows", "fmloops", "fmvoices", "fmfeedback", "fmpeak", "fmdrums", "fmdrumkit", "fmsteps", "fmkeep", "fmlfo", "fmlayers", "paulaout", "cursor", "guestcall", "biostick")
 # Run in a second build, the example with the EGA version's options (EGA below).
 TESTS_EGA = ("ega", "egamouse", "patch")
 # Run in a third build, the example with the DSP's base model (DSP below).
@@ -201,6 +202,7 @@ PLANTS = [
     ("audio/fm_paula.c", "int16_t slot = loop_for(key, v->bytes, step_budget != 0);", "int16_t slot = loop_for(key, v->bytes, 0);", "fmsteps"),
     ("audio/fm_paula.c", "        oldest = stamp - fm_keep;", "        oldest = stamp - 1;", "fmkeep"),
     ("audio/paula_out.c", "        early = (early < lines / 2u ? early : lines / 2u) / 2u;", "        early = 0;", "paulaout"),
+    ("audio/fm_paula.c", "                    fm_layers[best] |= (uint16_t)(1u << d);", "", "fmlayers"),
     ("audio/fm_paula.c", "        field_vib = (uint8_t)((mid >> 10) & 7);", "        field_vib = 0;", "fmlfo"),
     ("audio/fm_paula.c", "#define FIELD_TREM(opl, off) ((opl)[0x20 + (off)] & 0x80 ? field_trem : 0)",
      "#define FIELD_TREM(opl, off) 0", "fmlfo"),
@@ -667,6 +669,41 @@ def test_render_tool(work: Path, port: Path) -> str | None:
     return None
 
 
+NUKED = Path(os.environ.get("NUKED_OPL_DIR", TREE.parents[1] / "tmp/build/dosbox-x/src/hardware"))
+
+
+def test_check_tool(work: Path, port: Path) -> str | None:
+    """tools/fm-check (with Nuked OPL, skipped without it): a held note and a unison pair pass
+    level and pitch; a planted level or pitch fault fails."""
+    if not (NUKED / "nukedopl.cpp").is_file():
+        print(f"fm-check: skipped, no Nuked OPL at {NUKED} (NUKED_OPL_DIR)")
+        return None
+    rows = [(0, 0x01, 0x20)]
+    for c, fnum in ((0, 0x141), (1, 0x142), (2, 0x1c0)):
+        m = (c // 3) * 8 + c % 3
+        rows += [(0, 0x20 + m, 0x21), (0, 0x23 + m, 0x21), (0, 0x40 + m, 0x10), (0, 0x43 + m, 0x10),
+                 (0, 0x60 + m, 0xf0), (0, 0x63 + m, 0xf0), (0, 0x80 + m, 0x0f), (0, 0x83 + m, 0x0f),
+                 (0, 0xc0 + c, 0x00), (0, 0xa0 + c, fnum & 0xff)]
+    # the carriers' levels move 2.25 dB every two fields, up and down, so a stale volume shows
+    rows += [(300 + 40 * k, 0x43 + m, 0x08 + 3 * (7 - abs(k % 14 - 7))) for k in range(45) for m in (0, 1, 2)]
+    rows.sort(key=lambda w: w[0])
+    rows += [(200, 0xb0, 0x31 | 0x20), (200, 0xb1, 0x31 | 0x20), (200, 0xb2, 0x31 | 0x20),
+             (2200, 0xb0, 0x11), (2200, 0xb1, 0x11), (2200, 0xb2, 0x11), (2600, 0xbd, 0x00)]
+    rows.sort(key=lambda w: w[0])
+    trace = work / "check.csv"
+    trace.write_text("ms,reg,value\n" + "".join(f"{ms:.3f},0x{r:02x},0x{v:02x}\n" for ms, r, v in rows))
+    tool = str(TREE / "tools/fm-check")
+    r = run([tool, "-c", str(port), "-k", str(NUKED), str(trace), str(work / "check.wav")])
+    if r.returncode or " ok" not in r.stdout:
+        return f"fm-check fails a held note and a unison pair: {r.stdout.strip()} {r.stderr.strip()}"
+    for fault in ("level", "pitch"):
+        r = run([tool, "-c", str(port), "-k", str(NUKED), str(trace), str(work / "check.wav"), "--sabotage", fault])
+        if r.returncode == 0:
+            return f"fm-check misses a planted {fault} fault: {r.stdout.strip()}"
+    print("fm-check: a held note and a unison pair against Nuked OPL, planted level and pitch faults caught")
+    return None
+
+
 def main(argv: list[str]) -> int:
     sabotage, keep = "--sabotage" in argv, "--keep" in argv
     work = Path(tempfile.mkdtemp(prefix="dos-runtime-test-"))
@@ -687,6 +724,9 @@ def main(argv: list[str]) -> int:
         if err:
             failed.append(err)
         err = test_render_tool(work, main_port)
+        if err:
+            failed.append(err)
+        err = test_check_tool(work, main_port)
         if err:
             failed.append(err)
         ega_port = work / "ega-port"
