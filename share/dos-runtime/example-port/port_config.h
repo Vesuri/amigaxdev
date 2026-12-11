@@ -215,7 +215,7 @@
 #define FILE_BUFFER_RELEASE 1
 #define FM_LOOP_INDEX 1
 #define FM_EFFECT_ATTACK_END 1
-#define FM_EFFECT_SHORT_FADE 1
+#define FM_EFFECT_SHORT_FADE 0
 #define SB_QUEUE 1
 
 #endif

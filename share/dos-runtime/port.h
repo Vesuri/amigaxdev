@@ -688,7 +688,8 @@
  *                               from 0, not decayed twice over the tick
  * FM_EFFECT_SHORT_FADE          1 (with FM_EFFECT_FIXES): a render that fell silent less than
  *                               the fade's length before its end fades over what it has; 0: it
- *                               is kept as rendered
+ *                               is kept as rendered (the example's; by the game's effect check:
+ *                               on one game 1 ended an effect while Nuked still sounded)
  * FM_EFFECT_CHIP_NUM, FM_EFFECT_CHIP_DEN  optional: the chip samples per tick reduced (default
  *                               3 * FM_EFFECT_TICK_NUM / FM_EFFECT_TICK_DEN); an even
  *                               numerator takes the tick's middle as tick * NUM + NUM / 2
