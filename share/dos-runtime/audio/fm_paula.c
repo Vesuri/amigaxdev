@@ -15,7 +15,7 @@
 /* OPL2 ROM tables: -log2(sin) quarter wave and 2^-x, x 1/256 steps (the
  * closed forms reproduce them exactly). Paula volume of an attenuation in
  * 0.1875 dB steps. */
-static const uint16_t logsin[256] = {
+FM_ALIGNED static const uint16_t logsin[256] = {
     2137, 1731, 1543, 1419, 1326, 1252, 1190, 1137, 1091, 1050, 1013, 979,
     949, 920, 894, 869, 846, 825, 804, 785, 767, 749, 732, 717,
     701, 687, 672, 659, 646, 633, 621, 609, 598, 587, 576, 566,
@@ -39,7 +39,7 @@ static const uint16_t logsin[256] = {
     2, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0,
     0, 0, 0, 0,
 };
-static const uint16_t exptab[256] = {
+FM_ALIGNED static const uint16_t exptab[256] = {
     4084, 4074, 4062, 4052, 4040, 4030, 4020, 4008, 3998, 3986, 3976, 3966,
     3954, 3944, 3932, 3922, 3912, 3902, 3890, 3880, 3870, 3860, 3848, 3838,
     3828, 3818, 3808, 3796, 3786, 3776, 3766, 3756, 3746, 3736, 3726, 3716,
@@ -63,7 +63,7 @@ static const uint16_t exptab[256] = {
     2132, 2128, 2122, 2116, 2110, 2104, 2098, 2092, 2088, 2082, 2076, 2070,
     2064, 2060, 2054, 2048,
 };
-static const uint8_t voltab[224] = {
+FM_ALIGNED static const uint8_t voltab[224] = {
     64, 63, 61, 60, 59, 57, 56, 55, 54, 53, 52, 50, 49, 48, 47, 46,
     45, 44, 43, 42, 41, 41, 40, 39, 38, 37, 36, 36, 35, 34, 33, 33,
     32, 31, 31, 30, 29, 29, 28, 27, 27, 26, 26, 25, 25, 24, 24, 23,
@@ -79,9 +79,9 @@ static const uint8_t voltab[224] = {
     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
 };
-static const uint8_t mt[16] = {1, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 20, 24, 24, 30, 30};
-static const uint8_t kslrom[16] = {0, 32, 40, 45, 48, 51, 53, 55, 56, 58, 59, 60, 61, 62, 63, 64};
-static const uint8_t kslshift[4] = {8, 1, 2, 0};
+FM_ALIGNED static const uint8_t mt[16] = {1, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 20, 24, 24, 30, 30};
+FM_ALIGNED static const uint8_t kslrom[16] = {0, 32, 40, 45, 48, 51, 53, 55, 56, 58, 59, 60, 61, 62, 63, 64};
+FM_ALIGNED static const uint8_t kslshift[4] = {8, 1, 2, 0};
 /* register offset of each channel's modulator; its carrier is 3 above */
 static const uint8_t op_off[9] = {0, 1, 2, 8, 9, 10, 16, 17, 18};
 
@@ -119,7 +119,7 @@ static const uint8_t op_off[9] = {0, 1, 2, 8, 9, 10, 16, 17, 18};
 #define RATE8 50
 #define RATE8_MIN 8
 #define RATE8_MAX 32
-static const uint16_t chip_matt[8] = {0, 0, 0, 0, 32, 48, 64, 0xffff};
+FM_ALIGNED static const uint16_t chip_matt[8] = {0, 0, 0, 0, 32, 48, 64, 0xffff};
 #define CHIP_RATE(fb, lg, matt) ((fb) && ((lg) < 7 || (matt) < chip_matt[fb]))
 /* eighths of chip samples per Paula period unit, 16.16: 2^40 / PERIOD_NUM (folded at compile time) */
 #define RATE_K_PAL ((uint32_t)((1ull << 40) / PERIOD_NUM_PAL))
@@ -137,7 +137,7 @@ enum { ATTACK, DECAY, SUSTAIN, RELEASE };
  * cut it in mid-waveform. */
 #define UNISON_DIV 64
 FM_ALIGNED uint16_t fm_layers[FM_SOURCES];
-static const uint8_t power_add[64] = {16, 16, 15, 15, 14, 14, 13, 13, 12, 12, 12, 11, 11, 10, 10, 10,
+FM_ALIGNED static const uint8_t power_add[64] = {16, 16, 15, 15, 14, 14, 13, 13, 12, 12, 12, 11, 11, 10, 10, 10,
     9, 9, 9, 8, 8, 8, 8, 7, 7, 7, 7, 6, 6, 6, 6, 5, 5, 5, 5, 5, 4, 4, 4, 4, 4, 4, 3, 3, 3, 3, 3, 3,
     3, 3, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1};
 
@@ -173,7 +173,7 @@ FM_ALIGNED static struct entry cache[CACHE];
 /* the slots by key: a bucket's first slot, each slot's next in its bucket
  * (-1 none). A key is in one slot at most: a slot takes a key only on its miss. */
 #define BUCKETS 64
-static int8_t bucket[BUCKETS], chain[CACHE];
+FM_ALIGNED static int8_t bucket[BUCKETS], chain[CACHE];
 #endif
 FM_ALIGNED static uint32_t stamp;
 /* per voice: the last command and what it was made from */
@@ -545,7 +545,7 @@ static uint16_t rate8(uint32_t period, uint8_t lg)
 /* per drum bit (hi-hat, top cymbal, tom, snare, bass drum) its output operator, ops[] */
 static const uint8_t drum_op[5] = {14, 17, 16, 15, 13};
 /* per operator 12-17 the drum bit keying it */
-static const uint8_t drum_bit[6] = {4, 4, 0, 3, 2, 1};
+FM_ALIGNED static const uint8_t drum_bit[6] = {4, 4, 0, 3, 2, 1};
 /* what the render callback makes: a drum alone (drum_one < 5) from drum_opl, else drum_n
  * samples mixed at their gains (1.15) */
 FM_ALIGNED static const uint8_t *drum_opl;
@@ -576,7 +576,7 @@ FM_ALIGNED static uint16_t drum_bytes[CACHE];
 FM_ALIGNED static uint64_t kit_key[FM_DRUM_KIT_MAX];
 FM_ALIGNED static const int8_t *kit_data[FM_DRUM_KIT_MAX];
 FM_ALIGNED static uint16_t kit_bytes[FM_DRUM_KIT_MAX];
-static uint8_t kit_drum[FM_DRUM_KIT_MAX];
+FM_ALIGNED static uint8_t kit_drum[FM_DRUM_KIT_MAX];
 static uint16_t kit_n;
 FM_ALIGNED uint32_t fm_drum_misses;
 
@@ -1258,7 +1258,7 @@ static void drum_patch_regs(const struct fm_drum_patch *p, uint8_t *opl)
 
 uint16_t fm_drum_bytes(const struct fm_drum_patch *p)
 {
-    static uint8_t opl[256];
+    FM_ALIGNED static uint8_t opl[256];
     drum_patch_regs(p, opl);
     drum_opl = opl;
     return (uint16_t)(drum_render(0, DRUM_MAX, 0, p->drum) + DRUM_PAD);
@@ -1266,7 +1266,7 @@ uint16_t fm_drum_bytes(const struct fm_drum_patch *p)
 
 uint16_t fm_drum_kit(const struct fm_drum_patch *kit, uint16_t n, int8_t *store, uint32_t bytes)
 {
-    static uint8_t opl[256];
+    FM_ALIGNED static uint8_t opl[256];
     uint32_t used = 0;
     uint16_t i, j, size;
     uint64_t key;

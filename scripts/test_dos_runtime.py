@@ -116,7 +116,7 @@ The files test also checks IOCTL 07h of a file (RT_DOS_STATUS_FILES), AH=0Eh
 
 And with the m68k cross compiler (M68K_CC, default ~/.local/opt/bin/m68k-amiga-elf-gcc;
 skipped without it) align: every static the tree declares RT_ALIGNED (and the audio
-FM_ALIGNED) is long-aligned in the example port's m68k objects, and in its EMS variants'
+FM_ALIGNED, and every even-sized audio object of 4 bytes or more) is long-aligned in the example port's m68k objects, and in its EMS variants'
 (RT_STATICS_ALIGNED, FM_STATICS_ALIGNED; GCC aligns 32-bit data to 2 there).
 
 The profile also compiles (-Werror) in variants: the example as a sync build, with the
@@ -564,9 +564,10 @@ def check_align(tree: Path, work: Path) -> str | None:
             for n, size, a in re.findall(r"^\s*\d+\s+\.(?:bss|data|rodata)\.(\S+)\s+([0-9a-f]+)\s.*\s2\*\*(\d+)\s*$",
                                          h, re.M):
                 aligns[n] = min(int(a), aligns.get(n, 99))
-                if (c.parent.name == "audio" and int(size, 16) == 4 and int(a) < 2 and n not in names
-                        and not re.search(rf"\b(?:u?int8_t|char)\b[^;(]*\b{n}\b", c.read_text())):
-                    names.append(n)     # an audio scalar of 32 bits (or a pointer): FM_ALIGNED
+                if (c.parent.name == "audio" and int(size, 16) >= 4 and int(size, 16) % 2 == 0
+                        and int(a) < 2 and n not in names):
+                    names.append(n)     # audio data of 4 bytes or more, even-sized: FM_ALIGNED
+                    #                     (a link audit flags any such object at an address 2 mod 4)
         for n in names:
             if n not in aligns:
                 bad.append(f"{c.name} {n}: no section")
