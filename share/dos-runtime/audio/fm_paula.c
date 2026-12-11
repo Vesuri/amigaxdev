@@ -123,10 +123,12 @@ static const uint8_t op_off[9] = {0, 1, 2, 8, 9, 10, 16, 17, 18};
  * rates (feedback 1-3 within 0.25 dB), for a fraction of the render: most feedback renders are
  * of those. A loop shorter than 128 bytes shows it with a softer modulator (chip_matt_short:
  * feedback 1-6 under 21 dB, 7 always): 3-9 dB apart within 15 dB of full level, on average
- * within 0.1 dB from 21 dB down (on five games' traces; feedback 7 there up to 0.9 dB). */
+ * within 0.1 dB from 21 dB down (on five games' traces; feedback 7 there up to 0.9 dB).
+ * At most 2 chip samples per loop sample: 4 sounds the same on noise patches by ear and
+ * doubles a high loop's chip-rate render. */
 #define RATE8 50
 #define RATE8_MIN 8
-#define RATE8_MAX 32
+#define RATE8_MAX 16
 FM_ALIGNED static const uint16_t chip_matt[8] = {0, 0, 0, 0, 32, 48, 64, 0xffff};
 FM_ALIGNED static const uint16_t chip_matt_short[8] = {0, 112, 112, 112, 112, 112, 112, 0xffff};
 #define CHIP_RATE(fb, lg, matt) ((fb) && (matt) < ((lg) < 7 ? chip_matt_short[fb] : chip_matt[fb]))

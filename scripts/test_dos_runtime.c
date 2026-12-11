@@ -1369,7 +1369,7 @@ static void test_fmvoices(void)
 }
 
 /* audio/fm_paula.c's feedback loops: rendered with the modulator at the chip's rate, so one
- * feedback-7 patch at two pitches of one loop length (chip samples per loop sample 2 and 2.6)
+ * feedback-7 patch at two pitches of one loop length (chip samples per loop sample 1.75 and 2)
  * renders two different loops, where a patch without feedback reuses its loop at a new period;
  * a short loop (64 bytes) at the chip's rate with feedback 3 and a full modulator, at its own
  * with the modulator 27 dB down, at the chip's again with feedback 7. */
@@ -1393,8 +1393,8 @@ static void test_fmfeedback(void)
         opl[0x80] = opl[0x83] = 0x0f;
         opl[0xc0] = (uint8_t)(fb << 1);
         opl[0x40] = (uint8_t)fbs[f][1];         /* 9 dB: feedback 4 at the loop's own rate */
-        opl[0xa0] = 0x00;
-        opl[0xb0] = (uint8_t)(0x31 + up);       /* F-number 100h, block 4: 194 Hz, period 143 */
+        opl[0xa0] = 0x24;
+        opl[0xb0] = (uint8_t)(0x31 + up);       /* F-number 124h, block 4: 221 Hz, period 126 */
         keyon[0] = 1;
         fm_field(opl, keyon, 0, voice);
         int v = fm_voiced(voice, 0);
@@ -1403,8 +1403,7 @@ static void test_fmfeedback(void)
         memcpy(first, voice[v].loop, sizeof first);
         const int8_t *loop = voice[v].loop;
         uint32_t renders = fm_renders;
-        opl[0xa0] = 0xc0;
-        opl[0xb0] = (uint8_t)(0x30 + up);       /* F-number 0C0h: 146 Hz, period 190 */
+        opl[0xa0] = 0x00;                       /* F-number 100h: 194 Hz, period 143 */
         fm_field(opl, keyon, 0, voice);
         v = fm_voiced(voice, 0);
         CHECK(v >= 0);
