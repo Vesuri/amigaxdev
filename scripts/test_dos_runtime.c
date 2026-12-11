@@ -8,6 +8,7 @@
  * load segment fixed (LOAD), the BIOS entries of rt_entry.s stubbed. */
 #include <dirent.h>
 #include <fcntl.h>
+#include <math.h>
 #include <setjmp.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -1372,7 +1373,9 @@ static void test_fmvoices(void)
  * feedback-7 patch at two pitches of one loop length (chip samples per loop sample 1.75 and 2)
  * renders two different loops, where a patch without feedback reuses its loop at a new period;
  * a short loop (64 bytes) at the chip's rate with feedback 3 and a full modulator, at its own
- * with the modulator 27 dB down, at the chip's again with feedback 7. */
+ * with the modulator 27 dB down, at the chip's again with feedback 7. Feedback 7 with a loud
+ * modulator is noise: its loop holds 8 periods (25 ms at least), each unlike the first, and serves
+ * a new pitch of its loop length. */
 static void test_fmfeedback(void)
 {
     static uint8_t opl[256], keyon[FM_KEYS];
@@ -1384,7 +1387,8 @@ static void test_fmfeedback(void)
                                   {3, 0, 1, 1}, {3, 36, 0, 1}, {7, 36, 1, 1}};
     for (int f = 0; f < 8; ++f) {
         int up = fbs[f][3] << 2, bytes = 128 >> fbs[f][3];
-        int fb = fbs[f][0];
+        int fb = fbs[f][0], noise = fb >= 6 && fbs[f][1] < 16;
+        if (noise) bytes <<= 3;
         memset(opl, 0, sizeof opl);
         memset(keyon, 0, sizeof keyon);
         fm_init(calloc(1, FM_POOL_BYTES), FM_POOL_BYTES);
@@ -1400,6 +1404,20 @@ static void test_fmfeedback(void)
         int v = fm_voiced(voice, 0);
         CHECK(v >= 0);
         CHECK_EQ(voice[v].bytes, bytes);
+        if (noise) {
+            /* 8 periods: its energy about the 8th of the loop's harmonics, not under the 4th */
+            double lo = 0, hi = 0;
+            for (int k = 1; k < 48; ++k) {
+                double re = 0, im = 0;
+                for (int n = 0; n < bytes; ++n) {
+                    re += voice[v].loop[n] * cos(2 * 3.14159265358979 * k * n / bytes);
+                    im += voice[v].loop[n] * sin(2 * 3.14159265358979 * k * n / bytes);
+                }
+                if (k < 4) lo += re * re + im * im; else hi += re * re + im * im;
+            }
+            CHECK(hi > 4 * lo);
+            for (int k = 1; k < 8; ++k) CHECK(memcmp(voice[v].loop, voice[v].loop + 128 * k, 128) != 0);
+        }
         memcpy(first, voice[v].loop, sizeof first);
         const int8_t *loop = voice[v].loop;
         uint32_t renders = fm_renders;
@@ -1408,7 +1426,7 @@ static void test_fmfeedback(void)
         v = fm_voiced(voice, 0);
         CHECK(v >= 0);
         CHECK_EQ(voice[v].bytes, bytes);
-        if (fbs[f][2]) {
+        if (fbs[f][2] && !noise) {
             CHECK(fm_renders > renders);
             CHECK(memcmp(first, voice[v].loop, sizeof first) != 0);
         } else {
@@ -1416,12 +1434,13 @@ static void test_fmfeedback(void)
             CHECK(voice[v].loop == loop);
         }
     }
-    puts("fmfeedback: a feedback loop with a loud modulator follows the chip's rate; feedback 4 with a 9 dB softer one, feedback 3, and no feedback, a new period; a short loop's feedback 3 with its modulator 27 dB down too, feedback 7 not");
+    puts("fmfeedback: a feedback loop with a loud modulator follows the chip's rate; feedback 4 with a 9 dB softer one, feedback 3, and no feedback, a new period; a short loop's feedback 3 with its modulator 27 dB down too, feedback 7 not; feedback 7 loud, 8 unlike periods, at a new pitch too");
 }
 
-/* audio/fm_paula.c's key-on field: a note with an instant attack and a fast decay plays its
- * first field at its peak (the stretch between its key-on and the field), not at the level it
- * has decayed to by mid-field; the next field at that one's middle. */
+/* audio/fm_paula.c's key-on field: a note with an instant attack plays its first field at its
+ * envelope's power mean from the peak (the stretch between its key-on and the field), not at
+ * the level it has decayed to by mid-field, nor the whole field at its peak; the next field at
+ * that one's middle. A hit falling 21 dB to its sustain level within a few ms: well under. */
 static void test_fmpeak(void)
 {
     static uint8_t opl[256], keyon[FM_KEYS];
@@ -1437,11 +1456,20 @@ static void test_fmpeak(void)
     fm_field(opl, keyon, 0, voice);
     int v = fm_voiced(voice, 0);
     CHECK(v >= 0);
-    CHECK_EQ(voice[v].volume, 64);
+    int first = voice[v].volume;
+    CHECK(first > 36 && first < 56);
     fm_field(opl, keyon, 0, voice);
     v = fm_voiced(voice, 0);
-    CHECK(v >= 0 && voice[v].volume < 48);
-    puts("fmpeak: a fast-decaying note's key-on field at its peak, the next at its middle");
+    CHECK(v >= 0 && voice[v].volume < first && voice[v].volume < 36);
+    /* the hit: decay 12 to sustain level 7 (21 dB), then released at rate 1 */
+    fm_init(calloc(1, FM_POOL_BYTES), FM_POOL_BYTES);
+    opl[0x60] = opl[0x63] = 0xfc;
+    opl[0x80] = opl[0x83] = 0x71;
+    keyon[0] = 1;
+    fm_field(opl, keyon, 0, voice);
+    v = fm_voiced(voice, 0);
+    CHECK(v >= 0 && voice[v].volume > 8 && voice[v].volume < 28);
+    puts("fmpeak: a fast-decaying note's key-on field at its power mean from the peak, the next at its middle; a hit's few ms at its peak well under the peak");
 }
 
 /* FM_FIELD_LFO: a sustained note under deep tremolo and vibrato (BDh C0h) moves its period with
