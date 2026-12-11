@@ -217,7 +217,7 @@ PLANTS = [
     ("audio/paula_out.c", "            if (wait && (int32_t)(e->window - wait->window) > 0) {", "            if (0) {", "paulaout"),
     ("audio/paula_out.c", "                    due = e->start;\n", "", "paulaout"),
     ("audio/paula_out.c", "                due = at;\n", "", "paulaout"),
-    ("audio/paula_out.c", "            ring_time[i] -= lines;\n", "", "paulaout"),
+    ("audio/paula_out.c", "        ring_time[(i - 1) % PO_RING] -= lines;\n", "", "paulaout"),
     ("audio/paula_out.c", "        if (best->state == E_RESTART || again) {", "        if (best->state == E_RESTART || (again && 0)) {", "paulaout"),
     ("audio/paula_out.c", "        if (k > pl[c].k) {", "        if (0) {", "paulaout"),
     ("audio/paula_out.c", "            pl[c].origin = best->window * lines;", "            pl[c].origin = best->window * lines + lines / 2;", "paulaout"),
