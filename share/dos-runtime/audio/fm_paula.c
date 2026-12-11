@@ -180,11 +180,11 @@ static uint16_t pages_free;         /* free pages: none, no fit to look for */
 static uint16_t slot_hint;          /* no free slot below it */
 /* cache slots: keys and field stamps apart for short scans */
 FM_ALIGNED static uint64_t cache_key[CACHE];
-FM_ALIGNED static uint32_t cache_used[CACHE];
+FM_ALIGNED static uint32_t cache_used[CACHE];   /* a free slot's 0xffffffff */
 FM_ALIGNED static struct entry cache[CACHE];
 static uint16_t cache_n;           /* slots holding a key */
 static uint16_t hand;              /* the eviction scan's next slot */
-#define EVICT_SAMPLE 64             /* evictable loops compared a miss */
+#define EVICT_SAMPLE 16             /* evictable loops compared a miss */
 #if FM_LOOP_INDEX
 /* the slots by key: a bucket's first slot, each slot's next in its bucket
  * (-1 none). A key is in one slot at most: a slot takes a key only on its miss. */
@@ -810,6 +810,7 @@ void fm_init(int8_t *p, uint32_t bytes)
     }
     for (i = 0; i < CACHE; ++i) {
         cache_key[i] = 0;
+        cache_used[i] = 0xffffffffu;
     }
     cache_n = 0;
     hand = 0;
@@ -892,14 +893,15 @@ static int16_t loop_for(uint64_t key, uint16_t bytes, int render_ok)
     while (p == NO_FIT || slot < 0) {
         /* evict a loop no voice may still play: the least recently used of the next EVICT_SAMPLE
          * such loops from the hand (all 256 scanned on every miss cost more than the hits exact
-         * LRU kept; 64 renders within 0.3% of it on five traces, 16 up to 4% more) */
+         * LRU kept; 16 renders up to 4% more than 64 and costs less in all, the scan included).
+         * A free slot's use time is the latest, so one test passes it over */
         k = CACHE;
         oldest = stamp - fm_keep;
         {
             uint16_t h = hand, seen = 0;
             uint32_t limit = oldest;
             for (n = 0; n < CACHE && seen < EVICT_SAMPLE; ++n) {
-                if (cache_used[h] < limit && cache_key[h]) {
+                if (cache_used[h] < limit) {
                     ++seen;
                     if (cache_used[h] < oldest) {
                         oldest = cache_used[h];
@@ -928,6 +930,7 @@ static int16_t loop_for(uint64_t key, uint16_t bytes, int render_ok)
         *link = chain[k];
 #endif
         cache_key[k] = 0;
+        cache_used[k] = 0xffffffffu;
         --cache_n;
         if (k < slot_hint) {
             slot_hint = k;
