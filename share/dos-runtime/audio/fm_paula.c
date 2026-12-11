@@ -469,7 +469,7 @@ static void render_chip_rate(int8_t *dst, uint16_t bytes, const uint16_t *wm, co
     const int16_t *cw, const uint16_t *lo, const uint16_t *wc, const uint16_t *lc, uint32_t cc, uint32_t cm,
     uint8_t fb, uint8_t cnt, uint16_t r8)
 {
-    uint32_t steps = ((uint32_t)bytes * r8 + 4) >> 3, settle = ((uint32_t)FB_SETTLE * r8 + 4) >> 3;
+    uint32_t steps = ((uint32_t)bytes * r8 + 4) >> 3, settle = FB_SETTLE;
     uint32_t ic = cc / steps, rc = cc % steps, im = cm / steps, rm = cm % steps;
     uint32_t pc = 0, pm = 0, ec = 0, em = 0, k = 0, next, q, r;
     int16_t p1 = 0, p2 = 0, m, c;
