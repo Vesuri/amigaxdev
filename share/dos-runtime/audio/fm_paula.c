@@ -1472,6 +1472,58 @@ static int8_t choose_channel(int16_t *score, uint8_t first, uint8_t last)
 #else
 #define VOICE_RESERVED(i) (mute_mask & FM_RESERVE(i))
 #endif
+/* fm_field: channel c's operators' envelopes over the field (drums: its operators keyed by BDh
+ * too; steps: the steps' start kept), the two constant where inlined: a drum's and the steps'
+ * tests out of the melodic channels' operators when they are off */
+static inline __attribute__((always_inline)) void field_env(const uint8_t *opl, uint8_t c, uint8_t b0,
+    uint8_t mo, uint8_t ksv, uint8_t newk, uint8_t struck, uint8_t drums, uint8_t steps_on)
+{
+    struct op from[2];          /* the steps' start: the attack's for a key-on, else the field's */
+    uint8_t k;
+    for (k = 0; k < 2; ++k) {
+        struct op *o = &ops[2 * c + k];
+        uint8_t off = (uint8_t)(mo + 3 * k);
+        uint8_t ks = (opl[0x20 + off] & 0x10) ? ksv : ksv >> 2;
+        uint8_t tl = opl[0x40 + off] & 0x3f;
+        uint8_t on = b0 & 0x20, edge = newk;
+        if (drums) {    /* a drum's operator: its BDh bit keys it as well */
+            uint8_t bit = drum_bit[2 * c + k - 12];
+            on |= opl[0xbd] >> bit & 1;
+            edge |= struck >> bit & 1;
+        }
+        o->slope = edge ? 0 : (int8_t)(tl - o->tl);
+        o->tl = tl;
+        /* a key change seen now happened, on average, mid-field; a note
+         * that began and ended within it gets a third each */
+        if (edge) {
+            eg_advance(o, opl, off, ks, on ? 128 : 85);
+            o->gen = ATTACK;
+            o->acc = 0;
+            if (steps_on) {
+                from[k] = *o;
+            }
+            eg_advance(o, opl, off, ks, on ? 128 : 85);
+            if (!on) {
+                o->gen = RELEASE;
+                eg_advance(o, opl, off, ks, 86);
+            }
+        } else if (!on && o->gen != RELEASE) {
+            eg_advance(o, opl, off, ks, 128);
+            o->gen = RELEASE;
+            eg_advance(o, opl, off, ks, 128);
+        } else {
+            eg_advance(o, opl, off, ks, 256);
+        }
+        if (steps_on && (!edge || !on)) {
+            from[k] = *o;
+        }
+    }
+    if (steps_on) {             /* the steps' envelopes: for the voiced channels (step_env) */
+        step_from[c][0] = from[0];
+        step_from[c][1] = from[1];
+    }
+}
+
 void fm_field(const uint8_t *opl, const uint8_t *keyon, uint16_t mute_mask, struct fm_voice *voice)
 {
     uint16_t att[FM_SOURCES], opatt[FM_SOURCES][2];
@@ -1484,6 +1536,7 @@ void fm_field(const uint8_t *opl, const uint8_t *keyon, uint16_t mute_mask, stru
     uint16_t taken = mute_mask & 0x1ff;
 #endif
     uint16_t available = 0, held = 0;
+    const uint8_t steps_on = fm_steps;  /* read once: a global read per operator otherwise */
     ++stamp;
     budget = RENDER_BUDGET;
     step_budget = STEP_BUDGET;
@@ -1500,10 +1553,15 @@ void fm_field(const uint8_t *opl, const uint8_t *keyon, uint16_t mute_mask, stru
 #else
     if (taken & 0x1c0) taken |= 1u << FM_DRUMS;
 #endif
-    for (c = 0; c < FM_KEYS; ++c) {
-        if (c < FM_SOURCES) newkey[c] = keyon[c] != last_keyon[c];
-        if (c > FM_DRUMS && keyon[c] != last_keyon[c]) struck |= (uint8_t)(1u << (c - FM_DRUMS - 1));
+    for (c = 0; c < FM_SOURCES; ++c) {
+        newkey[c] = keyon[c] != last_keyon[c];
         last_keyon[c] = keyon[c];
+    }
+    for (c = FM_DRUMS + 1; c < FM_KEYS; ++c) {
+        if (keyon[c] != last_keyon[c]) {
+            struck |= (uint8_t)(1u << (c - FM_DRUMS - 1));
+            last_keyon[c] = keyon[c];
+        }
     }
     if (rhythm) {
         /* a channel 6-8 key-on keys its drums too */
@@ -1513,54 +1571,18 @@ void fm_field(const uint8_t *opl, const uint8_t *keyon, uint16_t mute_mask, stru
         uint8_t b0 = opl[0xb0 + c], block = (b0 >> 2) & 7, mo = op_off[c], k;
         uint16_t fnum = (uint16_t)(opl[0xa0 + c] | (b0 & 3) << 8);
         uint8_t ksv = (uint8_t)(block << 1 | ((fnum >> 9) & 1)), drums = rhythm && c >= 6;
-        struct op from[2];          /* the steps' start: the attack's for a key-on, else the field's */
         att[c] = opatt[c][0] = opatt[c][1] = 0xffff;
         if (!newkey[c] && !(drums && (struck & (c == 6 ? DRUM_BD : c == 7 ? 0x09 : 0x06))) &&
             ops[2 * c].gen == RELEASE && ops[2 * c + 1].gen == RELEASE &&
             (ops[2 * c].rout & ops[2 * c + 1].rout) == 0x1ffu << 8) {
             continue;   /* silent until its next key-on */
         }
-        for (k = 0; k < 2; ++k) {
-            struct op *o = &ops[2 * c + k];
-            uint8_t off = (uint8_t)(mo + 3 * k);
-            uint8_t ks = (opl[0x20 + off] & 0x10) ? ksv : ksv >> 2;
-            uint8_t tl = opl[0x40 + off] & 0x3f;
-            uint8_t on = b0 & 0x20, edge = newkey[c];
-            if (drums) {    /* a drum's operator: its BDh bit keys it as well */
-                uint8_t bit = drum_bit[2 * c + k - 12];
-                on |= opl[0xbd] >> bit & 1;
-                edge |= struck >> bit & 1;
-            }
-            o->slope = edge ? 0 : (int8_t)(tl - o->tl);
-            o->tl = tl;
-            /* a key change seen now happened, on average, mid-field; a note
-             * that began and ended within it gets a third each */
-            if (edge) {
-                eg_advance(o, opl, off, ks, on ? 128 : 85);
-                o->gen = ATTACK;
-                o->acc = 0;
-                if (fm_steps) {
-                    from[k] = *o;
-                }
-                eg_advance(o, opl, off, ks, on ? 128 : 85);
-                if (!on) {
-                    o->gen = RELEASE;
-                    eg_advance(o, opl, off, ks, 86);
-                }
-            } else if (!on && o->gen != RELEASE) {
-                eg_advance(o, opl, off, ks, 128);
-                o->gen = RELEASE;
-                eg_advance(o, opl, off, ks, 128);
-            } else {
-                eg_advance(o, opl, off, ks, 256);
-            }
-            if (fm_steps && (!edge || !on)) {
-                from[k] = *o;
-            }
-        }
-        if (fm_steps) {             /* the steps' envelopes: for the voiced channels (step_env) */
-            step_from[c][0] = from[0];
-            step_from[c][1] = from[1];
+        if (drums) {
+            field_env(opl, c, b0, mo, ksv, newkey[c], struck, 1, steps_on);
+        } else if (steps_on) {
+            field_env(opl, c, b0, mo, ksv, newkey[c], struck, 0, 1);
+        } else {
+            field_env(opl, c, b0, mo, ksv, newkey[c], struck, 0, 0);
         }
         if (drums) continue;   /* not a melodic channel */
         /* the level the coming field holds: its middle's, the game's own
@@ -1637,24 +1659,28 @@ void fm_field(const uint8_t *opl, const uint8_t *keyon, uint16_t mute_mask, stru
         }
         fm_layers[FM_DRUMS] = 1u << FM_DRUMS;
         for (a = 0; a + 1 < na; ++a) {
+            uint32_t xc, lim;
             c = aud[a];
             if (lead[c] != c) continue;
+            xc = x[c];
+            lim = xc / UNISON_DIV;  /* the pitches' difference at most the lower's 1/64, so at most this */
             for (b = (uint8_t)(a + 1); b < na; ++b) {
-                uint32_t lo, hi;
+                uint32_t xd, df;
                 d = aud[b];
-                if (lead[d] != d) continue;
-                lo = x[c] < x[d] ? x[c] : x[d];
-                hi = x[c] < x[d] ? x[d] : x[c];
-                if (lo && (hi - lo) * UNISON_DIV <= lo && same_patch(opl, c, d)) {
+                xd = x[d];
+                df = xc < xd ? xd - xc : xc - xd;
+                if (df > lim || lead[d] != d) continue;
+                if ((xc < xd ? xc : xd) && df * UNISON_DIV <= (xc < xd ? xc : xd) && same_patch(opl, c, d)) {
                     lead[d] = c;
                     grouped |= (uint16_t)(1u << c);
                 }
             }
         }
-        for (c = 0; c < 9; ++c) {
+        for (c = 0; grouped && c < 9; ++c) {
             uint8_t best = 0xff, rank = 0, r;
             uint16_t sum = 0xffff;
             if (!(grouped >> c & 1)) continue;
+            grouped &= (uint16_t)~(1u << c);
             for (d = c; d < 9; ++d) {
                 if (lead[d] != c) continue;
                 r = newkey[d] ? 2 : 0;
@@ -1754,7 +1780,7 @@ publish_voices:
             drum_cmd(&voice[i], i, opl);
         } else {
             voice_cmd(&voice[i], i, opl, best, att[best], opatt[best]);
-            if (fm_steps) {
+            if (steps_on) {
                 step_env(opl, (uint8_t)best);
                 voice_steps(&voice[i], i, opl, (uint8_t)best,
                             att[best], opatt[best][0] < opatt[best][1] ? opatt[best][0] : opatt[best][1]);
