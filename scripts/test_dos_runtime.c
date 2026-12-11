@@ -1965,6 +1965,28 @@ static void test_paulaout(void)
     po_vblank();
     CHECK(po_regs[3].lc == c);
     CHECK_EQ(po_regs[3].vol, 30);
+    /* steps off, no restart queued: each vertical blank takes every channel's command of its
+     * window, the delay's later one waiting, over more fields than the queue has slots */
+    po_init(po_regs, silence, 1, 0);
+    po_start();
+    po_vblank();
+    {
+        const int8_t *loops[3] = {a, b, c};
+        unsigned scans = po_stats.scans;
+        for (int f = 0; f < 12; ++f) {
+            for (int i = 0; i < FM_VOICES; ++i) po_cmd(&v[i], loops[(f + i) % 3], (uint8_t)(10 + f), 0, -1);
+            po_field(v, 0, keyon, at);             /* its window two vertical blanks on */
+            po_vblank();
+            for (int i = 0; f && i < FM_VOICES; ++i) {
+                CHECK(po_regs[i].lc == loops[(f - 1 + i) % 3]);
+                CHECK_EQ(po_regs[i].vol, 10 + f - 1);
+            }
+        }
+        CHECK_EQ(po_stats.scans - scans, 12u);
+    }
+    po_init(po_regs, silence, 2, 0);           /* the tests below: two fields' delay */
+    po_start();
+    po_vblank();
     /* a tick early in the next field, before its vertical blank ran: in the next field */
     po_tick(9, 300);
     po_tick(10, 2);
