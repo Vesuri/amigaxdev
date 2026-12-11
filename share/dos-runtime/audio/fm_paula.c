@@ -191,6 +191,7 @@ static uint8_t budget, step_budget;
 /* per channel: the steps' modulator attenuation (no total-level ramp) and each operator's
  * with the ramp (0xffff: an FM channel's modulator), fm_steps */
 FM_ALIGNED static uint16_t step_mod[9][FM_STEPS], step_op[9][FM_STEPS][2];
+FM_ALIGNED static struct op step_from[9][2];    /* the steps' start: the attack's for a key-on, else the field's */
 FM_ALIGNED uint32_t fm_renders;
 #if FM_FIELD_LFO
 /* The chip's LFOs at the field's middle: the chip samples since fm_init (8.8, CHIP_FIELD_* a
@@ -1067,6 +1068,31 @@ static uint16_t mod_quant(uint16_t raw)
  * level (rendered within the field's step budget, else the step before's loop), its volume the
  * command's moved by the louder operator's change from `mid` (the field's middle). The period
  * holds: a step whose loop length would change keeps the command's loop. */
+/* Channel c's steps' envelopes (step_op, step_mod): each step's from the steps' start
+ * (step_from), the total level's ramp carried on to its time. Only for a voiced channel. */
+static void step_env(const uint8_t *opl, uint8_t c)
+{
+    uint8_t b0 = opl[0xb0 + c], block = (b0 >> 2) & 7, mo = op_off[c], k, s;
+    uint16_t fnum = (uint16_t)(opl[0xa0 + c] | (b0 & 3) << 8);
+    uint8_t ksv = (uint8_t)(block << 1 | ((fnum >> 9) & 1));
+    for (s = 0; s < FM_STEPS; ++s) {
+        uint32_t dt = (uint32_t)(2 * s + 1) * 128 / FM_STEPS;
+        for (k = 0; k < 2; ++k) {
+            struct op o = step_from[c][k];
+            uint8_t off = (uint8_t)(mo + 3 * k), ksr = (opl[0x20 + off] & 0x10) ? ksv : ksv >> 2;
+            int32_t a, r = (int32_t)ops[2 * c + k].slope * (int32_t)(2 * s + 1) * 2 / FM_STEPS;
+            eg_advance(&o, opl, off, ksr, dt);
+            a = op_att(&o, opl, off, fnum, block);
+            if (!k) {
+                step_mod[c][s] = (uint16_t)a;
+            }
+            a += FIELD_TREM(opl, off);
+            a += r;
+            step_op[c][s][k] = !k && !(opl[0xc0 + c] & 1) ? 0xffff : (uint16_t)(a < 0 ? 0 : a);
+        }
+    }
+}
+
 static void voice_steps(struct fm_voice *v, uint8_t i, const uint8_t *opl, uint8_t c, uint16_t att, uint16_t mid)
 {
     struct memo *m = &memo[i];
@@ -1430,7 +1456,9 @@ void fm_field(const uint8_t *opl, const uint8_t *keyon, uint16_t mute_mask, stru
                 eg_advance(o, opl, off, ks, on ? 128 : 85);
                 o->gen = ATTACK;
                 o->acc = 0;
-                from[k] = *o;
+                if (fm_steps) {
+                    from[k] = *o;
+                }
                 eg_advance(o, opl, off, ks, on ? 128 : 85);
                 if (!on) {
                     o->gen = RELEASE;
@@ -1443,9 +1471,13 @@ void fm_field(const uint8_t *opl, const uint8_t *keyon, uint16_t mute_mask, stru
             } else {
                 eg_advance(o, opl, off, ks, 256);
             }
-            if (!edge || !on) {
+            if (fm_steps && (!edge || !on)) {
                 from[k] = *o;
             }
+        }
+        if (fm_steps) {             /* the steps' envelopes: for the voiced channels (step_env) */
+            step_from[c][0] = from[0];
+            step_from[c][1] = from[1];
         }
         if (drums) continue;   /* not a melodic channel */
         /* the level the coming field holds: its middle's, the game's own
@@ -1466,26 +1498,6 @@ void fm_field(const uint8_t *opl, const uint8_t *keyon, uint16_t mute_mask, stru
             opatt[c][k] = a;
             if (a < att[c]) {
                 att[c] = a;
-            }
-        }
-        if (fm_steps) {
-            /* each step's envelope from the steps' start, the ramp carried on to its time */
-            uint8_t s;
-            for (s = 0; s < FM_STEPS; ++s) {
-                uint32_t dt = (uint32_t)(2 * s + 1) * 128 / FM_STEPS;
-                for (k = 0; k < 2; ++k) {
-                    struct op o = from[k];
-                    uint8_t off = (uint8_t)(mo + 3 * k), ksr = (opl[0x20 + off] & 0x10) ? ksv : ksv >> 2;
-                    int32_t a, r = (int32_t)ops[2 * c + k].slope * (int32_t)(2 * s + 1) * 2 / FM_STEPS;
-                    eg_advance(&o, opl, off, ksr, dt);
-                    a = op_att(&o, opl, off, fnum, block);
-                    if (!k) {
-                        step_mod[c][s] = (uint16_t)a;
-                    }
-                    a += FIELD_TREM(opl, off);
-                    a += r;
-                    step_op[c][s][k] = !k && !(opl[0xc0 + c] & 1) ? 0xffff : (uint16_t)(a < 0 ? 0 : a);
-                }
             }
         }
     }
@@ -1530,17 +1542,23 @@ void fm_field(const uint8_t *opl, const uint8_t *keyon, uint16_t mute_mask, stru
         uint32_t x[9];
         uint8_t d, lead[9];
         uint16_t grouped = 0;   /* the leads of two or more layers: a lone note's group is itself */
+        uint8_t aud[9], na = 0, a, b;   /* the audible channels, the only ones paired */
         for (c = 0; c < 9; ++c) {
-            x[c] = (uint32_t)(opl[0xa0 + c] | (opl[0xb0 + c] & 3) << 8) << ((opl[0xb0 + c] >> 2) & 7);
             lead[c] = c;
             fm_layers[c] = (uint16_t)(1u << c);
+            if (!(taken >> c & 1) && att[c] < ATT_SILENT) {
+                x[c] = (uint32_t)(opl[0xa0 + c] | (opl[0xb0 + c] & 3) << 8) << ((opl[0xb0 + c] >> 2) & 7);
+                aud[na++] = c;
+            }
         }
         fm_layers[FM_DRUMS] = 1u << FM_DRUMS;
-        for (c = 0; c < 9; ++c) {
-            if ((taken >> c & 1) || att[c] >= ATT_SILENT || lead[c] != c) continue;
-            for (d = (uint8_t)(c + 1); d < 9; ++d) {
+        for (a = 0; a + 1 < na; ++a) {
+            c = aud[a];
+            if (lead[c] != c) continue;
+            for (b = (uint8_t)(a + 1); b < na; ++b) {
                 uint32_t lo, hi;
-                if ((taken >> d & 1) || att[d] >= ATT_SILENT || lead[d] != d) continue;
+                d = aud[b];
+                if (lead[d] != d) continue;
                 lo = x[c] < x[d] ? x[c] : x[d];
                 hi = x[c] < x[d] ? x[d] : x[c];
                 if (lo && (hi - lo) * UNISON_DIV <= lo) {
@@ -1653,6 +1671,7 @@ publish_voices:
         } else {
             voice_cmd(&voice[i], i, opl, best, att[best], opatt[best]);
             if (fm_steps) {
+                step_env(opl, (uint8_t)best);
                 voice_steps(&voice[i], i, opl, (uint8_t)best,
                             att[best], opatt[best][0] < opatt[best][1] ? opatt[best][0] : opatt[best][1]);
             }
