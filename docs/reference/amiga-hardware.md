@@ -632,7 +632,8 @@ re-inserts the system copper list after every `WaitTOF`.
     on one song and from 8.7 to 6.8 dB on another. Within the field, quarter-field steps of the
     loop and volume, from a restart's attack start or the field's start, took it a further
     0.1-0.5 dB lower on four songs and 0.3 dB higher on a fifth, and by ear smoothed the attacks'
-    timbre on both kinds, at about twice the loop renders;
+    timbre on both kinds, at about twice the loop renders: two to three times the field's audio
+    work on a 68030, not worth it there, so they are an option and off by default;
   - play a key-on's field of an instant attack at the note's peak: its loudest stretch came
     between the key-on and the field, and a fast decay (a drum: 6 dB a field) has lost it by the
     field's middle, which played drum hits 6 dB too quiet;

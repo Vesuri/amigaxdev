@@ -139,7 +139,7 @@ static void usage(void)
 int main(int argc, char **argv)
 {
     double tick_hz = 0, lag_ms = 2, from_s = 0, to_s = 1e9, line_s, t, next_tick = 0, next_sample = 0;
-    int delay = 0, steps = 1, legacy = -1000, ntsc = 0, i, c;
+    int delay = 0, steps = 0, legacy = -1000, ntsc = 0, i, c;
     const char *out = 0, *in;
     unsigned n = 0, k = 0, lines, line = 0, lag_line, ticks = 0, field = 0;
     uint32_t runs = 0, keyon_at[10] = {0};

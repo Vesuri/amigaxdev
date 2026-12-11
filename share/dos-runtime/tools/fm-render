@@ -5,7 +5,7 @@
 #             [-l LEGACY_TICKS] [-g LAG_MS] [-f FROM_S] [-u TO_S] [-n] -o OUT.wav OPL.CSV
 # PORT_CONFIG_DIR holds the port's port_config.h (default: example-port); AUDIO_DIR the
 # re-hoster's sources (default: this runtime's audio/; a port's older copy for "before").
-# With audio/paula_out.c the shared backend plays (-d its delay in fields, -s 1 the steps);
+# With audio/paula_out.c the shared backend plays (-d its delay in fields, -s 1 the steps, default 0);
 # -l N plays as the ports' own backends did instead: a key-on's restart at its tick + N ticks,
 # -l -1 at the field. -t the game's timer rate (needed for key-on times), -g the field task's
 # lag after the vertical blank (ms, default 2), -f/-u the output's span (s), -n NTSC.

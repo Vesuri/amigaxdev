@@ -70,7 +70,8 @@ struct po_stats {
 extern struct po_stats po_stats;
 
 /* regs: AUD0 on; silence: PO_SILENCE_BYTES zero bytes in Chip RAM; delay: fields
- * (0-PO_DELAY_MAX); steps: 1 the re-hoster's steps (fm_steps) played, the default (about twice the renders). */
+ * (0-PO_DELAY_MAX); steps: 1 the re-hoster's steps (fm_steps) played (smoother attacks at about twice the
+ * renders); pass 0, performance first. */
 void po_init(volatile struct po_channel *regs, const int8_t *silence, uint8_t delay, uint8_t steps);
 void po_start(void);
 void po_stop(void);
