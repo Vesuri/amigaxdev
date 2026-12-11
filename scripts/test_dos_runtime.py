@@ -292,6 +292,8 @@ PLANTS = [
     ("audio/fm_paula.c", "        if (j < kit_n) continue;", "", "fmdrumkit"),
     ("audio/fm_paula.c", "        if (used + size > bytes) break;", "        if (0 && used + size > bytes) break;", "fmdrumkit"),
     ("audio/fm_paula.c", "    kit_n = 0;\n    fm_drum_misses = 0;", "    fm_drum_misses = 0;", "fmdrumkit"),
+    ("audio/fm_paula.c", "        ++fm_drum_renders;\n", "", "fmdrumkit"),
+    ("audio/fm_paula.c", "    fm_drum_renders = 0;\n", "", "fmdrumkit"),
     ("audio/fm_paula.c", "    return (uint16_t)(drum_render(0, DRUM_MAX, 0, p->drum) + DRUM_PAD);", "    return (uint16_t)(drum_render(0, DRUM_MAX, 0, p->drum));", "fmdrumkit"),
     ("dos.c", "        SET_AL(rt_r.ax, 0xff);\n        set_cf(0);\n        return;\n    }\n#endif\n#if RT_DOS_EMM_DEVICE && RT_DOS_EMM_INFO",
      "        SET_AL(rt_r.ax, 0);\n        set_cf(0);\n        return;\n    }\n#endif\n#if RT_DOS_EMM_DEVICE && RT_DOS_EMM_INFO",

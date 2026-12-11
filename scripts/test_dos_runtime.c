@@ -1691,6 +1691,7 @@ static void test_fmdrumkit(void)
     int v = fm_voiced(voice, FM_DRUMS);
     CHECK(v >= 0);
     CHECK_EQ(fm_drum_misses, 1u);
+    CHECK_EQ(fm_drum_renders, 1u);
     uint16_t hh = voice[v].bytes;
     CHECK(hh > 0 && hh <= sizeof made);
     memcpy(made, voice[v].loop, hh);
@@ -1731,6 +1732,7 @@ static void test_fmdrumkit(void)
     CHECK(v >= 0 && voice[v].loop == store);
     CHECK_EQ(fm_renders, renders);
     CHECK_EQ(fm_drum_misses, 1u);
+    CHECK_EQ(fm_drum_renders, 0u);
     opl[0x20 + 0x11] ^= 0x02;
 
     fm_init(pool, FM_POOL_BYTES);
@@ -1741,6 +1743,7 @@ static void test_fmdrumkit(void)
     fm_strike(opl, keyon, 0x01);
     fm_field(opl, keyon, 0, voice);
     CHECK_EQ(fm_drum_misses, 1u);
+    CHECK_EQ(fm_drum_renders, 1u);
     free(pool);
     puts("fmdrumkit: the kit's samples a strike's, rendered at startup, no render at the strike, a sound it lacks its drum's");
 }

@@ -244,10 +244,11 @@ re-hoster and writes the drum sounds their strikes play as a C header (`NAME`, `
 `NAME_BYTES`, the samples' store). The header is made from the game's music: generate it in the
 build from the traces, never commit it. After each `fm_init` the platform calls
 `fm_drum_kit(NAME, NAME_COUNT, store, NAME_BYTES)` with `store` in Chip RAM; a strike then plays
-the kit's sample without a render. `fm_drum_misses` counts strikes of sounds the kit lacks, a
-song the traces missed: add its trace. Such a strike plays the kit's sound of the same drum, or
-renders at the strike when the kit has none of that drum (a slow 68020's render stalls the field
-task for several fields). The tool replays each trace at eight field phases: a strike whose
+the kit's sample without a render. `fm_drum_misses` counts strikes of sounds the kit lacks, and
+`fm_drum_renders` those of them rendered at the strike. A miss plays the kit's sound of the same
+drum; a render happens when the kit has none of that drum (a slow 68020's render stalls the field
+task for several fields). A few misses are normal (below); a render, or many misses, is a song
+the traces missed: add its trace. The tool replays each trace at eight field phases: a strike whose
 patch writes straddle the field's register copy plays a sound only some phases see.
 
 `tools/fm-render` plays an `opl.csv` through the re-hoster and a modelled Paula into a WAV on
