@@ -383,6 +383,7 @@ c_share() {
     stamp="$STAMP_DIR/installed/${dst#$AMIGA_SHARE/}"
     mkdir -p "$(dirname "$dst")" "$(dirname "$stamp")"
     cmp -s "$out/file" "$dst" 2>/dev/null || { cp "$out/file" "$dst"; log "installed $dst"; }
+    if [ -x "$REPO/$src" ] && [ ! -x "$dst" ]; then chmod +x "$dst"; fi   # a tool stays runnable
     cp "$out/file" "$stamp"
   done
   rm -rf "$out"
