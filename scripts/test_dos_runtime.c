@@ -1616,8 +1616,9 @@ static void test_fmnorhythm(void)
 /* audio/fm_paula.c's rhythm mode: drums struck in one field play as one sample on one voice
  * (channel FM_DRUMS) at the chip's rate / 3, once (silent samples after its sound, the voice
  * silenced before Paula would wrap), continuing without a restart; a drum struck at another
- * level reuses its sample at a lower volume; five drums beside three notes take one voice;
- * without rhythm mode no drums. */
+ * level reuses its sample at a lower volume; the samples the doubled drums' (twice the peak,
+ * soft-clipped), drums struck together summed, a drum ranked for a voice at its doubled level;
+ * five drums beside three notes take one voice; without rhythm mode no drums. */
 static void test_fmdrums(void)
 {
     static uint8_t opl[256], keyon[FM_KEYS];
@@ -1638,6 +1639,16 @@ static void test_fmdrums(void)
     for (int i = voice[v].bytes - 600; i < voice[v].bytes; ++i) tail |= voice[v].loop[i];
     CHECK(peak > 64);
     CHECK_EQ(tail, 0);
+    long mean = 0;                              /* the doubled drums, a sample at twice its peak (soft-clipped) */
+    for (int i = 0; i < 2000; ++i) mean += abs(voice[v].loop[i]);
+    CHECK(mean / 2000 > 62);
+    int lf = 0;                                 /* summed, not one drum: the bass drum's low frequencies */
+    for (int i = 0; i + 32 <= 2000; i += 32) {
+        int w = 0;
+        for (int j = 0; j < 32; ++j) w += voice[v].loop[i + j];
+        lf = abs(w) > lf ? abs(w) : lf;
+    }
+    CHECK(lf > 3200);
     const int8_t *loop = voice[v].loop;
     int fields = 1, bytes = voice[v].bytes;
     for (;;) {                                  /* the keys held: its whole sample */
@@ -1661,13 +1672,13 @@ static void test_fmdrums(void)
     uint32_t renders = fm_renders;
     opl[0xbd] = 0x20;
     fm_field(opl, keyon, 0, voice);
-    opl[0x40 + 0x11] = 0x10;                    /* 12 dB down: 6 dB under a channel's full level */
+    opl[0x40 + 0x11] = 0x10;                    /* 12 dB down: the volume 12 dB (the doubling the sample's) */
     fm_strike(opl, keyon, 0x01);
     fm_field(opl, keyon, 0, voice);
     v = fm_voiced(voice, FM_DRUMS);
     CHECK(v >= 0 && voice[v].restart && voice[v].loop == loop);
     CHECK_EQ(fm_renders, renders);
-    CHECK(voice[v].volume < loud && voice[v].volume > loud / 3);
+    CHECK(voice[v].volume < loud / 3 && voice[v].volume > loud / 5);
 
     memset(opl, 0, sizeof opl);
     memset(keyon, 0, sizeof keyon);
@@ -1694,6 +1705,25 @@ static void test_fmdrums(void)
     bytes = voice[v].bytes;
     for (fields = 1; fm_voiced(voice, FM_DRUMS) >= 0 && fields < 200; ++fields) fm_field(opl, keyon, 0, voice);
     CHECK(fields * 331 < bytes + 331);
+
+    /* a drum's level for a voice is its doubled output's: the hi-hat at a note's total level
+     * sounds 6 dB over it and takes a voice from four held notes */
+    memset(opl, 0, sizeof opl);
+    memset(keyon, 0, sizeof keyon);
+    fm_init(calloc(1, FM_POOL_BYTES), FM_POOL_BYTES);
+    fm_note(opl, keyon, 0, 0x44, 0x08);
+    fm_note(opl, keyon, 1, 0x60, 0x08);
+    fm_note(opl, keyon, 2, 0x80, 0x08);
+    fm_note(opl, keyon, 3, 0xa0, 0x08);
+    fm_drum_regs(opl);
+    opl[0x40 + 0x11] = 0x08;
+    opl[0xbd] = 0x20;
+    fm_field(opl, keyon, 0, voice);
+    fm_field(opl, keyon, 0, voice);
+    CHECK(fm_voiced(voice, FM_DRUMS) < 0);
+    fm_strike(opl, keyon, 0x01);
+    fm_field(opl, keyon, 0, voice);
+    CHECK(fm_voiced(voice, FM_DRUMS) >= 0);
 
     /* drums that lost their voice to a louder note do not come back in mid-sample */
     memset(opl, 0, sizeof opl);

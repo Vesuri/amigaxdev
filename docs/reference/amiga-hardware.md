@@ -645,7 +645,13 @@ re-inserts the system copper list after every `WaitTOF`.
     operators: the hi-hat, snare and top cymbal phases from the hi-hat's and cymbal's phase bits
     and the noise LFSR, the bass drum channel 6's pair, each output twice a channel's), keyed by
     its patch without its level; the drums struck in one field play as those samples mixed at
-    their levels, on one voice, with the level in Paula's volume. Drum patches rarely change
+    their levels, on one voice, with the level in Paula's volume. A drum's doubled output is
+    louder than a voice's peak (a loud strike lost 6 dB at full volume): render the sample at
+    twice its peak through a soft clip (127 tanh(x / 127)), sum drums struck together past a
+    voice's peak (clipped, at full volume) rather than averaging them, keep the volume at the
+    channel's level, and rank the drums for a voice at their doubled level. A Paula voice can't
+    play the chip's drum peaks, so a loud drum stays some 4 dB under the chip's; the melodic
+    voices' scale stays as it is. Drum patches rarely change
     while their levels change on almost every strike, and drums mostly strike together (bass
     drum and hi-hat), so one voice carries the kit and cannot spread over the melody's voices.
     Render the game's drum sounds at startup, from a table a build-time tool collects by
