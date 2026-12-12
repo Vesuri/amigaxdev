@@ -323,7 +323,11 @@ oversized remainders.
 - **Layout moves timing.** Moving unrelated globals or sections changes alignment and beam
   phase. 101 longword objects landing on 2 mod 4 measured 8% slower cold start; align them
   and audit it. A lowering step judged on ±0.7% layout noise selects lucky layouts, so use a
-  layout-blind meter for such steps.
+  layout-blind meter for such steps. To price a change to one object, the control is the old
+  build padded at the end of that object (the pad a separate object linked right after it,
+  kept with `-Wl,--undefined`), so everything else lands where the new build puts it. A pad
+  upstream that matches one symbol's address leaves the rest a few bytes off, and that arm
+  measured one to two frames apart from both.
 - **The same executable can show trajectory modes**, for example run medians of 24.5 and
   28.5 fields. Make per-step decisions on a deterministic fixed-workload meter.
 
