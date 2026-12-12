@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """FM loop cache placement: the C loop_for against a model of its rule
-(first free run on the pages grid, LRU eviction of earlier fields, first empty
-slot); random synthetic traffic, no game data."""
+(first free run on the pages grid; eviction from a hand over the slots, the least
+recently used of the next EVICT_SAMPLE loops of earlier fields; first empty slot);
+random synthetic traffic, no game data."""
 import ctypes as C
 from pathlib import Path
 import random
@@ -12,51 +13,60 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'share/dos-runtime/audio'
 CONFIG = ROOT / 'share/dos-runtime/example-port'
-CACHE, PAGE = 64, 256
+CACHE, PAGE, EVICT_SAMPLE, KEEP = 256, 256, 16, 1  # the example port's FM_LOOP_INDEX 1; fm_keep's default
+FREE = 0xffffffff                   # a free slot's use time: never evicted
 
 
 class Model:
-    """loop_for's placement rule, scan for scan (with FM_LOOP_INDEX the lookup differs, not the placement)."""
+    """loop_for's placement rule (with FM_LOOP_INDEX the lookup differs, not the placement)."""
 
     def __init__(self, pool_bytes):
         self.pool_pages = min(pool_bytes // PAGE, 256)
         self.used_page = [False] * 256
         self.key = [0] * CACHE
-        self.used = [0] * CACHE
+        self.used = [FREE] * CACHE
         self.page = [0] * CACHE
         self.pages = [0] * CACHE
         self.stamp = 2
+        self.hand = 0
+
+    def fit(self, pages):
+        p = 0
+        while p + pages <= self.pool_pages:
+            if not any(self.used_page[p:p + pages]):
+                return p
+            p += pages
+        return None
 
     def loop_for(self, key, nbytes, ok):
         pages = (nbytes + PAGE - 1) // PAGE
-        slot = -1
         for i in range(CACHE):
             if self.key[i] == key:
                 self.used[i] = self.stamp
                 return i
-            if not self.key[i] and slot < 0:
-                slot = i
         if not ok:
             return -1
-        while True:
-            p = 0
-            while p + pages <= self.pool_pages:
-                if not any(self.used_page[p:p + pages]):
-                    break
-                p += pages
-            if p + pages <= self.pool_pages and slot >= 0:
-                break
-            k = CACHE
-            for i in range(CACHE):
-                if self.key[i] and self.used[i] + 1 < self.stamp and (k == CACHE or self.used[i] < self.used[k]):
-                    k = i
-            if k == CACHE:
+        slot = next((i for i in range(CACHE) if not self.key[i]), -1)
+        p = self.fit(pages)
+        while p is None or slot < 0:
+            k, oldest = None, self.stamp - KEEP
+            limit, h, seen, n = oldest, self.hand, 0, 0
+            while n < CACHE and seen < EVICT_SAMPLE:
+                if self.used[h] < limit:
+                    seen += 1
+                    if self.used[h] < oldest:
+                        oldest, k = self.used[h], h
+                h = (h + 1) % CACHE
+                n += 1
+            self.hand = h
+            if k is None:
                 return -1
             for i in range(self.pages[k]):
                 self.used_page[self.page[k] + i] = False
-            self.key[k] = 0
+            self.key[k], self.used[k] = 0, FREE
             if slot < 0:
                 slot = k
+            p = self.fit(pages)
         for i in range(pages):
             self.used_page[p + i] = True
         self.key[slot], self.used[slot] = key, self.stamp
@@ -115,11 +125,14 @@ def main():
     if '--sabotage' not in sys.argv:
         print('FM loop cache:', checks(source), 'lookups match')
         return
+    # (the earlier-fit bound only matters with every slot taken and pages free: never with a slot
+    # per pool page, the example port's FM_LOOP_INDEX)
     for name, old, new in (
-            ('earlier fit', 'p < a + n ? p : (uint16_t)(a + n)', '(uint16_t)(a + n)'),
             ('freed hint', 'first_free = a;', '(void)a;'),
             ('grid', '(uint16_t)(a - a % pages)', 'a'),
-            ('tie', 'cache_used[i] < oldest &&', 'cache_used[i] <= oldest &&'),
+            ('tie', 'if (cache_used[h] < oldest) {', 'if (cache_used[h] <= oldest) {'),
+            ('hand', '            hand = h;', '            (void)h;'),
+            ('sample', 'seen < EVICT_SAMPLE', 'seen < EVICT_SAMPLE * 2'),
             ('last field', 'oldest = stamp - fm_keep;', 'oldest = stamp;'),
             ('first empty', '            slot = (int16_t)i;\n            break;',
              '            slot = (int16_t)i;')):
