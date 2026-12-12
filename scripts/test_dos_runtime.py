@@ -296,6 +296,7 @@ PLANTS = [
     ("audio/fm_paula.c", "    if (drum.fields && !--drum.fields) drum.mask = 0;", "    if (drum.fields && !--drum.fields) ++drum.fields;", "fmdrums"),
     ("audio/fm_paula.c", "        for (i = 0; i < FM_VOICES; ++i) {\n            if (voice_ch[i] == FM_DRUMS) att[FM_DRUMS] = a;\n        }", "        att[FM_DRUMS] = a;", "fmdrums"),
     ("audio/fm_paula.c", "            if (i < drum_srclen[k]) sum += drum_src[k][i] * (int32_t)drum_gain[k];", "            if (i < drum_srclen[k] && !k) sum += drum_src[k][i] * (int32_t)drum_gain[k];", "fmdrums"),
+    ("audio/fm_paula.c", "#if defined(FM_EFFECT_ASM) && FM_EFFECT_FIXES\n                wsum += fx_peak_asm", "#ifdef FM_EFFECT_ASM\n                wsum += fx_peak_asm", "align"),
     ("audio/fm_paula.c", "(508u << 16) / (3u * linear_exp[0])", "(127u << 16) / (3u * linear_exp[0])", "fmdrums"),
     ("audio/fm_paula.c", "        if (pa > linear_exp[0]) boost = (pa << 8) / linear_exp[0];", "        if (pa > linear_exp[0]) boost = 256;", "fmdrums"),
     ("audio/fm_paula.c", "        att[FM_DRUMS] = DRUM_LOUD(drum.att);", "        att[FM_DRUMS] = drum.att;", "fmdrums"),
@@ -597,6 +598,37 @@ def check_align(tree: Path, work: Path) -> str | None:
                 bad.append(f"{c.name} {n}: no section")
             elif aligns[n] < 2:
                 bad.append(f"{c.name} {n}: aligned to {2 ** int(aligns[n])}")
+    for fixes in ("1", "0"):        # FM_EFFECT_ASM: fm_paula.c compiles, and calls only what
+        #                             fm_effect_run.s defines under the same FM_EFFECT_FIXES
+        port = work / f"align-{tree.name}-asm{fixes}"
+        if not port.exists():
+            shutil.copytree(tree / "example-port", port)
+            (port / "port_config.h").write_text(port_config({"FM_EFFECT_FIXES": fixes}, [], tree))
+        o = work / f"align-{tree.name}-fm_paula-asm{fixes}.o"
+        r = run([M68K_CC, "-m68020", "-O2", "-ffreestanding", "-nostdlib", "-DFM_EFFECT_ASM",
+                 "-Wall", "-Wextra", "-Werror", "-c", f"-I{port}", f"-I{tree}", f"-I{tree / 'audio'}",
+                 str(tree / "audio/fm_paula.c"), "-o", str(o)])
+        if r.returncode:
+            return (f"align: fm_paula.c with FM_EFFECT_ASM and FM_EFFECT_FIXES {fixes} does not compile: "
+                    f"{r.stderr.strip().splitlines()[0]}")
+        defined, skip = set(), []
+        for line in (tree / "audio/fm_effect_run.s").read_text().splitlines():
+            w = line.split()
+            if w[:1] == ["ifmacrod"] and w[1] == "FM_EFFECT_FIXES":
+                skip.append([fixes != "1"])
+            elif w[:1] and w[0].startswith("if"):
+                skip.append(None)       # any other condition: both arms kept
+            elif w[:1] == ["endif"] and skip:
+                skip.pop()
+            elif w[:1] == ["else"] and skip and skip[-1] is not None:
+                skip[-1] = [not skip[-1][0]]
+            elif w[:1] == ["xdef"] and not any(k and k[0] for k in skip):
+                defined.add(w[1])
+        und = re.findall(r"\*UND\*\s+\S+\s+(\S+)$", run([M68K_OBJDUMP, "-t", str(o)]).stdout, re.M)
+        missing = sorted(n for n in und if n.endswith("_asm") and n not in defined)
+        if missing:
+            bad.append(f"fm_paula.c with FM_EFFECT_ASM and FM_EFFECT_FIXES {fixes} calls "
+                       f"{', '.join(missing)}, which fm_effect_run.s does not define")
     return f"align: {'; '.join(bad)}" if bad else None
 
 

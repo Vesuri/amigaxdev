@@ -2362,7 +2362,7 @@ uint32_t fm_effect(const uint8_t *opl0, const struct fm_write *w, uint32_t n, in
             while (left) {
                 uint32_t run = nw < FX_WINDOWS ? FX_WINDOW - wn : left, j;
                 if (run > left) run = left;
-#ifdef FM_EFFECT_ASM
+#if defined(FM_EFFECT_ASM) && FM_EFFECT_FIXES
                 wsum += fx_peak_asm(b, run, &peak);
                 b += run;
                 (void)j;
