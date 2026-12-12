@@ -557,11 +557,11 @@ static uint16_t rate8(uint32_t period, uint8_t lg)
  * carrier, the tom channel 8's modulator, the top cymbal its carrier; the hi-hat, snare and
  * cymbal phases from the hi-hat's and cymbal's phase bits and the noise LFSR; each output twice
  * a channel's. A Paula voice tops out at one channel's peak, so the doubling is in the sample:
- * rendered at twice its peak through a soft clip (drum_sat), which keeps a loud drum's decay
- * 6 dB up and its attack as loud as a voice plays; the volume a channel's level (the melodic
- * voices' scale untouched). */
-/* 127 tanh(x / 127): a drum sample at twice its peak, its magnitude x 0-254 */
-static const uint8_t drum_sat[255] = {
+ * rendered at four times its peak through a soft clip (drum_sat), the doubling and as much
+ * again to make up in loudness for the peaks a voice can't play (by ear the nearest the chip);
+ * the volume a channel's level (the melodic voices' scale untouched). */
+/* 127 tanh(x / 127): a drum sample at four times its peak, its magnitude x 0-508 */
+static const uint8_t drum_sat[509] = {
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
     16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 29, 30,
     31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 41, 42, 43, 44, 45,
@@ -577,7 +577,23 @@ static const uint8_t drum_sat[255] = {
     115, 115, 116, 116, 116, 116, 116, 116, 117, 117, 117, 117, 117, 117, 117, 118,
     118, 118, 118, 118, 118, 118, 119, 119, 119, 119, 119, 119, 119, 119, 120, 120,
     120, 120, 120, 120, 120, 120, 120, 120, 121, 121, 121, 121, 121, 121, 121, 121,
-    121, 121, 122, 122, 122, 122, 122, 122, 122, 122, 122, 122, 122, 122, 122
+    121, 121, 122, 122, 122, 122, 122, 122, 122, 122, 122, 122, 122, 122, 122, 123,
+    123, 123, 123, 123, 123, 123, 123, 123, 123, 123, 123, 123, 123, 123, 123, 123,
+    124, 124, 124, 124, 124, 124, 124, 124, 124, 124, 124, 124, 124, 124, 124, 124,
+    124, 124, 124, 124, 124, 125, 125, 125, 125, 125, 125, 125, 125, 125, 125, 125,
+    125, 125, 125, 125, 125, 125, 125, 125, 125, 125, 125, 125, 125, 125, 125, 125,
+    125, 125, 125, 125, 125, 125, 126, 126, 126, 126, 126, 126, 126, 126, 126, 126,
+    126, 126, 126, 126, 126, 126, 126, 126, 126, 126, 126, 126, 126, 126, 126, 126,
+    126, 126, 126, 126, 126, 126, 126, 126, 126, 126, 126, 126, 126, 126, 126, 126,
+    126, 126, 126, 126, 126, 126, 126, 126, 126, 126, 126, 126, 126, 126, 126, 126,
+    126, 126, 126, 126, 126, 126, 126, 126, 126, 126, 126, 126, 127, 127, 127, 127,
+    127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127,
+    127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127,
+    127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127,
+    127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127,
+    127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127,
+    127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127,
+    127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127
 };
 #define DRUM_LOUD(a) ((uint16_t)((a) > 32 ? (a) - 32 : 0))   /* its level for a voice: doubled, as heard */
 #define DRUM_CHUNK 32               /* samples an envelope step */
@@ -674,7 +690,7 @@ static uint16_t drum_render(int8_t *dst, uint16_t len_max, uint16_t bytes, uint8
     uint16_t len, i, a, am = 0, lm;
     uint32_t inc = op_inc(opl, on), ihh = op_inc(opl, 14), itc = op_inc(opl, 17), im = op_inc(opl, 12);
     uint32_t ph = 0, phh = 0, ptc = 0, pm = 0, dacc = 0, noise = 1;
-    int32_t scale = (int32_t)((254u << 16) / (3u * linear_exp[0]));     /* twice the peak */
+    int32_t scale = (int32_t)((508u << 16) / (3u * linear_exp[0]));     /* four times the peak */
     int16_t p1 = 0, p2 = 0;
     o.rout = om.rout = 0x1ffu << 8;
     o.acc = om.acc = 0;
@@ -731,7 +747,7 @@ static uint16_t drum_render(int8_t *dst, uint16_t len_max, uint16_t bytes, uint8
                     }
                 }
                 sum = (sum * scale) >> 16;
-                *dst++ = (int8_t)(sum < 0 ? -drum_sat[-sum > 254 ? 254 : -sum] : drum_sat[sum > 254 ? 254 : sum]);
+                *dst++ = (int8_t)(sum < 0 ? -drum_sat[-sum > 508 ? 508 : -sum] : drum_sat[sum > 508 ? 508 : sum]);
             }
         }
         dacc += drum_dt;

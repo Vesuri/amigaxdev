@@ -55,7 +55,7 @@ no VGA registers), runs:
   next field at its middle.
 - fmdrums: audio/fm_paula.c's rhythm mode: drums struck in one field play as one sample on one
   voice (channel FM_DRUMS), once, without restarts while it plays; a drum struck at another
-  level reuses its sample at a lower volume; the samples the doubled drums' (twice the peak,
+  level reuses its sample at a lower volume; the samples the doubled drums' (four times the peak,
   soft-clipped), drums struck together summed, a drum ranked for a voice at its doubled level;
   five drums beside three notes take one voice; without rhythm mode no drums.
 - fmdrumkit: audio/fm_paula.c's drum kit: sounds rendered at startup are the samples a strike
@@ -296,7 +296,7 @@ PLANTS = [
     ("audio/fm_paula.c", "    if (drum.fields && !--drum.fields) drum.mask = 0;", "    if (drum.fields && !--drum.fields) ++drum.fields;", "fmdrums"),
     ("audio/fm_paula.c", "        for (i = 0; i < FM_VOICES; ++i) {\n            if (voice_ch[i] == FM_DRUMS) att[FM_DRUMS] = a;\n        }", "        att[FM_DRUMS] = a;", "fmdrums"),
     ("audio/fm_paula.c", "            if (i < drum_srclen[k]) sum += drum_src[k][i] * (int32_t)drum_gain[k];", "            if (i < drum_srclen[k] && !k) sum += drum_src[k][i] * (int32_t)drum_gain[k];", "fmdrums"),
-    ("audio/fm_paula.c", "(254u << 16) / (3u * linear_exp[0])", "(127u << 16) / (3u * linear_exp[0])", "fmdrums"),
+    ("audio/fm_paula.c", "(508u << 16) / (3u * linear_exp[0])", "(127u << 16) / (3u * linear_exp[0])", "fmdrums"),
     ("audio/fm_paula.c", "        if (pa > linear_exp[0]) boost = (pa << 8) / linear_exp[0];", "        if (pa > linear_exp[0]) boost = 256;", "fmdrums"),
     ("audio/fm_paula.c", "        att[FM_DRUMS] = DRUM_LOUD(drum.att);", "        att[FM_DRUMS] = drum.att;", "fmdrums"),
     ("audio/fm_paula.c", "        if (kit_key[j] == *key) {", "        if (0) {", "fmdrumkit"),

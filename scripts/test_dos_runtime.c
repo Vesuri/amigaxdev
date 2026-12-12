@@ -1616,7 +1616,7 @@ static void test_fmnorhythm(void)
 /* audio/fm_paula.c's rhythm mode: drums struck in one field play as one sample on one voice
  * (channel FM_DRUMS) at the chip's rate / 3, once (silent samples after its sound, the voice
  * silenced before Paula would wrap), continuing without a restart; a drum struck at another
- * level reuses its sample at a lower volume; the samples the doubled drums' (twice the peak,
+ * level reuses its sample at a lower volume; the samples the doubled drums' (four times the peak,
  * soft-clipped), drums struck together summed, a drum ranked for a voice at its doubled level;
  * five drums beside three notes take one voice; without rhythm mode no drums. */
 static void test_fmdrums(void)
@@ -1639,7 +1639,7 @@ static void test_fmdrums(void)
     for (int i = voice[v].bytes - 600; i < voice[v].bytes; ++i) tail |= voice[v].loop[i];
     CHECK(peak > 64);
     CHECK_EQ(tail, 0);
-    long mean = 0;                              /* the doubled drums, a sample at twice its peak (soft-clipped) */
+    long mean = 0;                              /* the doubled drums, a sample at four times its peak (soft-clipped) */
     for (int i = 0; i < 2000; ++i) mean += abs(voice[v].loop[i]);
     CHECK(mean / 2000 > 62);
     int lf = 0;                                 /* summed, not one drum: the bass drum's low frequencies */
