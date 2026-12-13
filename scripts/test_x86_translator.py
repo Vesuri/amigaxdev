@@ -623,7 +623,7 @@ def cache_checks(base: Path) -> list[str]:
 
 CALLEE_SHARED = r"""
 from types import SimpleNamespace as NS
-from translator import emit
+from translator import compute
 M = "M"
 n = (M, 0x00)
 # the row: 00 calls A (10), 01 calls B (20), 02 returns; A and B each loop on their entry;
@@ -634,21 +634,14 @@ succ = {(M, 0x00): [(M, 0x10)], (M, 0x01): [(M, 0x20)], (M, 0x02): ["ret"],
         (M, 0x80): [(M, 0x20)], (M, 0x81): ["ret"]}
 call_site = {(M, 0x00): (M, 0x01), (M, 0x01): (M, 0x02), (M, 0x80): (M, 0x81)}
 body = {(M, o) for o in (0x00, 0x01, 0x10, 0x11, 0x12, 0x20, 0x21, 0x22)}
-preds = {}
-for m, ss in succ.items():
-    for x in ss:
-        if isinstance(x, tuple):
-            preds.setdefault(x, set()).add(m)
-for m, site in call_site.items():
-    preds.setdefault(site, set()).add(m)
 fake = NS(succ=succ, call_site=call_site, compute_entries={})
-print(sorted(o for _, o in emit.Program.callee_shared(fake, n, body, preds)))
+print(sorted(o for _, o in compute.callee_shared(fake, n, body, compute.predecessors(fake))))
 """
 
 
 def callee_shared_check(work: Path) -> list[str]:
     """A compute row's callee loop head stays a sync point when code outside the row also
-    calls that callee (emit.Program.callee_shared): a row calling a private loop (A) and
+    calls that callee (compute.callee_shared, both lineages): a row calling a private loop (A) and
     a shared one (B) shares only B's nodes."""
     r = subprocess.run([sys.executable, "-c", CALLEE_SHARED], cwd=work, capture_output=True, text=True,
                        env={**os.environ, "X86TR_PORT": str(work)})

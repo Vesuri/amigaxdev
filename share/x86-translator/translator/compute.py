@@ -70,6 +70,44 @@ RETURNS = {'ret', 'retf'}
 UNKNOWN, SMC = 'unknown', 'smc'     # emit's indirect and cell-walk successors
 
 
+def predecessors(p) -> dict:
+    """node -> the nodes that continue to it: p.succ's edges (a call's to its targets) and
+    each call's to its return site."""
+    preds: dict = {}
+    for m, ss in p.succ.items():
+        for x in ss:
+            if isinstance(x, tuple):
+                preds.setdefault(x, set()).add(m)
+    for m, site in p.call_site.items():
+        preds.setdefault(site, set()).add(m)
+    return preds
+
+
+def callee_shared(p, n, body, preds: dict) -> set:
+    """A compute row's callee nodes that code outside the row also runs: the flow within
+    the body from each callee node entered from outside it (a call, jump or return site
+    whose predecessor is not in the body). The root's own nodes (its flow from the hook
+    and its re-entries, calls continuing at their sites) are the native's and never
+    count. Their loop heads stay sync points (emit.Program)."""
+    def walk(starts, into_calls: bool) -> set:
+        seen, work = set(starts), list(starts)
+        while work:
+            m = work.pop()
+            nxt = list(p.succ.get(m, ())) if into_calls or m not in p.call_site else []
+            if m in p.call_site:
+                nxt.append(p.call_site[m])
+            for x in nxt:
+                if isinstance(x, tuple) and x in body and x not in seen:
+                    seen.add(x)
+                    work.append(x)
+        return seen
+    hooks = {n, *p.compute_entries.get(n, ())} & body
+    root = walk(hooks, False)
+    callee = body - root
+    entered = [e for e in callee if preds.get(e, set()) - body]
+    return walk(entered, True) & callee
+
+
 class Region(NamedTuple):
     body: frozenset     # nodes the callback covers, callees included
     returns: tuple      # root returns or continuation endpoints, ascending
