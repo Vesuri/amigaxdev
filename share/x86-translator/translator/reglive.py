@@ -59,7 +59,8 @@ BP_KEEP = frozenset({'jcc', 'jcxz', 'loop', 'loope', 'loopne', 'mov', 'add', 'ad
 
 def bp_consts(insns, resets, contexts):
     """BP's value at entry to each instruction where a `mov bp,imm16` earlier in
-    the block set it and nothing since may have changed it (None elsewhere).
+    the block set it and nothing since may have changed it (None elsewhere). A
+    video-memory store's row marking (Ctx.vram) keeps the guest registers.
     `resets`: indices other code reaches or has code placed before them."""
     from .region import writes_bp
     result, known = [None] * len(insns), None
@@ -71,6 +72,6 @@ def bp_consts(insns, resets, contexts):
         if i.op == 'mov' and isinstance(i.operands[0], Reg) and i.operands[0].name == 'bp' \
                 and isinstance(i.operands[1], Imm) and not c.reloc:
             known = i.operands[1].value & 0xFFFF
-        elif writes_bp(i) or i.op not in BP_KEEP or i.rep or c.rep_hook or c.vram:
+        elif writes_bp(i) or i.op not in BP_KEEP or i.rep or c.rep_hook:
             known = None
     return result

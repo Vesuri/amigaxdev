@@ -457,12 +457,12 @@ def bp_const_check(work: Path, plant: bool = False) -> list[str]:
         i = decode(BP_CONST, off, off)
         insns.append((off, i))
         off += i.size
-    if not plant:     # a conditional jump's fall-through keeps the constant
+    if not plant:     # a conditional jump's fall-through keeps the constant, in a VRAM module too
         from translator import reglive                  # noqa: E402
         from translator.lower import Ctx                # noqa: E402
         seq = bytes([0xBD, 0x00, 0x28, 0x78, 0x00, 0x39, 0xE8])   # mov bp,2800h; js $+2; cmp ax,bp
         js = [decode(seq, 0), decode(seq, 3, 3), decode(seq, 5, 5)]
-        got = reglive.bp_consts(js, set(), [Ctx(cs="0", label="x") for _ in js])
+        got = reglive.bp_consts(js, set(), [Ctx(cs="0", label="x", vram=True) for _ in js])
         if got != [None, 0x2800, 0x2800]:
             sys.path.remove(str(work))
             return [f"BP constant across a conditional jump: {got}"]
