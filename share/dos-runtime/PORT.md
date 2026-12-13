@@ -466,6 +466,11 @@ The rules for either way:
   changed. A sync build that takes a tick in the call runs the handler where the reference
   never did, so a lockstep against a reference without the calls holds ticks across them.
 - **Resume.** No resume is saved while a call runs (`rt_guest_calls`).
+- **Under `ems="es-guard"`** the rows are refused; a port that calls a guest routine far
+  itself pushes, as the return CS:IP its own code catches, a real return site of a root
+  call in the program's code. A sentinel elsewhere (in the IRQ stack's segment, say) can
+  reach code that inspects return addresses: an overlay manager's return stub took one for
+  an overlay return, and then stopped on a trace flag its POPF or IRET set.
 
 A behaviour the tree does not model stops (`rt_stop`, `rt_unsupported`): the port's
 reference had an answer the runtime cannot give, which is a finding for this tree.
