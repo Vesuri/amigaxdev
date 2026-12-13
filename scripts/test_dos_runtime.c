@@ -2946,8 +2946,11 @@ static void test_patchcmp(void)
     CHECK_EQ(shown_pixel(3 * 320 + 5), 0x44);
     mark(3, 0, 64);                     /* rewritten with the same pixels */
     mark(50, 0, 32);
+    rt_present_due = 1;
     rt_video_flush();
     CHECK_EQ(presents, seen + 1);
+    CHECK_EQ(rt_present_due, 1);        /* a present that changes no group leaves the blank due */
+    rt_present_due = 0;
     wr8(0xa0000 + 3 * 320 + 40, 0x11);
     mark(3, 0, 64);
     rt_video_flush();

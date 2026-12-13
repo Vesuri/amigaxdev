@@ -740,7 +740,9 @@ static void present_rows(void)
     rt_vram_bottom = 0;
     published = 0;
     ready = 0;
-    rt_present_due = 0;
+    if (n || moved) {           /* a present that changes no group leaves the blank due */
+        rt_present_due = 0;
+    }
 #if RT_PRESENT_PATCH_COMPARE
     if (compare) {
         shadow_whole = 0;
