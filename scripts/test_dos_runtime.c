@@ -2919,6 +2919,64 @@ static void test_crtcplat(void)
 }
 #endif
 
+#if RT_PRESENT_PATCH_COMPARE
+/* RT_PRESENT_PATCH_COMPARE: a marked group presents only when its pixels changed since the
+ * last present (compared in the view's own order); rows with the same changed groups merge;
+ * after a mode set every marked group presents once. */
+static void test_patchcmp(void)
+{
+    start();
+    rt_r.ax = 0x0013;
+    rt_int10();
+    mark(50, 0, 32);                    /* unchanged pixels, but the first present after a mode set */
+    rt_video_flush();
+    int seen = presents;
+    CHECK(last_n >= 1);
+    int found = 0;
+    for (int32_t k = 0; k < last_n; ++k) {
+        found |= last_rects[k].y0 <= 50 && 50 < last_rects[k].y1 && last_rects[k].x0 == 0;
+    }
+    CHECK(found);
+    wr8(0xa0000 + 3 * 320 + 5, 0x44);
+    mark(3, 0, 32);
+    rt_video_flush();
+    CHECK_EQ(presents, seen + 1);
+    CHECK(last_n == 1 && last_rects[0].x0 == 0 && last_rects[0].x1 == 32 && last_rects[0].y0 == 3 &&
+          last_rects[0].y1 == 4);
+    CHECK_EQ(shown_pixel(3 * 320 + 5), 0x44);
+    mark(3, 0, 64);                     /* rewritten with the same pixels */
+    mark(50, 0, 32);
+    rt_video_flush();
+    CHECK_EQ(presents, seen + 1);
+    wr8(0xa0000 + 3 * 320 + 40, 0x11);
+    mark(3, 0, 64);
+    rt_video_flush();
+    CHECK_EQ(presents, seen + 2);
+    CHECK(last_n == 1 && last_rects[0].x0 == 32 && last_rects[0].x1 == 64);
+    wr8(0xa0000 + 7 * 320 + 100, 0x22);
+    wr8(0xa0000 + 8 * 320 + 101, 0x23);
+    wr8(0xa0000 + 9 * 320 + 300, 0x24);
+    mark(7, 96, 128);
+    mark(8, 64, 128);
+    mark(9, 288, 320);
+    rt_video_flush();
+    CHECK_EQ(presents, seen + 3);
+    CHECK(last_n == 2 && last_rects[0].x0 == 96 && last_rects[0].x1 == 128 && last_rects[0].y0 == 7 &&
+          last_rects[0].y1 == 9 && last_rects[1].x0 == 288 && last_rects[1].y0 == 9);
+    seen = presents;
+    rt_r.ax = 0x0013;
+    rt_int10();
+    mark(60, 0, 32);                    /* zero before and after the mode set: presented once */
+    rt_video_flush();
+    CHECK_EQ(presents, seen + 1);
+    mark(60, 0, 32);
+    rt_video_flush();
+    CHECK_EQ(presents, seen + 1);
+    puts("patchcmp: only changed groups present (the view's order, no swap), equal rows merge, "
+         "every group once after a mode set");
+}
+#endif
+
 static const struct { const char *name; void (*run)(void); } tests[] = {
     {"exec", test_exec}, {"pit", test_pit}, {"irq0", test_irq0}, {"kbc", test_kbc},
     {"gameport", test_gameport}, {"opl", test_opl}, {"dac", test_dac},
@@ -2948,6 +3006,9 @@ static const struct { const char *name; void (*run)(void); } tests[] = {
 #endif
 #if RT_CRTC_START_PLATFORM && RT_PRESENT_PATCH
     {"crtcpatch", test_crtcplat},
+#if RT_PRESENT_PATCH_COMPARE
+    {"patchcmp", test_patchcmp},
+#endif
 #elif RT_CRTC_START_PLATFORM
     {"crtcplat", test_crtcplat},
 #endif

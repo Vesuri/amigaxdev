@@ -157,8 +157,9 @@ TESTS_EMS = ("emm",)
 TESTS_EXEPACK = ("exepack",)
 # Run in a sixth build, the example with counter reads without a latch (UNLATCHED below).
 TESTS_UNLATCHED = ("unlatched", "crtcplat", "asynctable")
-# Run in a seventh build, the CRTC start to the platform with the patch present (CRTCPATCH below).
-TESTS_CRTCPATCH = ("crtcpatch",)
+# Run in a seventh build, the CRTC start to the platform with the patch present and its compare
+# (CRTCPATCH below).
+TESTS_CRTCPATCH = ("crtcpatch", "patchcmp")
 M68K_CC = os.environ.get("M68K_CC", str(Path.home() / ".local/opt/bin/m68k-amiga-elf-gcc"))
 M68K_OBJDUMP = M68K_CC[:-3] + "objdump" if M68K_CC.endswith("gcc") else "m68k-amiga-elf-objdump"
 
@@ -337,6 +338,9 @@ PLANTS = [
     ("video.c", "    rt_vram_bottom = rt_vram_bottom ? rt_vram_bottom : 1;\n}\n#endif\n\n/* The changed rows",
      "}\n#endif\n\n/* The changed rows", "crtcpatch"),
     ("video.c", "    if ((n || moved) && rd8(BDA_MODE) == 0x13) {", "    if (n && rd8(BDA_MODE) == 0x13) {", "crtcpatch"),
+    ("video.c", "                    while (i < 8 && v[i] == h[i]) {", "                    while (0) {", "patchcmp"),
+    ("video.c", "                        h[i] = v[i];\n", "", "patchcmp"),
+    ("video.c", "#elif RT_PRESENT_PATCH_COMPARE\n    shadow_whole = 1;\n", "#elif RT_PRESENT_PATCH_COMPARE\n", "patchcmp"),
     ("video.c", "        presented_start = start;\n        plat_crtc_start(start);\n    }\n#else",
      "        plat_crtc_start(start);\n    }\n#else", "crtcpatch"),
     ("video.c", "    if (n || moved) {", "    if (n) {", "crtcplat"),
@@ -376,7 +380,7 @@ EXEPACK = {"RT_EXEC_EXEPACK": "1"}
 UNLATCHED = {"RT_PIT_UNLATCHED": "1", "RT_KEY_INT15": "0", "RT_ASYNC_HANDLER_TABLE": "1"}
 UNLATCHED_CONSTANTS = ["#define RT_OPL_STATUS_LOW 0x00", "#define RT_CRTC_START_PLATFORM 1"]
 CRTCPATCH = {"RT_PRESENT_PATCH": "1"}
-CRTCPATCH_CONSTANTS = ["#define RT_CRTC_START_PLATFORM 1"]
+CRTCPATCH_CONSTANTS = ["#define RT_CRTC_START_PLATFORM 1", "#define RT_PRESENT_PATCH_COMPARE 1"]
 # The segment window's frames (RT_VRAM_WINDOW: no graphics driver) over the example.
 VRAM_WINDOW = {"RT_VRAM_WINDOW": "1", "RT_VRAM_STRAY_AT": "0", "RT_PRESENT_WINDOW": "1", "RT_FRAME_MOUSE_POLL": "1",
           "RT_FRAME_DRAWN": "0", "RT_FRAME_UNFLIPPED_FIELDS": "0", "RT_PALETTE_ROWS": "0"}
@@ -502,6 +506,9 @@ VARIANTS = [
     ("the CRTC start to the platform, sync", ["-DPORT_SYNC"], {}, ["#define RT_CRTC_START_PLATFORM 1"], True),
     ("the CRTC start to the platform with the patch present, sync", ["-DPORT_SYNC"], {"RT_PRESENT_PATCH": "1"},
      ["#define RT_CRTC_START_PLATFORM 1"], True),
+    ("the patch compare without the patch present", [], {}, ["#define RT_PRESENT_PATCH_COMPARE 1"], False),
+    ("the patch compare with the pointer sprite", [], {"RT_PRESENT_PATCH": "1", "RT_POINTER_SPRITE": "1"},
+     POINTER + ["#define RT_PRESENT_PATCH_COMPARE 1"], False),
     ("the CRTC start to the platform with the planar VGA", [], {"RT_VIDEO_PLANAR": "1"},
      ["#define RT_CRTC_START_PLATFORM 1"], False),
 ]
@@ -571,6 +578,7 @@ ALIGN_PROFILES = [
     ({"RT_EMS": "1", "RT_EMS_MAP_COPY": "1", "RT_EMS_SAVE_MAP": "0"}, EMS_CONSTANTS),
     ({"RT_EMS": "1", "RT_EMS_GUARDS": "1", "RT_EMS_MERGED_ALIASES": "1"}, EMS_CONSTANTS),
     (dict(EGA, RT_POINTER_SPRITE="1"), POINTER),
+    ({"RT_PRESENT_PATCH": "1"}, ["#define RT_CRTC_START_PLATFORM 1", "#define RT_PRESENT_PATCH_COMPARE 1"]),
 ]
 
 
