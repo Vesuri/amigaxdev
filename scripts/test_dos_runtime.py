@@ -339,6 +339,8 @@ PLANTS = [
      "}\n#endif\n\n/* The changed rows", "crtcpatch"),
     ("video.c", "    if ((n || moved) && rd8(BDA_MODE) == 0x13) {", "    if (n && rd8(BDA_MODE) == 0x13) {", "crtcpatch"),
     ("video.c", "                    while (i < 8 && v[i] == h[i]) {", "                    while (0) {", "patchcmp"),
+    ("video.c", "    if (dac_changed) {          /* DAC port writes reach the platform at a present */\n        dac_changed = 0;\n        plat_palette(rt_dac);\n    }",
+     "", "patchcmp"),
     ("video.c", "    if (n || moved) {           /* a present that changes no group leaves the blank due */\n        rt_present_due = 0;\n    }",
      "    rt_present_due = 0;", "patchcmp"),
     ("video.c", "                        h[i] = v[i];\n", "", "patchcmp"),

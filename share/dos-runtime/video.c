@@ -635,6 +635,12 @@ static void present_rows(void)
 {
     int32_t n = 0;
     int ega = EGA_MODE();
+#if RT_DEV_DAC
+    if (dac_changed) {          /* DAC port writes reach the platform at a present */
+        dac_changed = 0;
+        plat_palette(rt_dac);
+    }
+#endif
 #if RT_DEV_VGA && RT_CRTC_START_PLATFORM
     uint16_t start = rt_vga_regs.start;
     int moved = rd8(BDA_MODE) == 0x13 && start != presented_start;
