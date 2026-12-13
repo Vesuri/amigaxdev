@@ -157,6 +157,8 @@ TESTS_EMS = ("emm",)
 TESTS_EXEPACK = ("exepack",)
 # Run in a sixth build, the example with counter reads without a latch (UNLATCHED below).
 TESTS_UNLATCHED = ("unlatched", "crtcplat", "asynctable")
+# Run in a seventh build, the CRTC start to the platform with the patch present (CRTCPATCH below).
+TESTS_CRTCPATCH = ("crtcpatch",)
 M68K_CC = os.environ.get("M68K_CC", str(Path.home() / ".local/opt/bin/m68k-amiga-elf-gcc"))
 M68K_OBJDUMP = M68K_CC[:-3] + "objdump" if M68K_CC.endswith("gcc") else "m68k-amiga-elf-objdump"
 
@@ -330,11 +332,18 @@ PLANTS = [
     ("ports.c", "    if (pit_latch_left[ch]) {\n        --pit_latch_left[ch];\n        count = pit_latched[ch];",
      "    if (0) {\n        --pit_latch_left[ch];\n        count = pit_latched[ch];", "unlatched"),
     ("ports.c", "            return;     /* a second latch", "            ;     /* a second latch", "unlatched"),
-    ("video.c", "    rt_vram_bottom = rt_vram_bottom ? rt_vram_bottom : 1;\n", "", "crtcplat"),
+    ("video.c", "    rt_vram_bottom = rt_vram_bottom ? rt_vram_bottom : 1;\n}\n#elif RT_DEV_VGA", "}\n#elif RT_DEV_VGA",
+     "crtcplat"),
+    ("video.c", "    rt_vram_bottom = rt_vram_bottom ? rt_vram_bottom : 1;\n}\n#endif\n\n/* The changed rows",
+     "}\n#endif\n\n/* The changed rows", "crtcpatch"),
+    ("video.c", "    if ((n || moved) && rd8(BDA_MODE) == 0x13) {", "    if (n && rd8(BDA_MODE) == 0x13) {", "crtcpatch"),
+    ("video.c", "        presented_start = start;\n        plat_crtc_start(start);\n    }\n#else",
+     "        plat_crtc_start(start);\n    }\n#else", "crtcpatch"),
     ("video.c", "    if (n || moved) {", "    if (n) {", "crtcplat"),
     ("video.c", "#define START4() 0u\nstatic uint16_t presented_start;",
      "#define START4() ((uint32_t)rt_vga_regs.start * 4u)\nstatic uint16_t presented_start;", "crtcplat"),
-    ("video.c", "        presented_start = start;\n", "", "crtcplat"),
+    ("video.c", "        presented_start = start;\n        plat_crtc_start(start);\n    }\n#elif RT_DEV_VGA",
+     "        plat_crtc_start(start);\n    }\n#elif RT_DEV_VGA", "crtcplat"),
     ("machine.c", "    rt_r = regs;\n", "    (void)regs;\n", "guestcall"),
     ("machine.c", "        rt_guest[1 + k] = state[k];\n", "", "guestcall"),
     ("machine.c", "    *(volatile uint8_t *)&G_IRQ = G_IF && rt_irq_pending;\n}\n#endif\n\n#ifdef RT_RESUME",
@@ -366,6 +375,8 @@ EXEPACK = {"RT_EXEC_EXEPACK": "1"}
 # the CRTC start passed to the platform, and the asynchronous IRQ0 for the proved handler alone.
 UNLATCHED = {"RT_PIT_UNLATCHED": "1", "RT_KEY_INT15": "0", "RT_ASYNC_HANDLER_TABLE": "1"}
 UNLATCHED_CONSTANTS = ["#define RT_OPL_STATUS_LOW 0x00", "#define RT_CRTC_START_PLATFORM 1"]
+CRTCPATCH = {"RT_PRESENT_PATCH": "1"}
+CRTCPATCH_CONSTANTS = ["#define RT_CRTC_START_PLATFORM 1"]
 # The segment window's frames (RT_VRAM_WINDOW: no graphics driver) over the example.
 VRAM_WINDOW = {"RT_VRAM_WINDOW": "1", "RT_VRAM_STRAY_AT": "0", "RT_PRESENT_WINDOW": "1", "RT_FRAME_MOUSE_POLL": "1",
           "RT_FRAME_DRAWN": "0", "RT_FRAME_UNFLIPPED_FIELDS": "0", "RT_PALETTE_ROWS": "0"}
@@ -373,6 +384,7 @@ VRAM_WINDOW = {"RT_VRAM_WINDOW": "1", "RT_VRAM_STRAY_AT": "0", "RT_PRESENT_WINDO
 PROFILE_OF = dict([(t, (EGA, [])) for t in TESTS_EGA] + [(t, (DSP, [])) for t in TESTS_DSP] +
                   [(t, (EMS, EMS_CONSTANTS)) for t in TESTS_EMS] + [(t, (EXEPACK, [])) for t in TESTS_EXEPACK] +
                   [(t, (UNLATCHED, UNLATCHED_CONSTANTS)) for t in TESTS_UNLATCHED] +
+                  [(t, (CRTCPATCH, CRTCPATCH_CONSTANTS)) for t in TESTS_CRTCPATCH] +
                   [("fmnorhythm", (DSP, []))])
 VARIANTS = [
     ("example", [], {}, [], True),
@@ -488,6 +500,8 @@ VARIANTS = [
     ("a missing reference machine constant: the handlers' segment", [], {"RT_PSP_HANDLER_SEG": None}, [], False),
     ("an option without its constant", [], {"RT_EMS": "1"}, [], False),
     ("the CRTC start to the platform, sync", ["-DPORT_SYNC"], {}, ["#define RT_CRTC_START_PLATFORM 1"], True),
+    ("the CRTC start to the platform with the patch present, sync", ["-DPORT_SYNC"], {"RT_PRESENT_PATCH": "1"},
+     ["#define RT_CRTC_START_PLATFORM 1"], True),
     ("the CRTC start to the platform with the planar VGA", [], {"RT_VIDEO_PLANAR": "1"},
      ["#define RT_CRTC_START_PLATFORM 1"], False),
 ]
@@ -878,15 +892,27 @@ def main(argv: list[str]) -> int:
         listed = run([str(unlatched_binary)]).stdout.split()
         if tuple(listed) != TESTS + TESTS_UNLATCHED:
             failed.append(f"the unlatched build lists {listed}, the script {list(TESTS + TESTS_UNLATCHED)}")
+        crtcpatch_port = work / "crtcpatch-port"
+        shutil.copytree(TREE / "example-port", crtcpatch_port)
+        (crtcpatch_port / "port_config.h").write_text(port_config(CRTCPATCH, CRTCPATCH_CONSTANTS))
+        crtcpatch_binary = work / "t-crtcpatch"
+        err = build(TREE, crtcpatch_binary, crtcpatch_port)
+        if err:
+            print(err)
+            return 1
+        listed = run([str(crtcpatch_binary)]).stdout.split()
+        if tuple(listed) != TESTS + TESTS_CRTCPATCH:
+            failed.append(f"the CRTC-patch build lists {listed}, the script {list(TESTS + TESTS_CRTCPATCH)}")
 
         def binary_of(n: str) -> Path:
             return (ega_binary if n in TESTS_EGA else dsp_binary if n in TESTS_DSP or n == "fmnorhythm"
                     else ems_binary if n in TESTS_EMS else exepack_binary if n in TESTS_EXEPACK
-                    else unlatched_binary if n in TESTS_UNLATCHED else binary)
+                    else unlatched_binary if n in TESTS_UNLATCHED
+                    else crtcpatch_binary if n in TESTS_CRTCPATCH else binary)
         with ThreadPoolExecutor(JOBS) as pool:
             results = list(pool.map(lambda n: (n, run_test(binary_of(n), n, work)),
                                     TESTS + TESTS_EGA + TESTS_DSP + TESTS_EMS + TESTS_EXEPACK +
-                                    TESTS_UNLATCHED))
+                                    TESTS_UNLATCHED + TESTS_CRTCPATCH))
             for name, r in results:
                 if r.returncode:
                     failed.append(f"{name}: {(r.stdout + r.stderr).strip()}")
