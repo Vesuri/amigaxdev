@@ -18,6 +18,20 @@ needs four readable bytes after its end for the kernel's unused prefetch.
 The adapter adds four BSS bytes after the scratch buffer for its final prefetch.
 It calls the ordinary initializer, never the self-modifying initializer.
 
+`KalmsC2PRectReversed.s` (C ABI `amigaxdevKalmsC2PRectReversed`, the same arguments and
+strides) converts a byte-reversed source, pixel i at `view[-1 - i]`, as an x86 runtime
+holds guest memory (the DOS runtime's `RT_PRESENT_PATCH` view): pass `view - first`,
+where `first` is the rectangle's first pixel's index (`y * stride + x`). It reads each row
+downwards, rows the source stride apart downwards, and its unused prefetch reads the four
+bytes below each span. Its kernel, `c2p1x1_8_c5_030_2_rev.s`, is generated from the pinned
+one by `make_reversed.py` (`--check` compares): the source loads read `-(a0)`, and a
+byte-reversed long only changes which register of a pair the 16-bit and 8-bit merges leave
+each result in, so the 16-bit merges are rewritten to leave them exchanged (the same
+instructions) and the 8-bit merges exchange them (`exg`). The output is the normal
+kernel's bit for bit (`scripts/test_kalms_c2p.py` checks it on a 68030 model, every
+32-pixel width at both edges, with plants); on that model a full 320x200 conversion costs
+4.6% more cycles, against the byte-swapping copy it replaces.
+
 This is a conversion helper, not a dirty planner or presentation scheduler: the
 consumer keeps its own dirty bands and frame-end publication. Before adopting it,
 validate full output, ABI and memory bounds natively (every 32-pixel width up to the
