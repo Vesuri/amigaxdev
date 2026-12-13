@@ -345,8 +345,7 @@ def run_68k(bg, image, regs, flags):
 def blocks(work: Path, plant_drop: bool = False) -> tuple[list[str], int]:
     """Each SEEDS block on both cores; returns the differences and the cases run."""
     sys.path.insert(0, str(work))
-    from translator import cfg, flags as F, port, support      # noqa: E402
-    from translator.lower import Ctx, hx                         # noqa: E402
+    from translator import cfg, port                          # noqa: E402
     units = cfg.build()
     u = units[port.MODEL.ROOT]
     fixups = set(u.module.fixups)
@@ -362,62 +361,120 @@ def blocks(work: Path, plant_drop: bool = False) -> tuple[list[str], int]:
             bad.append(f"block {seed:05X}: no straight-line instructions")
             continue
         cs = loadseg + u.cs[seed]
-        lives = F.seq_lives([i for _, i in insns])
-        lines, cold = ["case:"], []
-
-        def ctx_for(k):
-            o, i = insns[k]
-            return Ctx(cs=hx(cs), label=f"case_{k}",
-                       reloc=frozenset(p for p in range(i.size) if o + p in fixups))
-        for k, lw in enumerate(F.plan([i for _, i in insns], lives, set(), ctx_for)):
-            lines.append(f"case_{k}:")
-            lines.extend(lw.out)
-            cold += lw.cold
-        if plant_drop:      # the plant: the block's last store to guest memory dropped
-            stores = [k for k, x in enumerate(lines) if x.startswith("\t") and "," in x
-                      and "(" in x.split(",")[-1] and not any(
-                          t in x.split(",")[-1] for t in ("G_", "a6)", "sp)", "a7)"))]
-            if stores:
-                lines[stores[-1]] = "\tnop"
-        lines += ["case_end:", f"\tmove.l #{hx(insns[-1][1].ip + insns[-1][1].size)},d7", "\tjmp T_END"]
-        src = [support.equates()] + [f"{n}\tequ\t${a:x}" for n, a in STUB_AT.items()]
-        src += [f"rt_irq_pending\tequ\t${PENDING:x}", f"\torg\t${CODE:x}"] + lines + cold
-        src.append(support.HELPERS)
-        s = work / "tmp-case.s"
-        s.write_text("\n".join(src) + "\n")
-        r = subprocess.run([vasm(), "-quiet", "-m68020", "-Fbin", "-o", str(work / "tmp-case.bin"), str(s)],
-                           capture_output=True, text=True)
-        if r.returncode:
-            bad.append(f"block {seed:05X}: vasm: {(r.stdout + r.stderr)[-500:]}")
-            continue
-        image = (work / "tmp-case.bin").read_bytes()
         code = bytearray(u.module.data[seed:off])
         for p in range(seed, off):          # the x86 side runs the relocated bytes
             if p in fixups:
                 v = int.from_bytes(code[p - seed:p - seed + 2], "little") + loadseg
                 code[p - seed:p - seed + 2] = (v & 0xFFFF).to_bytes(2, "little")
-        for _ in range(4):
-            cases += 1
-            regs, flags = state(rng, loadseg)
-            ip = u.ip_of(seed)
-            bg = bytearray(rng.randrange(256) for _ in range(0x1000)) * (RAM // 0x1000)
-            bg[cs * 16 + ip:cs * 16 + ip + len(code)] = code      # guest RAM holds the code
-            bg = bytes(bg)
-            xerr, xout, xf, xmem = run_x86(bg, cs * 16 + ip, bytes(code), cs, ip, regs, flags)
-            merr, stop, mout, mf, mmem = run_68k(bg, image, regs, flags)
-            why = []
-            if xerr or merr or stop != ["T_END"]:
-                why.append(f"errors x86 {xerr} 68k {merr} stop {stop}")
-            why += [f"{r} {xout[r]:04x} vs {mout[r]:04x}" for r in xout if xout[r] != mout[r]]
-            why += [f"{f} {xf[f]} vs {mf[f]}" for f in xf if xf[f] != mf[f]]
-            if xmem != mmem:
-                d = [a for a in range(RAM) if xmem[a] != mmem[a]]
-                why.append(f"{len(d)} guest bytes differ, first {d[0]:05X}")
-            if why:
-                bad.append(f"block {seed:05X} ({len(insns)} instructions): " + "; ".join(why))
-                break
+        why = differential(work, insns, bytes(code), cs, u.ip_of(seed), fixups, loadseg, rng,
+                           plant_drop)
+        cases += why[1]
+        if why[0]:
+            bad.append(f"block {seed:05X} ({len(insns)} instructions): {why[0]}")
     sys.path.remove(str(work))
     return bad, cases
+
+
+def differential(work, insns, code, cs, ip, fixups, loadseg, rng, plant_drop=False, stats=None):
+    """One straight-line block (`insns`: (offset, Insn), `code` its bytes as the x86
+    runs them at cs:ip) on both cores, four random states; returns (difference, cases)."""
+    from translator import flags as F, support          # noqa: E402
+    from translator.lower import Ctx, hx                 # noqa: E402
+    lives = F.seq_lives([i for _, i in insns])
+    lines, cold = ["case:"], []
+
+    def ctx_for(k):
+        o, i = insns[k]
+        return Ctx(cs=hx(cs), label=f"case_{k}",
+                   reloc=frozenset(p for p in range(i.size) if o + p in fixups))
+    for k, lw in enumerate(F.plan([i for _, i in insns], lives, set(), ctx_for)):
+        lines.append(f"case_{k}:")
+        lines.extend(lw.out)
+        cold += lw.cold
+        if stats is not None:
+            stats.update(lw.stats)
+    if plant_drop:      # the plant: the block's last store to guest memory dropped
+        stores = [k for k, x in enumerate(lines) if x.startswith("\t") and "," in x
+                  and "(" in x.split(",")[-1] and not any(
+                      t in x.split(",")[-1] for t in ("G_", "a6)", "sp)", "a7)"))]
+        if stores:
+            lines[stores[-1]] = "\tnop"
+    lines += ["case_end:", f"\tmove.l #{hx(insns[-1][1].ip + insns[-1][1].size)},d7", "\tjmp T_END"]
+    src = [support.equates()] + [f"{n}\tequ\t${a:x}" for n, a in STUB_AT.items()]
+    src += [f"rt_irq_pending\tequ\t${PENDING:x}", f"\torg\t${CODE:x}"] + lines + cold
+    src.append(support.HELPERS)
+    s = work / "tmp-case.s"
+    s.write_text("\n".join(src) + "\n")
+    r = subprocess.run([vasm(), "-quiet", "-m68020", "-Fbin", "-o", str(work / "tmp-case.bin"), str(s)],
+                       capture_output=True, text=True)
+    if r.returncode:
+        return f"vasm: {(r.stdout + r.stderr)[-500:]}", 0
+    image = (work / "tmp-case.bin").read_bytes()
+    cases = 0
+    for _ in range(4):
+        cases += 1
+        regs, flags = state(rng, loadseg)
+        bg = bytearray(rng.randrange(256) for _ in range(0x1000)) * (RAM // 0x1000)
+        bg[cs * 16 + ip:cs * 16 + ip + len(code)] = code      # guest RAM holds the code
+        bg = bytes(bg)
+        xerr, xout, xf, xmem = run_x86(bg, cs * 16 + ip, bytes(code), cs, ip, regs, flags)
+        merr, stop, mout, mf, mmem = run_68k(bg, image, regs, flags)
+        why = []
+        if xerr or merr or stop != ["T_END"]:
+            why.append(f"errors x86 {xerr} 68k {merr} stop {stop}")
+        why += [f"{r} {xout[r]:04x} vs {mout[r]:04x}" for r in xout if xout[r] != mout[r]]
+        why += [f"{f} {xf[f]} vs {mf[f]}" for f in xf if xf[f] != mf[f]]
+        if xmem != mmem:
+            d = [a for a in range(RAM) if xmem[a] != mmem[a]]
+            why.append(f"{len(d)} guest bytes differ, first {d[0]:05X}")
+        if why:
+            return "; ".join(why), cases
+    return "", cases
+
+
+# BP set to a constant and read by ALU instructions and a MOV (reglive.bp_consts: five reads
+# take the constant), changed by INC (the two reads after it take the register), then set again
+BP_CONST = bytes([0xBD, 0x00, 0x28,         # mov bp,2800h
+                  0x39, 0xE8,               # cmp ax,bp
+                  0x29, 0xE9,               # sub cx,bp
+                  0x89, 0xEA,               # mov dx,bp
+                  0x45,                     # inc bp
+                  0x01, 0xEB,               # add bx,bp
+                  0x31, 0xEE,               # xor si,bp
+                  0xBD, 0xFF, 0xFF,         # mov bp,0FFFFh
+                  0x21, 0xEF,               # and di,bp
+                  0x19, 0xE8])              # sbb ax,bp
+
+
+def bp_const_check(work: Path, plant: bool = False) -> list[str]:
+    """BP_CONST on both cores. The plant: a write to BP keeps the constant."""
+    sys.path.insert(0, str(work))
+    from collections import Counter
+    from translator import port, region             # noqa: E402
+    from translator.decode import decode            # noqa: E402
+    insns, off = [], 0
+    while off < len(BP_CONST):
+        i = decode(BP_CONST, off, off)
+        insns.append((off, i))
+        off += i.size
+    real = region.writes_bp
+    if plant:
+        region.writes_bp = lambda i: False
+    stats = Counter()
+    try:
+        why, cases = differential(work, insns, BP_CONST, port.LOADSEG + 0x10, 0, set(), port.LOADSEG,
+                                  random.Random(11), stats=stats)
+    finally:
+        region.writes_bp = real
+        sys.path.remove(str(work))
+    if plant:
+        return [] if why else ["plant: a BP write keeping BP's constant passed the differential"]
+    if why:
+        return [f"BP constant: {why}"]
+    if stats["BP constant read"] != 5:
+        return [f"BP constant: {stats['BP constant read']} reads of the constant, want 5"]
+    print(f"BP constant: 5 reads take BP's constant, {cases} cases on Unicorn x86-16 and 68020")
+    return []
 
 
 # guest-calls.csv: the name, where the x86 side starts (a far form's `push cs`), the return IP
@@ -679,6 +736,8 @@ def main(argv: list[str]) -> int:
             bad += planted
             bad += freshness(work)
             bad += callee_shared_check(work)
+            bad += bp_const_check(work)
+            bad += bp_const_check(work, plant=True)
         # the other side of every transitional variant, with the es-guard EMS model
         w = export(base, "other")
         (w / "annotations/guest-calls.csv").unlink()     # refused under es-guard (plant below)

@@ -131,6 +131,7 @@ class Ctx:
     x_in: bool = False                       # preceding instruction proved X = guest CF
     keep_x: bool = False                      # the next instruction takes CF from X (carry pair)
     dead_dx: bool = False                    # proved overwritten before read in this block
+    bp_const: int | None = None              # BP's value here, proved in this block (reglive.bp_consts)
     fuse: bool = False                        # try to leave `need`-free flags in the CCR
     reloc: frozenset = frozenset()            # byte positions of relocated segment words
     near: object = None                       # ip -> label | None (None: test exit)
@@ -636,6 +637,12 @@ class Lowering:
                 fn = self.bcd
             else:
                 raise LowerError(f"no lowering for {i}")
+        if self.c.bp_const is not None and (fn == self.alu or op == "mov") \
+                and len(i.operands) == 2 and isinstance(i.operands[1], Reg) \
+                and i.operands[1].name == "bp":
+            # BP holds a constant proved in this block: read it, not the mirror
+            self.i = i = dataclasses.replace(i, operands=(i.operands[0], Imm(self.c.bp_const, 16)))
+            self.stats["BP constant read"] += 1
         if op in ("add", "adc", "sub", "sbb", "cmp", "and", "or", "xor", "test") \
                 and isinstance(i.operands[-1], Imm) and i.width == 16 and i.size - 2 in self.c.reloc:
             # A segment constant compared or added (`cmp word [bp-0Ch],SEG`): the
