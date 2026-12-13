@@ -49,8 +49,9 @@ def dead_dx(insns, leaders, contexts):
 
 
 # Instructions that leave BP unchanged unless BP is their destination (region.writes_bp)
-# and that continue in the next instruction: no transfer, trap or runtime call.
-BP_KEEP = frozenset({'mov', 'add', 'adc', 'sub', 'sbb', 'and', 'or', 'xor', 'cmp',
+# and whose fall-through is the next instruction: no unconditional transfer, trap or
+# runtime call (a conditional jump's taken edge enters a block leader, which resets).
+BP_KEEP = frozenset({'jcc', 'jcxz', 'loop', 'loope', 'loopne', 'mov', 'add', 'adc', 'sub', 'sbb', 'and', 'or', 'xor', 'cmp',
     'test', 'inc', 'dec', 'neg', 'not', 'rol', 'ror', 'rcl', 'rcr', 'shl', 'shr', 'sar',
     'push', 'lea', 'cbw', 'cwd', 'xchg', 'les', 'lds', 'movs', 'stos', 'lods', 'cmps',
     'scas', 'clc', 'stc', 'cmc', 'cld', 'std', 'nop', 'mul', 'imul', 'pop'})
