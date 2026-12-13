@@ -46,6 +46,7 @@ SUPPORT = "support"
 POLLS = "poll-points.csv"
 HOLD = "irq-hold.csv"
 OUTLINE = "outline-sites.csv"
+DROPPED = "compute-dropped.csv"
 FOOTPRINT = "irq-footprint.csv"
 PROGRAM = "program"  # assembly root: equates, runtime xrefs, includes, dispatch table
 OUT = image.REPO / "build/gen"
@@ -308,6 +309,11 @@ def generate(out: Path, program: emit.Program | None = None) -> tuple[dict[str, 
     # hardware interrupts only there, so the host can replay them exactly
     (out / POLLS).write_text("module,offset,kind\n" + "".join(
         f"{m},0x{o:05x},{prog.sync[(m, o)]}\n" for m, o in sorted(prog.loop_heads)))
+    # the loop heads each compute row takes out of the sync set (a host lockstep
+    # defers the reference's interrupts there to the row's end)
+    (out / DROPPED).write_text("row_module,row_offset,module,offset\n" + "".join(
+        f"{r[0]},0x{r[1]:05x},{m},0x{o:05x}\n" for r, hs in sorted(prog.compute_dropped.items())
+        for m, o in sorted(hs)))
     # the sync instructions emitted under rt_irq_hold (irq.Proof.check_atomic)
     (out / HOLD).write_text("module,offset\n" + "".join(f"{m},0x{o:05x}\n" for m, o in sorted(prog.held)))
     # outline sites for the port's outline tool: jcc, its fall-through range, target,

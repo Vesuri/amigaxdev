@@ -493,6 +493,7 @@ class Program:
     ovls: list = []   # stub-managed overlays (the model's overlays); set in __init__
     hle: dict = {}   # (mod, first) -> ((mod, resume), service); set from hle.csv
     compute_resumes: dict = {}  # compute hook -> its resumes (returns, root loop heads); set in __init__
+    compute_dropped: dict = {}  # compute hook -> the loop heads it takes out of the sync set
 
     def __init__(self, units: dict[str, cfg.Unit] | None = None, components: bool = True,
                  diagnostic_hooks: dict[tuple[str, int], int] | None = None,
@@ -839,16 +840,32 @@ class Program:
         # also continue at a root loop head. A row with several dispatches on d7.
         # A row declared `sync` head keeps its entry, a loop head, in the sync set;
         # its poll runs before the hook, and in the sync image the native resumes
-        # there at each iteration.
+        # there at each iteration. A callee's loop head that code outside the row
+        # also reaches (a call or jump from a node outside the body) stays: those
+        # callers run the generated code and poll there. compute_dropped: the heads
+        # each row takes out of the sync set.
         self.compute_resumes: dict[tuple[str, int], list] = {}
+        self.compute_dropped: dict[tuple[str, int], frozenset] = {}
         self.compute_callee_nodes = {n: set().union(*(self.callee_body(c) for c in cs))
                                      for n, cs in self.compute_callees.items()}
+        preds: dict = {}
+        for m, ss in self.succ.items():
+            for x in ss:
+                if isinstance(x, tuple):
+                    preds.setdefault(x, set()).add(m)
+        for m, site in self.call_site.items():
+            preds.setdefault(site, set()).add(m)
         for n, row in self.compute_bodies.items():
             if n in self.compute_sync_head and n not in row.loops:
                 raise LowerError(f"hle.csv: {n[0]}+{n[1]:05X} sync head: the entry is no root loop head")
+            shared = self.callee_shared(n, row.body, preds)
+            dropped = set()
             for h in (row.body | self.compute_callee_nodes.get(n, set())) & loops:
-                if self.sync.get(h) == "loop" and not (h == n and n in self.compute_sync_head):
+                if self.sync.get(h) == "loop" and not (h == n and n in self.compute_sync_head) \
+                        and h not in shared:
                     del self.sync[h]
+                    dropped.add(h)
+            self.compute_dropped[n] = frozenset(dropped)
             for a in self.compute_syncs.get(n, set()) & row.body:
                 if self.sync.get(a) == "access":
                     del self.sync[a]    # hle.csv syncs: no delivery inside the row
@@ -1064,6 +1081,30 @@ class Program:
         sw, tr = self.indirect.get((mod, off), ([], []))
         self.entries.update(sw + tr)
         return list(sw) if sw else [UNKNOWN] + ([SMC] if not far and self.near_walks(mod, off) else [])
+
+    def callee_shared(self, n, body, preds: dict) -> set:
+        """A compute row's callee nodes that code outside the row also runs: the flow
+        within the body from each callee node entered from outside it (a call, jump or
+        return site whose predecessor is not in the body). The root's own nodes (its
+        flow from the hook and its re-entries, calls continuing at their sites) are the
+        native's and never count."""
+        def walk(starts, into_calls: bool) -> set:
+            seen, work = set(starts), list(starts)
+            while work:
+                m = work.pop()
+                nxt = list(self.succ.get(m, ())) if into_calls or m not in self.call_site else []
+                if m in self.call_site:
+                    nxt.append(self.call_site[m])
+                for x in nxt:
+                    if isinstance(x, tuple) and x in body and x not in seen:
+                        seen.add(x)
+                        work.append(x)
+            return seen
+        hooks = {n, *self.compute_entries.get(n, ())} & body
+        root = walk(hooks, False)
+        callee = body - root
+        entered = [e for e in callee if preds.get(e, set()) - body]
+        return walk(entered, True) & callee
 
     def callee_body(self, entry) -> set:
         """hle.csv computes: a callee computed in place, its flow from the entry to
