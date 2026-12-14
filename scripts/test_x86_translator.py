@@ -706,15 +706,15 @@ print(sorted(o for _, o in compute.callee_shared(fake, n, body, compute.predeces
 
 
 def callee_shared_check(work: Path) -> list[str]:
-    """A compute row's callee loop head stays a sync point when code outside the row also
-    calls that callee (compute.callee_shared, both lineages): a row calling a private loop (A) and
-    a shared one (B) shares only B's nodes."""
+    """compute.callee_shared (both lineages: compute-dropped.csv's `shared` column) finds a
+    compute row's callee nodes that code outside the row also calls: a row calling a private
+    loop (A) and a shared one (B) shares only B's nodes."""
     r = subprocess.run([sys.executable, "-c", CALLEE_SHARED], cwd=work, capture_output=True, text=True,
                        env={**os.environ, "X86TR_PORT": str(work)})
     want = "[32, 33, 34]"
     if r.returncode or r.stdout.strip() != want:
         return [f"callee_shared: {r.stdout.strip() or r.stderr.strip()[-300:]}, want {want}"]
-    print("compute callees: a callee also called from outside the row keeps its loop head")
+    print("compute callees: a callee also called from outside the row is marked shared")
     return []
 
 

@@ -356,6 +356,7 @@ class Program:
     hle: dict = {}   # (mod, first) -> ((mod, resume), service); set from hle.csv
     compute_resumes: dict = {}  # compute hook -> its resumes (returns, root loop heads); set in __init__
     compute_dropped: dict = {}  # compute hook -> the loop heads it takes out of the sync set
+    compute_shared: dict = {}   # compute hook -> those of them code outside the row also reaches
 
     def __init__(self, units: dict[str, cfg.Unit] | None = None, components: bool = True,
                  diagnostic_hooks: dict[tuple[str, int], int] | None = None,
@@ -567,20 +568,25 @@ class Program:
         # sync set (RC3: the references are recorded without them; the reference
         # cannot tell the entries the native declines). U8: every root return or endpoint is a resume; a native may
         # also continue at a root loop head. A row with several dispatches on d7.
-        # A callee's loop head that code outside the row also reaches stays: those
-        # callers run the generated code and poll there (compute.callee_shared).
-        # compute_dropped: the heads each row takes out of the sync set.
+        # A callee's loop head that code outside the row also reaches leaves the
+        # sync set too: the reference tracer counts every visit, the row's own
+        # included, which the native skips, so a kept head could not be replayed
+        # (host lockstep). Those outside callers lose their poll there;
+        # compute_shared names the heads (compute.callee_shared). compute_dropped:
+        # the heads each row takes out of the sync set.
         self.compute_resumes: dict[tuple[str, int], list] = {}
         self.compute_dropped: dict[tuple[str, int], frozenset] = {}
+        self.compute_shared: dict[tuple[str, int], frozenset] = {}
         preds = compute.predecessors(self)
         for n, row in self.compute_bodies.items():
             shared = compute.callee_shared(self, n, row.body, preds)
             dropped = set()
             for h in row.body & loops:
-                if self.sync.get(h) == "loop" and h not in shared:
+                if self.sync.get(h) == "loop":
                     del self.sync[h]
                     dropped.add(h)
             self.compute_dropped[n] = frozenset(dropped)
+            self.compute_shared[n] = frozenset(dropped & shared)
             for h in row.body:
                 if self.sync.get(h) == "row-access":
                     del self.sync[h]

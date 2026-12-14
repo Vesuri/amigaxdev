@@ -294,10 +294,15 @@ def generate(out: Path, program: emit.Program | None = None) -> tuple[dict[str, 
     POLL_SETS.mkdir(parents=True, exist_ok=True)
     (POLL_SETS / f"{fnv(polls):016x}.csv").write_bytes(polls)
     # the loop heads each compute row takes out of the sync set (a host lockstep
-    # defers the reference's interrupts there to the row's end)
-    (out / DROPPED).write_text("row_module,row_offset,module,offset\n" + "".join(
-        f"{r[0]},0x{r[1]:05x},{m},0x{o:05x}\n" for r, hs in sorted(prog.compute_dropped.items())
-        for m, o in sorted(hs)))
+    # defers the reference's interrupts there to the row's end); `shared`: code
+    # outside the row also reaches the head, and loses its poll there
+    (out / DROPPED).write_text("row_module,row_offset,module,offset,shared\n" + "".join(
+        f"{r[0]},0x{r[1]:05x},{m},0x{o:05x},{int((m, o) in prog.compute_shared.get(r, ()))}\n"
+        for r, hs in sorted(prog.compute_dropped.items()) for m, o in sorted(hs)))
+    shared = sum(len(hs) for hs in prog.compute_shared.values())
+    if shared:
+        print(f"compute rows: {shared} dropped loop heads also reached from outside their row "
+              f"(those callers do not poll there; {DROPPED} column shared)")
     # R27 sites for tools/outline_sites.py: jcc, its fall-through range, target,
     # the instruction after whose run the range goes
     (out / OUTLINE).write_text("label,first,last,target,ends,place,outlined\n" + "".join(

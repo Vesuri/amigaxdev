@@ -494,6 +494,7 @@ class Program:
     hle: dict = {}   # (mod, first) -> ((mod, resume), service); set from hle.csv
     compute_resumes: dict = {}  # compute hook -> its resumes (returns, root loop heads); set in __init__
     compute_dropped: dict = {}  # compute hook -> the loop heads it takes out of the sync set
+    compute_shared: dict = {}   # compute hook -> those of them code outside the row also reaches
 
     def __init__(self, units: dict[str, cfg.Unit] | None = None, components: bool = True,
                  diagnostic_hooks: dict[tuple[str, int], int] | None = None,
@@ -841,11 +842,15 @@ class Program:
         # A row declared `sync` head keeps its entry, a loop head, in the sync set;
         # its poll runs before the hook, and in the sync image the native resumes
         # there at each iteration. A callee's loop head that code outside the row
-        # also reaches (a call or jump from a node outside the body) stays: those
-        # callers run the generated code and poll there. compute_dropped: the heads
-        # each row takes out of the sync set.
+        # also reaches (a call or jump from a node outside the body) leaves the sync
+        # set too: the reference tracer counts every visit, the row's own included,
+        # which the native skips, so a kept head could not be replayed (host
+        # lockstep). Those outside callers lose their poll there; compute_shared
+        # names the heads (compute.callee_shared). compute_dropped: the heads each
+        # row takes out of the sync set.
         self.compute_resumes: dict[tuple[str, int], list] = {}
         self.compute_dropped: dict[tuple[str, int], frozenset] = {}
+        self.compute_shared: dict[tuple[str, int], frozenset] = {}
         self.compute_callee_nodes = {n: set().union(*(self.callee_body(c) for c in cs))
                                      for n, cs in self.compute_callees.items()}
         preds = compute.predecessors(self)
@@ -855,11 +860,11 @@ class Program:
             shared = compute.callee_shared(self, n, row.body, preds)
             dropped = set()
             for h in (row.body | self.compute_callee_nodes.get(n, set())) & loops:
-                if self.sync.get(h) == "loop" and not (h == n and n in self.compute_sync_head) \
-                        and h not in shared:
+                if self.sync.get(h) == "loop" and not (h == n and n in self.compute_sync_head):
                     del self.sync[h]
                     dropped.add(h)
             self.compute_dropped[n] = frozenset(dropped)
+            self.compute_shared[n] = frozenset(dropped & shared)
             for a in self.compute_syncs.get(n, set()) & row.body:
                 if self.sync.get(a) == "access":
                     del self.sync[a]    # hle.csv syncs: no delivery inside the row
