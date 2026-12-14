@@ -718,6 +718,76 @@ def callee_shared_check(work: Path) -> list[str]:
     return []
 
 
+UNIT_PADS = r"""
+import os, struct, subprocess, sys, tempfile
+from collections import Counter
+from pathlib import Path
+from translator import emit, gen    # lineage_b's, by the port's VARIANTS
+emit.UNITS = True
+A = emit.ALIGN
+# two module files with aligned labels, a third without: each file's pads land its labels on
+# their residues in its own section, and only its own pads move them. a1 (offset 2, wants 0)
+# needs a pad, which moves a2 off its residue (a second); b1 (offset 4, wants 0) needs none,
+# but taken after a1 with one shift across files it would get one; b2 (offset 6) needs one
+texts = {
+    "A.s": ["\tnop", A + "0 a1", "a1:\tnop", "\tnop", A + "2 a2", "a2:\tnop", "\trts"],
+    "B.s": ["\tnop", "\tnop", A + "0 b1", "b1:\tnop", A + "0 b2", "b2:\tnop", "\trts"],
+    "C.s": ["c0:\tnop", "\trts"],
+    "support.s": ["\trts"],
+    "program.s": ["\tsection\t.text,code", "\trts"],
+}
+files = ["A.s", "B.s", "C.s", "support.s"]
+gen.unit_heads(texts, files, {})
+gen.pad(texts, Counter())
+if os.environ.get("PLANT"):
+    for f in files:
+        texts[f] = [x for x in texts[f] if x != "\tcnop\t0,4"]
+want = {"A.s": {"a1": 0, "a2": 2}, "B.s": {"b1": 0, "b2": 0}}
+out = []
+with tempfile.TemporaryDirectory() as tmp:
+    for f in ("A.s", "B.s", "C.s"):
+        (Path(tmp) / f).write_text("\n".join(texts[f]) + "\n")
+        subprocess.run([gen.VASM, "-quiet", "-m68020", "-Felf", "-x", "-nowarn=62", "-o", "u.o", f],
+                       cwd=tmp, check=True)
+        e = (Path(tmp) / "u.o").read_bytes()
+        shoff, = struct.unpack(">I", e[32:36])
+        sz, n, stri = struct.unpack(">HHH", e[46:52])
+        secs = [struct.unpack(">10I", e[shoff + k * sz:shoff + k * sz + 40]) for k in range(n)]
+        st = secs[stri][4]
+        align = [s[8] for s in secs if e[st + s[0]:e.index(b"\0", st + s[0])].startswith(b".text")]
+        sym = gen.symbols(e)
+        bad = {l: sym[l] % 4 for l, r in want.get(f, {}).items() if sym[l] % 4 != r}
+        pads = sum(int(x.split("\t")[2]) for x in texts[f] if x.startswith("\tds.b\t"))
+        out.append(f"{f} align {align} pads {pads} {'off ' + repr(bad) if bad else 'ok'}")
+print("; ".join(out))
+"""
+
+
+def unit_pads_check(work: Path, plant: bool = False) -> list[str]:
+    """assembly_units (lineage_b gen.pad, unit_heads): with each file its own unit, the
+    alignment pads are sized file by file from offsets in the file's own section, and a file
+    with aligned labels gets a 4-aligned section (vasm's code sections are 2-aligned), so the
+    link keeps every residue. Two files with aligned labels and one without; planted, the
+    section alignment is dropped and the check must see it."""
+    lb = work.parent / f"{work.name}-lineage-b"     # the lineage's modules, nothing generated
+    if not lb.exists():
+        shutil.copytree(work, lb, ignore=shutil.ignore_patterns("__pycache__", "build"))
+        with open(lb / "port/__init__.py", "a") as f:
+            f.write('\nVARIANTS = {"lineage_b": ("cfg", "emit", "gen", "lower", "smc")}\n')
+    r = subprocess.run([sys.executable, "-c", UNIT_PADS], cwd=lb, capture_output=True, text=True,
+                       env={**os.environ, "X86TR_PORT": str(lb), **({"PLANT": "1"} if plant else {})})
+    want = "A.s align [4] pads 4 ok; B.s align [4] pads 2 ok; C.s align [2] pads 0 ok"
+    got = r.stdout.strip() or r.stderr.strip()[-400:]
+    if plant:
+        if r.returncode == 0 and got == want:
+            return ["plant: unit pads with the section alignment dropped passed"]
+        return []
+    if r.returncode or got != want:
+        return [f"unit pads: {got}, want {want}"]
+    print("unit pads: aligned labels on their residues file by file, their sections 4-aligned")
+    return []
+
+
 def main(argv: list[str]) -> int:
     keep = "--keep" in argv
     (ROOT / "tmp").mkdir(exist_ok=True)
@@ -747,6 +817,8 @@ def main(argv: list[str]) -> int:
             bad += callee_shared_check(work)
             bad += bp_const_check(work)
             bad += bp_const_check(work, plant=True)
+            bad += unit_pads_check(work)
+            bad += unit_pads_check(work, plant=True)
         # the other side of every transitional variant, with the es-guard EMS model
         w = export(base, "other")
         (w / "annotations/guest-calls.csv").unlink()     # refused under es-guard (plant below)
