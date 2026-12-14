@@ -728,10 +728,11 @@ A = emit.ALIGN
 # two module files with aligned labels, a third without: each file's pads land its labels on
 # their residues in its own section, and only its own pads move them. a1 (offset 2, wants 0)
 # needs a pad, which moves a2 off its residue (a second); b1 (offset 4, wants 0) needs none,
-# but taken after a1 with one shift across files it would get one; b2 (offset 6) needs one
+# but taken after a1 with one shift across files it would get one; b2 (offset 6) needs one.
+# B, assembled after A, imports a2: its undefined entry must not stand for a2's offset
 texts = {
     "A.s": ["\tnop", A + "0 a1", "a1:\tnop", "\tnop", A + "2 a2", "a2:\tnop", "\trts"],
-    "B.s": ["\tnop", "\tnop", A + "0 b1", "b1:\tnop", A + "0 b2", "b2:\tnop", "\trts"],
+    "B.s": ["\tnop", "\tnop", A + "0 b1", "b1:\tnop", A + "0 b2", "b2:\tnop", "\trts", "\tdc.l\ta2"],
     "C.s": ["c0:\tnop", "\trts"],
     "support.s": ["\trts"],
     "program.s": ["\tsection\t.text,code", "\trts"],
