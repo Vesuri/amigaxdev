@@ -84,6 +84,15 @@ def main():
             got = A.changes(base, new)[0].get('T.EXE', set())
             if offsets is not None and got != offsets:
                 sys.exit(f'FAIL: {what}: changed offsets {sorted(got)}, expected {sorted(offsets)}')
+        # a side table added (as a newer generator writes one): every check, unless ignored
+        side = tree(t / 'side')
+        (side / 'report.csv').write_text('a,b\n')
+        out = quiet(lambda: A.main([str(base), str(side), '--trace', f'hot={hot}']))
+        if 'contract: report.csv added' not in out or 'affected hot (contract' not in out:
+            sys.exit(f'FAIL: a side table added is not a contract change:\n{out}')
+        out = quiet(lambda: A.main([str(base), str(side), '--trace', f'hot={hot}', '--ignore', 'report.csv']))
+        if '0 contract-wide changes' not in out or 'clear hot' not in out:
+            sys.exit(f'FAIL: --ignore report.csv still affects:\n{out}')
         # record and plan: each check against the code it passed on, and its other inputs
         os.environ['AMIGA_LEDGER_DIR'] = str(t / 'results')
         rest = t / 'harness.py'
@@ -97,6 +106,12 @@ def main():
                 't-host-hot t-host-never']
         if [w for w in want if w not in out] or (t / 'blocks.txt').read_text() != 'T.EXE+00001\n':
             sys.exit(f'FAIL: plan after a stub change:\n{out}\nblocks {(t / "blocks.txt").read_text()!r}')
+        out = quiet(lambda: A.main(['plan', f'cold={cold}', '--gen', str(side), '--ignore', 'report.csv']))
+        if 'clear cold' not in out:
+            sys.exit(f'FAIL: plan with an ignored side table added:\n{out}')
+        out = quiet(lambda: A.main(['plan', f'cold={cold}', '--gen', str(side)]))
+        if 'run   cold (contract: report.csv added' not in out:
+            sys.exit(f'FAIL: plan with a side table added:\n{out}')
         rest.write_text('v2\n')
         out = quiet(lambda: A.main(['plan', f'cold={cold}', '--gen', str(base)]))
         if f'run   cold (inputs: {rest}' not in out:

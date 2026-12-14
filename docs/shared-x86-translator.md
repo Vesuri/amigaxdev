@@ -230,6 +230,11 @@ built for that from the start, and the new port uses them from its first generat
     executed a changed function, which the traces' executed bitmaps say;
   - a change to a contract (the ABI, an option's semantics, the decoder or the IR) widens the
     selection to everything that consumes it;
+  - a side table in the generated directory that none of a port's checks read (a report the
+    generator writes for a host lockstep the port does not run, such as
+    `compute-dropped.csv`) is named with `--ignore FILE` on `affected` and `affected plan`,
+    so that adding or changing it is no contract change for that port; a port whose check
+    reads the table does not ignore it;
   - this holds only for a check that reaches the translator through generated code it reads.
     A run that uses a second image (a diagnostic build of the same modules) reads it as a
     build product, generated before the run into its own directory and named with a second

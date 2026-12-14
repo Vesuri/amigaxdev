@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Which generated code changed, per guest instruction, and which checks must run again.
 
-    python3 -m amigaxdev.x86tr affected OLD NEW [--trace NAME=DIR]... [--list]
+    python3 -m amigaxdev.x86tr affected OLD NEW [--trace NAME=DIR]... [--list] [--ignore FILE]...
         compare two generated directories (build/gen)
     python3 -m amigaxdev.x86tr affected record NAME [--gen DIR]... [--rest PATH]...
         after check NAME passes: keep the generated code it passed on and the digests of its
         other inputs (the runtime, the harness, the Makefile, its reference trace, ...)
     python3 -m amigaxdev.x86tr affected plan NAME[=TRACE]... [--gen DIR]... [--make PREFIX]
-            [--blocks FILE] [--block-trace DIR]...
+            [--blocks FILE] [--block-trace DIR]... [--ignore FILE]...
         for each check: `run NAME (why)` or `clear NAME`; with --make, the goals PREFIX+NAME of
         the checks to run; with --blocks, the changed instructions any --block-trace (or any
         check's TRACE) executed, one `MODULE+OFFSET` a line, for a block differential
@@ -21,7 +21,10 @@ at the end, or a section split that moves, leaves the instructions around it unc
 branch across a moved split changes its own text). An instruction changed if its lines changed. A trace (a DOSBox-X trace directory
 with executed-MODULE.bin) is affected if it executed a changed instruction. A change anywhere
 else in the generated directory (support code, equates, the program file, side tables) is a
-contract change and affects every check.
+contract change and affects every check. --ignore FILE (a path relative to the generated
+directory, as a contract change prints it) leaves out a side table none of the port's checks
+read, such as a report the generator writes for a host lockstep the port does not run; a check
+that reads it must not be planned with it ignored.
 
 A check that runs more than one generated image of the same modules (the build's and a
 diagnostic one) names each directory with its own --gen, and the image is a build product
@@ -92,11 +95,11 @@ def snapshot(gen: Path) -> dict:
     return {'modules': mods, 'other': other}
 
 
-def compare(old: dict, new: dict) -> tuple[dict[str, set], list[str]]:
-    """(module -> changed offsets, contract-wide changes)."""
+def compare(old: dict, new: dict, ignore=()) -> tuple[dict[str, set], list[str]]:
+    """(module -> changed offsets, contract-wide changes); files in ignore are left out."""
     per_module: dict[str, set] = defaultdict(set)
     contract = []
-    for rel in sorted(set(old['other']) | set(new['other'])):
+    for rel in sorted((set(old['other']) | set(new['other'])) - set(ignore)):
         a, b = old['other'].get(rel), new['other'].get(rel)
         if a is None or b is None:
             contract.append(f'{rel} {"added" if a is None else "removed"}')
@@ -112,8 +115,8 @@ def compare(old: dict, new: dict) -> tuple[dict[str, set], list[str]]:
     return per_module, contract
 
 
-def changes(old: Path, new: Path) -> tuple[dict[str, set], list[str]]:
-    return compare(snapshot(old), snapshot(new))
+def changes(old: Path, new: Path, ignore=()) -> tuple[dict[str, set], list[str]]:
+    return compare(snapshot(old), snapshot(new), ignore)
 
 
 def executed(trace: Path, module: str) -> bytes:
@@ -161,13 +164,13 @@ def snapshots(rec: dict) -> list:
     return rec['gens'] if 'gens' in rec else [(rec['gen'], rec['snapshot'])]
 
 
-def compare_all(old: list, new: list) -> tuple[dict[str, set], list[str]]:
+def compare_all(old: list, new: list, ignore=()) -> tuple[dict[str, set], list[str]]:
     """compare() of each directory with the one in its place: changes united, contract
     changes by directory."""
     per_module: dict[str, set] = defaultdict(set)
     contract = [f'{len(old)} generated directories recorded, {len(new)} given'] if len(old) != len(new) else []
     for (_, a), (d, b) in zip(old, new):
-        pm, c = compare(a, b)
+        pm, c = compare(a, b, ignore)
         for m, o in pm.items():
             per_module[m] |= o
         contract += [f'{d}: {x}' for x in c] if len(new) > 1 else c
@@ -196,7 +199,7 @@ def record(name: str, gens, rest: list[str]) -> int:
 
 
 def plan(names: list[str], gens, make: str | None, blocks: Path | None,
-         block_traces: list[Path]) -> int:
+         block_traces: list[Path], ignore=()) -> int:
     gens = gen_dirs(gens)
     now = [(str(g), snapshot(g)) for g in gens]
     goals, block_set, traces = [], set(), list(block_traces)
@@ -212,7 +215,7 @@ def plan(names: list[str], gens, make: str | None, blocks: Path | None,
             continue
         with gzip.open(p, 'rt') as f:
             rec = json.load(f)
-        per_module, contract = compare_all(snapshots(rec), now)
+        per_module, contract = compare_all(snapshots(rec), now, ignore)
         for m, o in per_module.items():
             any_changed[m] |= o
         rest_now = rest_digests(list(rec['rest']))
@@ -260,16 +263,18 @@ def main(argv: list[str]) -> int:
         ap.add_argument('--make')
         ap.add_argument('--blocks', type=Path)
         ap.add_argument('--block-trace', type=Path, action='append', default=[])
+        ap.add_argument('--ignore', action='append', default=[])
         a = ap.parse_args(argv[1:])
-        return plan(a.names, a.gen or [Path('build/gen')], a.make, a.blocks, a.block_trace)
+        return plan(a.names, a.gen or [Path('build/gen')], a.make, a.blocks, a.block_trace, a.ignore)
     ap = argparse.ArgumentParser(prog='python3 -m amigaxdev.x86tr affected', description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('old', type=Path)
     ap.add_argument('new', type=Path)
     ap.add_argument('--trace', action='append', default=[], help='NAME=DIR')
     ap.add_argument('--list', action='store_true', help='print every changed offset')
+    ap.add_argument('--ignore', action='append', default=[], help='a side table no check reads')
     a = ap.parse_args(argv)
-    per_module, contract = changes(a.old, a.new)
+    per_module, contract = changes(a.old, a.new, a.ignore)
     total = sum(len(v) for v in per_module.values())
     print(f'{total} changed instructions in {sum(1 for v in per_module.values() if v)} modules; '
           f'{len(contract)} contract-wide changes')
