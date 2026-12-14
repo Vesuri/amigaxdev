@@ -12,3 +12,11 @@
  	if(block) {
  		lseek(file, offset, SEEK_SET);
  		if(read(file, block, size) == size) {
+@@ -701,6 +701,7 @@
+ 		if(flags & F_VERBOSE)
+ 			printf("\t0x%08x: %s\n", (int)s.value, name2);
+ 		lsize = (strlen(name2) + 4) / 4;
++		memset(name2 + strlen(name2), 0, lsize * 4 - strlen(name2));
+ 		wlong(hunk_fd, lsize);
+ 		err = write(hunk_fd, name2, lsize * 4);
+ 		if(err < 0)
