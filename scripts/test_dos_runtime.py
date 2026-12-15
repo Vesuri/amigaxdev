@@ -335,6 +335,8 @@ PLANTS = [
     ("audio/fm_paula.c", "opl[0x20 + oc] == opl[0x20 + od] && opl[0x60 + oc] == opl[0x60 + od] &&",
      "opl[0x20 + oc] == opl[0x20 + od] &&", "fmoctave"),
     ("audio/fm_paula.c", "#define MELODY 32\n", "#define MELODY 0\n", "fmselect"),
+    ("audio/fm_paula.c", " || (c == top && (fm_layers[c] & started & ~newm))", "", "fmselect"),
+    ("audio/fm_paula.c", "(fm_layers[c] & started & ~newm))", "(fm_layers[c] & started))", "fmselect"),
     ("audio/fm_paula.c", "#define HIT_FIELDS 3\n", "#define HIT_FIELDS 0\n", "fmhits"),
     ("audio/fm_paula.c", "#define HIT_FIELDS 3\n", "#define HIT_FIELDS 9\n", "fmhits"),
     ("audio/fm_paula.c", " && !(hit_bumped >> c & 1)) score[c] += LATE;", ") score[c] += LATE;", "fmhits"),

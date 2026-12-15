@@ -640,10 +640,14 @@ re-inserts the system copper list after every `WaitTOF`.
   - rank beyond level, in units of the level's 6 dB: keep the melody (the highest-pitched keyed
     note within 24 dB of the loudest, noise aside) 6 dB ahead, but only to keep its voice or to
     start on time; hold a note that missed its start 6 dB back from taking a voice later; give a
-    note keyed in the last four fields 6 dB to keep its voice. By level alone a melody lost its
-    voice to a louder bass note after note, notes cut by a drum came back fields later, and new
-    notes started late and in pieces: heard as wrong notes, where a note that never sounds goes
-    unnoticed in a dense arrangement;
+    note keyed in the last four fields 6 dB to keep its voice, and the melody keyed in the last
+    two fields as much to take one. By level alone a melody lost its voice to a louder bass note
+    after note, notes cut by a drum came back fields later, and new notes started late and in
+    pieces: heard as wrong notes, where a note that never sounds goes unnoticed in a dense
+    arrangement. A driver writes its channels over several milliseconds, so a field read can
+    split one update and leave a note keyed at another pitch: one melody note, read at its
+    key-on at a transient high pitch, was quiet under key scaling and lost to the notes keyed
+    with it, which then held their voices as fresh;
   - a noise hit (a drum or cymbal: FM, feedback 6-7, its modulator loud), the loudest if several,
     takes a voice before any other note for the three fields after its key-on, beside the
     melody's; the note it displaces may come back without the late penalty. By level a snare

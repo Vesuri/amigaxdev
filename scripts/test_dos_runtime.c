@@ -1554,7 +1554,8 @@ static void test_fmhits(void)
 /* audio/fm_paula.c's selection beyond level: the melody (the highest keyed note) keeps its voice
  * against a note 5 dB louder; a note that lost its voice and is no longer new does not come back
  * 7.5 dB louder than playing ones, nor with the melody's bonus, only 12 dB louder; a note keyed a
- * field before keeps its voice against a new one 5 dB louder; one instrument's sub-bass notes
+ * field before keeps its voice against a new one 5 dB louder; the melody quiet in its key-on's
+ * field takes a voice the next field from fresh notes as loud; one instrument's sub-bass notes
  * (under 60 Hz) take one voice, the newest key-on's, its notes at 80 and 100 Hz two; of layers
  * keyed together the one loudest once the attacks end leads; a note's attack is judged half a
  * field on, a moderate attack voiced in its key-on's field. */
@@ -1608,6 +1609,22 @@ static void test_fmselect(void)
     fm_note(opl, keyon, 4, 0x48, 0x09);         /* a field on, 5 dB louder */
     fm_field(opl, keyon, 0, voice);
     CHECK(fm_voiced(voice, 3) >= 0 && fm_voiced(voice, 4) < 0);
+
+    /* the melody quiet in its key-on's field (a driver's update split by the field read) voiced
+     * the next field against fresh notes as loud */
+    FRESH_START();
+    fm_note(opl, keyon, 0, 0x50, 0x00);
+    fm_note(opl, keyon, 1, 0x60, 0x00);
+    fm_note(opl, keyon, 2, 0x70, 0x00);
+    fm_note(opl, keyon, 3, 0x80, 0x00);
+    fm_note(opl, keyon, 4, 0xc0, 0x0c);         /* the highest, 9 dB under them: not voiced */
+    fm_field(opl, keyon, 0, voice);
+    CHECK(fm_voiced(voice, 4) < 0);
+    opl[0x43 + 9] = 0x00;                       /* a field on, as loud as them */
+    fm_field(opl, keyon, 0, voice);
+    CHECK(fm_voiced(voice, 4) >= 0);
+    for (int f = 0; f < 4; ++f) fm_field(opl, keyon, 0, voice);
+    CHECK(fm_voiced(voice, 4) >= 0);
 
     /* sub-bass: one voice, the newest note's */
     FRESH_START();
@@ -1664,7 +1681,7 @@ static void test_fmselect(void)
         CHECK(best < 0.9 * total);
     }
 #undef FRESH_START
-    puts("fmselect: the melody kept against a note 5 dB louder; a note no longer new not late unless 12 dB louder; a fresh note kept; sub-bass one voice, the newest's, 80 and 100 Hz two; layers led by the loudest past the attacks; an attack judged half a field on");
+    puts("fmselect: the melody kept against a note 5 dB louder; a note no longer new not late unless 12 dB louder; a fresh note kept; the melody quiet at its key-on voiced the next field; sub-bass one voice, the newest's, 80 and 100 Hz two; layers led by the loudest past the attacks; an attack judged half a field on");
 }
 
 /* Energy of loop bin k (cycles a loop). */
