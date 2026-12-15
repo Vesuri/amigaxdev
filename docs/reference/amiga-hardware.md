@@ -644,6 +644,11 @@ re-inserts the system copper list after every `WaitTOF`.
     voice to a louder bass note after note, notes cut by a drum came back fields later, and new
     notes started late and in pieces: heard as wrong notes, where a note that never sounds goes
     unnoticed in a dense arrangement;
+  - a noise hit (a drum or cymbal: FM, feedback 6-7, its modulator loud), the loudest if several,
+    takes a voice before any other note for the three fields after its key-on, beside the
+    melody's; the note it displaces may come back without the late penalty. By level a snare
+    played on some beats and not others, which sounded like a fault; every hit briefly is the
+    drum part, where none would be a quieter arrangement;
   - one instrument's sub-bass notes (its lower operator under 60 Hz) take one voice between
     them, the newest key-on's: sub-bass booms struck in a row took every voice from the music;
   - an octave doubling (one instrument keyed on two channels an octave or two apart in one

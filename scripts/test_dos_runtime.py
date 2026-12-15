@@ -165,7 +165,7 @@ CC = os.environ.get("CC", "cc")
 CFLAGS = ["-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror"]
 JOBS = max(1, int(os.environ.get("AMIGA_JOBS") or (os.cpu_count() or 2) // 2))
 TESTS = ("exec", "pit", "irq0", "kbc", "gameport", "opl", "dac", "chained", "frame", "files",
-         "memory", "int20", "fmfx", "filebuf", "palrows", "fmloops", "fmvoices", "fmfeedback", "fmlooplen", "fmselect", "fmoctave", "fmpeak", "fmdrums", "fmdrumkit", "fmsteps", "fmkeep", "fmlfo", "fmlayers", "fmnorhythm", "paulaout", "cursor", "guestcall", "biostick")
+         "memory", "int20", "fmfx", "filebuf", "palrows", "fmloops", "fmvoices", "fmfeedback", "fmlooplen", "fmselect", "fmhits", "fmoctave", "fmpeak", "fmdrums", "fmdrumkit", "fmsteps", "fmkeep", "fmlfo", "fmlayers", "fmnorhythm", "paulaout", "cursor", "guestcall", "biostick")
 # Run in a second build, the example with the EGA version's options (EGA below).
 TESTS_EGA = ("ega", "egamouse", "patch")
 # Run in a third build, the example with the DSP's base model (DSP below).
@@ -335,6 +335,10 @@ PLANTS = [
     ("audio/fm_paula.c", "opl[0x20 + oc] == opl[0x20 + od] && opl[0x60 + oc] == opl[0x60 + od] &&",
      "opl[0x20 + oc] == opl[0x20 + od] &&", "fmoctave"),
     ("audio/fm_paula.c", "#define MELODY 32\n", "#define MELODY 0\n", "fmselect"),
+    ("audio/fm_paula.c", "#define HIT_FIELDS 3\n", "#define HIT_FIELDS 0\n", "fmhits"),
+    ("audio/fm_paula.c", "#define HIT_FIELDS 3\n", "#define HIT_FIELDS 9\n", "fmhits"),
+    ("audio/fm_paula.c", " && !(hit_bumped >> c & 1)) score[c] += LATE;", ") score[c] += LATE;", "fmhits"),
+    ("audio/fm_paula.c", "(hit < 0 || att[c] < att[(uint8_t)hit])", "(hit < 0 || att[c] > att[(uint8_t)hit])", "fmhits"),
     ("audio/fm_paula.c", "                if (b0 & 0x20) keyed |= (uint16_t)(1u << c);\n", "", "fmselect"),
     ("audio/fm_paula.c", "pitch[c] = (uint32_t)(uint16_t)(fn * (mc < mm ? mc : mm)) << blk;", "pitch[c] = (uint32_t)(uint16_t)(fn * (mc < mm ? mc : mm));", "fmselect"),
     ("audio/fm_paula.c", "                    oct_live |= (uint16_t)(1u << c);\n", "", "fmoctave"),

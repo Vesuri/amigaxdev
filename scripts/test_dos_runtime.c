@@ -1497,6 +1497,60 @@ static int fm_voices_on(const struct fm_voice *voice)
     return n;
 }
 
+/* audio/fm_paula.c's noise hits: a noise note (feedback 7, its modulator loud) keyed in the last
+ * HIT_FIELDS fields takes a voice before louder notes, the melody kept; past them and a fresh
+ * note's fields a quieter hit competes by level, and the note it displaced comes back (not
+ * late); of two hits struck together only the louder goes first. */
+static void fm_hit(uint8_t *opl, uint8_t *keyon, int c, uint8_t fnum, uint8_t tl)
+{
+    static const uint8_t op[9] = {0, 1, 2, 8, 9, 10, 16, 17, 18};
+    fm_note(opl, keyon, c, fnum, tl);
+    opl[0x40 + op[c]] = 0x00;                   /* the modulator at full level */
+    opl[0xc0 + c] = 0x0e;                       /* feedback 7, FM */
+}
+
+static void test_fmhits(void)
+{
+    static uint8_t opl[256], keyon[FM_KEYS];
+    struct fm_voice voice[FM_VOICES];
+    int d = -1;
+    memset(opl, 0, sizeof opl);
+    memset(keyon, 0, sizeof keyon);
+    fm_init(calloc(1, FM_POOL_BYTES), FM_POOL_BYTES);
+    fm_note(opl, keyon, 0, 0xc0, 0x00);         /* the melody */
+    fm_note(opl, keyon, 1, 0x50, 0x00);
+    fm_note(opl, keyon, 2, 0x60, 0x00);
+    fm_note(opl, keyon, 3, 0x70, 0x00);
+    for (int f = 0; f < 6; ++f) fm_field(opl, keyon, 0, voice);
+    CHECK_EQ(fm_voices_on(voice), 4);
+    fm_hit(opl, keyon, 4, 0x80, 0x08);          /* 6 dB under the notes */
+    for (int f = 0; f < 3; ++f) {
+        fm_field(opl, keyon, 0, voice);
+        CHECK(fm_voiced(voice, 4) >= 0 && fm_voiced(voice, 0) >= 0);
+    }
+    for (int c = 1; c < 4; ++c) if (fm_voiced(voice, c) < 0) d = c;
+    CHECK(d > 0);
+    fm_field(opl, keyon, 0, voice);             /* then a fresh note's two fields (FRESH_FIELDS) */
+    fm_field(opl, keyon, 0, voice);
+    CHECK(fm_voiced(voice, 4) >= 0);
+    fm_field(opl, keyon, 0, voice);             /* past them: the displaced note back */
+    CHECK(fm_voiced(voice, 4) < 0 && fm_voiced(voice, d) >= 0);
+
+    memset(opl, 0, sizeof opl);
+    memset(keyon, 0, sizeof keyon);
+    fm_init(calloc(1, FM_POOL_BYTES), FM_POOL_BYTES);
+    fm_note(opl, keyon, 0, 0xc0, 0x00);
+    fm_note(opl, keyon, 1, 0x50, 0x00);
+    fm_note(opl, keyon, 2, 0x60, 0x00);
+    fm_note(opl, keyon, 3, 0x70, 0x00);
+    for (int f = 0; f < 6; ++f) fm_field(opl, keyon, 0, voice);
+    fm_hit(opl, keyon, 4, 0x80, 0x08);          /* two hits at once (not one note's layers): the louder first */
+    fm_hit(opl, keyon, 5, 0xa0, 0x0c);
+    fm_field(opl, keyon, 0, voice);
+    CHECK(fm_voiced(voice, 4) >= 0 && fm_voiced(voice, 5) < 0 && fm_voiced(voice, 0) >= 0);
+    puts("fmhits: a noise hit 6 dB under four notes voiced for its three fields and two fresh, the melody kept, then the note it displaced back; of two hits the louder first");
+}
+
 /* audio/fm_paula.c's selection beyond level: the melody (the highest keyed note) keeps its voice
  * against a note 5 dB louder; a note that lost its voice and is no longer new does not come back
  * 7.5 dB louder than playing ones, nor with the melody's bonus, only 12 dB louder; a note keyed a
@@ -3314,7 +3368,7 @@ static const struct { const char *name; void (*run)(void); } tests[] = {
     {"gameport", test_gameport}, {"opl", test_opl}, {"dac", test_dac},
     {"chained", test_chained}, {"frame", test_frame}, {"files", test_files}, {"memory", test_memory},
     {"int20", test_int20}, {"fmfx", test_fmfx}, {"filebuf", test_filebuf}, {"palrows", test_palrows},
-    {"fmloops", test_fmloops}, {"fmvoices", test_fmvoices}, {"fmfeedback", test_fmfeedback}, {"fmlooplen", test_fmlooplen}, {"fmselect", test_fmselect}, {"fmoctave", test_fmoctave}, {"fmpeak", test_fmpeak}, {"fmdrums", test_fmdrums}, {"fmdrumkit", test_fmdrumkit}, {"fmsteps", test_fmsteps}, {"fmkeep", test_fmkeep}, {"fmlfo", test_fmlfo}, {"fmlayers", test_fmlayers}, {"fmnorhythm", test_fmnorhythm}, {"paulaout", test_paulaout}, {"cursor", test_cursor},
+    {"fmloops", test_fmloops}, {"fmvoices", test_fmvoices}, {"fmfeedback", test_fmfeedback}, {"fmlooplen", test_fmlooplen}, {"fmselect", test_fmselect}, {"fmhits", test_fmhits}, {"fmoctave", test_fmoctave}, {"fmpeak", test_fmpeak}, {"fmdrums", test_fmdrums}, {"fmdrumkit", test_fmdrumkit}, {"fmsteps", test_fmsteps}, {"fmkeep", test_fmkeep}, {"fmlfo", test_fmlfo}, {"fmlayers", test_fmlayers}, {"fmnorhythm", test_fmnorhythm}, {"paulaout", test_paulaout}, {"cursor", test_cursor},
 #if !RT_EMS_GUARDS && !RT_EMS_MERGED_ALIASES
     {"guestcall", test_guestcall},
 #endif
