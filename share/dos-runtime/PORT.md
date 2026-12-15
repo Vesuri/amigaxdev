@@ -94,7 +94,7 @@ Each is 0 or 1; an option at 0 compiles to nothing.
 | `RT_DOS_FREE_MEM` | AH=49h: the block at ES freed, as DOSBox-X (no merge; AH=48h merges free neighbours); error 9 without a valid MCB | unsupported |
 | `RT_DOS_EMM_DEVICE` | *needs RT_EMS*: EMMXXXX0 opens as a file (open, IOCTL 4400h/4407h, close) | a plain file name |
 | `RT_DEV_KBC` | the keyboard controller at 60h/64h: the latched byte, the LED command (EDh and its byte, each answered FAh) | 60h/64h stop |
-| `RT_IRQ1_GUEST` | *needs RT_DEV_KBC*: IRQ 1 to the program's own INT 09h, the event's byte latched in 60h first | the BIOS INT 09h takes every key |
+| `RT_IRQ1_GUEST` | *needs RT_DEV_KBC*: IRQ 1 to the program's own INT 09h, the event's byte latched in 60h first; a key waits while 60h holds an unread byte (the LED command's FAh), as the 8042 takes the keyboard's next byte only after the read | the BIOS INT 09h takes every key |
 | `RT_DEV_PORT61` | port 61h: the acknowledge pulse (bit 7), bits 4-5 as written, bit 5 read set; the speaker bits (0, 1) stop | 61h stops |
 | `RT_DEV_SLAVE_PIC` | the slave PIC's mask at A1h, a change stops | A1h stops |
 | `RT_PIT_LATCHES` | PIT counter latches (control word access 0) and the reads of a latched count | a latch command stops |

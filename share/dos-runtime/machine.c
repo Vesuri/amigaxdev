@@ -926,6 +926,14 @@ uint32_t rt_irq_c(uint32_t d6, uint32_t ip)
     }
 #endif
     while (G_IF && !rt_irq0_running && IRQ_POSTED()) {
+#if RT_IRQ1_GUEST
+        /* a key for the program's INT 09h waits, with what was posted after it, while 60h
+         * holds an unread byte (rt_kbc_full): delivered at a poll after the read */
+        if (irq_head != rt_irq_tail && (rt_irq_ring[irq_head % RT_IRQ_RING] & 0x7f) == 9 &&
+                guest_vector(0x09) && rt_kbc_full()) {
+            break;
+        }
+#endif
 #if RT_DSP_CARD
         uint8_t irq = 0x0f;         /* IRQ 7 after the ring (runtime.h) */
         if (irq_head != rt_irq_tail) {
@@ -1184,15 +1192,17 @@ void rt_irq7_enter(void)
  * the platform's tick runs it as IRQ0's handler is (rt_irq1_interrupt), one
  * keyboard event per interrupt in the controller's output (rt_keyboard_latch,
  * as the sync builds' poll delivery), when IRQ0 could run with nothing posted
- * before it (the order kept) and the PIC leaves IRQ 1 unmasked; else the event
- * waits for the next tick. The handler must be in the translator's
+ * before it (the order kept), the PIC leaves IRQ 1 unmasked and 60h holds no
+ * unread byte (ports.c rt_kbc_full: the LED command's FAh answer); else the
+ * event waits for the next tick. The handler must be in the translator's
  * interrupt-footprint proof. */
 RT_ALIGNED volatile uint32_t rt_irq1_runs;
 
 int rt_irq1_ready(void)
 {
     return rt_key_pending() && guest_vector(0x09) && !rt_pic_masked(1) && G_IF && !rt_irq0_running &&
-           !rt_irq_mask && !rt_opl_pair && !IRQ_HOLD && irq_head == rt_irq_tail && !BENCH_RUNS;
+           !rt_irq_mask && !rt_opl_pair && !IRQ_HOLD && irq_head == rt_irq_tail && !BENCH_RUNS &&
+           !rt_kbc_full();
 }
 
 void rt_irq1_enter(void)

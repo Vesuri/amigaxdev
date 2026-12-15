@@ -677,6 +677,16 @@ void rt_kbc_latch(uint8_t v)
     kbc_full = 1;
 }
 
+#if RT_IRQ1_GUEST
+/* A byte waiting in 60h: IRQ 1 waits for its read (machine.c rt_irq1_ready, rt_irq_c), as
+ * the 8042 takes the keyboard's next byte only once 60h is read. The LED command's FAh
+ * answer is such a byte: a key in the game's LED update was latched over it and stopped. */
+int rt_kbc_full(void)
+{
+    return kbc_full;
+}
+#endif
+
 static void kbc_out(uint8_t v)
 {
     if (kbc_full) {

@@ -454,6 +454,7 @@ void rt_keyboard_drain(void);
  * event's byte latched in the keyboard controller first (ports.c) */
 void rt_keyboard_latch(uint16_t cs, uint16_t ip);
 void rt_kbc_latch(uint8_t v);
+int rt_kbc_full(void);
 /* The BIOS INT 09h's call of a guest INT 15h keyboard intercept (machine.c, rt_entry.s
  * rt_key_hook): the interrupted CS:IP and the scan code in, AL and CF out; the handler runs
  * as a hardware interrupt's (rt_irq0_running). */

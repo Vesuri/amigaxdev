@@ -530,6 +530,27 @@ static void test_kbc(void)
     CHECK_EQ(in8(0x61), 0x20);
     out8(0x61, 0xb0);
     STOPS(out8(0x61, 0x01));
+#if RT_IRQ1_GUEST
+    /* A key waits while 60h holds the LED command's unread FAh (the 8042 takes the keyboard's
+     * next byte only after the read): production IRQ 1 not ready, a posted IRQ 1 left posted,
+     * each delivered after the read. */
+    G_IF = 1;
+    out8(0x60, 0xed);
+    rt_key_ring[rt_key_tail % RT_KEY_RING] = 0x3a;
+    ++rt_key_tail;
+    CHECK(!rt_irq1_ready());
+    CHECK_EQ(in8(0x60), 0xfa);
+    CHECK(rt_irq1_ready());
+    out8(0x60, 0x02);                           /* the LED byte: FAh again, unread */
+    rt_irq_post(9);
+    RT_RAISE_IRQ();
+    CHECK_EQ(rt_irq_c((uint32_t)LOAD << 16, 0x0200), 0);
+    CHECK_EQ(rt_key_pending(), 1);
+    CHECK_EQ(in8(0x60), 0xfa);
+    CHECK_EQ(rt_irq_c((uint32_t)LOAD << 16, 0x0200), (uint32_t)LOAD << 16 | 0x0200);
+    CHECK_EQ(in8(0x60), 0x3a);
+    CHECK_EQ(rt_key_pending(), 0);
+#endif
     /* LED update: EDh and the LED byte, each answered FAh. */
     out8(0x60, 0xed);
     CHECK_EQ(in8(0x64), 0x1d);
@@ -543,7 +564,7 @@ static void test_kbc(void)
     out8(0x60, 0xed);
     CHECK_EQ(in8(0x60), 0xfa);
     STOPS(out8(0x60, 0x08));
-    puts("kbc: IRQ 1's byte in 60h, the 61h acknowledge, the LED command answered");
+    puts("kbc: IRQ 1's byte in 60h, the 61h acknowledge, a key waiting for the LED answer's read, the LED command answered");
 }
 
 /* The gameport: a read count per axis after the trigger (IF clear: the counts alone); IF

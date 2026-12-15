@@ -17,7 +17,7 @@ MAIN below). Each test runs in its own process in an empty game directory:
 - pit: channel 0 reprogrammed, the counter latch of channels 0 and 2 read low then high;
 - irq0: the game's IRQ0 handler, the tick ring counted through a long service, the BIOS tick
   advanced only by the handler's chain (INT 1Ah reads it), the BIOS's own vector;
-- kbc: IRQ 1's byte for the game's INT 09h, the 61h acknowledge, the LED command;
+- kbc: IRQ 1's byte for the game's INT 09h, the 61h acknowledge, a key waiting for the LED answer's read, the LED command;
 - gameport: the read counts with IF clear; with IF set the reads numbered and a tick
   delivered at a given read, which drops the sample;
 - opl: the OPL2 status and timers at 388h/389h;
@@ -202,6 +202,8 @@ PLANTS = [
     ("ports.c", "        kbc_led = 0;\n    } else if (v == 0xed)", "        kbc_led = 1;\n    } else if (v == 0xed)",
      "kbc"),
     ("ports.c", "return (uint8_t)((port61 & 0x0f) | 0x20);", "return (uint8_t)(port61 & 0x0f);", "kbc"),
+    ("machine.c", " && !BENCH_RUNS &&\n           !rt_kbc_full();", " && !BENCH_RUNS;", "kbc"),
+    ("machine.c", "                guest_vector(0x09) && rt_kbc_full()) {\n            break;", "                guest_vector(0x09) && rt_kbc_full() && 0) {\n            break;", "kbc"),
     ("ports.c", "if (++rt_joystick_reads == rt_joystick_tick_read)",
      "if (rt_joystick_reads++ == rt_joystick_tick_read)", "gameport"),
     ("ports.c", "(joystick_reads <= joystick_latch[0])", "(joystick_reads < joystick_latch[0])", "gameport"),
