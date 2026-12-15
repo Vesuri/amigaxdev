@@ -1431,8 +1431,15 @@ static void test_fmfeedback(void)
         CHECK(v >= 0);
         CHECK_EQ(voice[v].bytes, bytes);
         if (fbs[f][2] && !noise) {
+            /* period 143: two chip samples a loop sample (RATE8_MAX), as loud as at 126 */
+            long e0 = 0, e1 = 0;
             CHECK(fm_renders > renders);
             CHECK(memcmp(first, voice[v].loop, sizeof first) != 0);
+            for (int n = 0; n < bytes; ++n) {
+                e0 += first[n] * first[n];
+                e1 += voice[v].loop[n] * voice[v].loop[n];
+            }
+            CHECK(e1 * 2 > e0 && e0 * 2 > e1);
         } else {
             CHECK_EQ(fm_renders, renders);
             CHECK(voice[v].loop == loop);
@@ -1473,7 +1480,7 @@ static void test_fmfeedback(void)
         CHECK(fabs(kmax - want) <= 1);
         CHECK(best > 0.2 * total);
     }
-    puts("fmfeedback: a feedback loop with a loud modulator follows the chip's rate; feedback 4 with a 9 dB softer one, feedback 3, and no feedback, a new period; a short loop's feedback 3 with its modulator 27 dB down too, feedback 7 not; feedback 7 loud, 32 unlike periods (100 ms), at a new pitch too; an additive noise loop's carrier at multiple 15 at its pitch");
+    puts("fmfeedback: a feedback loop with a loud modulator follows the chip's rate; feedback 4 with a 9 dB softer one, feedback 3, and no feedback, a new period; a short loop's feedback 3 with its modulator 27 dB down too, feedback 7 not; feedback 7 loud, 32 unlike periods (100 ms), at a new pitch too; a chip-rate loop two chip samples a sample as loud as at less; an additive noise loop's carrier at multiple 15 at its pitch");
 }
 
 /* Channel c's pitch: F-number fnum (10 bits) and block, keyed on. */

@@ -242,6 +242,7 @@ FM_ALIGNED static struct memo memo[FM_VOICES];
 #define OCT_RELQ 16                 /* the pair's level difference, 3 dB steps */
 FM_ALIGNED static int8_t oct_with[9];       /* a pair's lower: its upper, else -1 */
 static uint8_t oct_r[9];                    /* log2 of the pair's ratio, 1 or 2 */
+static uint16_t oct_live;                   /* the channels with oct_with set */
 FM_ALIGNED static uint16_t oct_att[9][2], oct_opatt_hi[9][2];  /* this field's: the lower's and upper's, the upper's operators' */
 /* render's composite, set before its loop_for: the lower's and upper's keys, the upper's level
  * under the lower's (negative: the lower's under the upper's), the ratio */
@@ -565,6 +566,23 @@ static inline __attribute__((always_inline)) void render_chip_rate(int8_t *dst, 
      * constant divisor */
     q = steps / bytes;
     r = steps % bytes;
+    if (!r && q == 1) {         /* a chip sample a loop sample (a capped rate's): no mean */
+        for (i = 0; i < bytes; ++i) {
+            CHIP_STEP;
+            *dst++ = (int8_t)((int32_t)c >> FM_LEVEL_SHIFT);
+        }
+        return;
+    }
+    if (!r && q == 2) {         /* two (RATE8_MAX's) */
+        for (i = 0; i < bytes; ++i) {
+            CHIP_STEP;
+            sum = c;
+            CHIP_STEP;
+            sum += c;
+            *dst++ = (int8_t)((sum / 2) >> FM_LEVEL_SHIFT);
+        }
+        return;
+    }
     for (i = 0, k = 0; i < bytes; ++i) {
         n = (uint16_t)q;
         if ((k += r) >= bytes) {
@@ -926,6 +944,7 @@ void fm_init(int8_t *p, uint32_t bytes)
     for (i = 0; i < FM_KEYS; ++i) last_keyon[i] = 0;
     for (i = 0; i < 9; ++i) keyage[i] = 0;
     for (i = 0; i < 9; ++i) oct_with[i] = -1;
+    oct_live = 0;
     drum.mask = drum.fields = drum.hit = 0;
     kit_n = 0;
     fm_drum_misses = 0;
@@ -1362,17 +1381,10 @@ static uint16_t peak_att(const uint8_t *opl, uint8_t c)
 }
 
 /* Channel c is noise: FM with feedback 6-7 and its modulator's total level within 12 dB. */
-static uint8_t noisy(const uint8_t *opl, uint8_t c)
+static inline uint8_t noisy(const uint8_t *opl, uint8_t c)
 {
     uint8_t c0 = opl[0xc0 + c];
     return !(c0 & 1) && ((c0 >> 1) & 7) >= 6 && (opl[0x40 + op_off[c]] & 63) < 16;
-}
-
-/* Channel c's pitch as heard: F-number << block times the lower multiplier (in halves). */
-static uint32_t note_pitch(const uint8_t *opl, uint8_t c)
-{
-    uint8_t mc = mt[opl[0x23 + op_off[c]] & 15], mm = mt[opl[0x20 + op_off[c]] & 15];
-    return ((uint32_t)(opl[0xa0 + c] | (opl[0xb0 + c] & 3) << 8) << ((opl[0xb0 + c] >> 2) & 7)) * (mc < mm ? mc : mm);
 }
 
 /* Channel c's steps' envelopes (step_op, step_mod): each step's from the steps' start
@@ -1875,6 +1887,10 @@ void fm_field(const uint8_t *opl, const uint8_t *keyon, uint16_t mute_mask, stru
     uint16_t taken = mute_mask & 0x1ff;
 #endif
     uint16_t available = 0, held = 0;
+    uint16_t newm = 0, started = 0, young = 0;  /* key-ons now, in START_FIELDS, in FRESH_FIELDS */
+    uint16_t noise = 0, keyed = 0;              /* audible noise channels (noisy), audible keyed channels */
+    uint32_t pitch[9];                          /* an audible channel's pitch as heard: F-number << block
+                                                 * times the lower multiplier (in halves) */
     const uint8_t steps_on = fm_steps;  /* read once: a global read per operator otherwise */
     ++stamp;
     budget = RENDER_BUDGET;
@@ -1892,11 +1908,21 @@ void fm_field(const uint8_t *opl, const uint8_t *keyon, uint16_t mute_mask, stru
 #else
     if (taken & 0x1c0) taken |= 1u << FM_DRUMS;
 #endif
-    for (c = 0; c < FM_SOURCES; ++c) {
+    for (c = 0; c < 9; ++c) {
+        uint8_t k = keyon[c] != last_keyon[c], g = keyage[c];
+        newkey[c] = k;
+        last_keyon[c] = keyon[c];
+        if (k) g = 0;
+        else if (g != 255) ++g;
+        keyage[c] = g;
+        if (k) newm |= (uint16_t)(1u << c);
+        if (g <= START_FIELDS) started |= (uint16_t)(1u << c);
+        if (g <= FRESH_FIELDS) young |= (uint16_t)(1u << c);
+    }
+    for (; c < FM_SOURCES; ++c) {
         newkey[c] = keyon[c] != last_keyon[c];
         last_keyon[c] = keyon[c];
     }
-    for (c = 0; c < 9; ++c) keyage[c] = newkey[c] ? 0 : keyage[c] < 255 ? (uint8_t)(keyage[c] + 1) : 255;
 #if FM_RHYTHM
     for (c = FM_DRUMS + 1; c < FM_KEYS; ++c) {
         if (keyon[c] != last_keyon[c]) {
@@ -1954,6 +1980,7 @@ void fm_field(const uint8_t *opl, const uint8_t *keyon, uint16_t mute_mask, stru
         uint32_t x[9];
         uint8_t d, lead[9];
         uint16_t grouped = 0;   /* the leads of two or more layers: a lone note's group is itself */
+        uint16_t m;
         uint16_t subg = 0;      /* the leads of groups joined as sub-bass */
         uint16_t low = 0;       /* sub-bass channels, noise aside */
         uint8_t aud[9], na = 0, a, b;   /* the audible channels, the only ones paired */
@@ -1961,16 +1988,24 @@ void fm_field(const uint8_t *opl, const uint8_t *keyon, uint16_t mute_mask, stru
             lead[c] = c;
             fm_layers[c] = (uint16_t)(1u << c);
             if (!(taken >> c & 1) && att[c] < ATT_SILENT) {
-                x[c] = (uint32_t)(opl[0xa0 + c] | (opl[0xb0 + c] & 3) << 8) << ((opl[0xb0 + c] >> 2) & 7);
+                uint8_t mo = op_off[c], mc = mt[opl[0x23 + mo] & 15], mm = mt[opl[0x20 + mo] & 15];
+                uint8_t b0 = opl[0xb0 + c], blk = (b0 >> 2) & 7;
+                uint16_t fn = (uint16_t)(opl[0xa0 + c] | (b0 & 3) << 8);
+                x[c] = (uint32_t)fn << blk;
+                pitch[c] = (uint32_t)(uint16_t)(fn * (mc < mm ? mc : mm)) << blk;   /* 10 bits by 5 */
                 aud[na++] = c;
-                if (note_pitch(opl, c) < SUB_PITCH && !noisy(opl, c)) low |= (uint16_t)(1u << c);
+                if (b0 & 0x20) keyed |= (uint16_t)(1u << c);
+                if (noisy(opl, c)) noise |= (uint16_t)(1u << c);
+                else if (pitch[c] < SUB_PITCH) low |= (uint16_t)(1u << c);
             }
         }
         fm_layers[FM_DRUMS] = 1u << FM_DRUMS;
         for (a = 0; a + 1 < na; ++a) {
             uint32_t xc, lim;
+            uint16_t lowc;          /* sub-bass with c: low, if c is */
             c = aud[a];
             if (lead[c] != c) continue;
+            lowc = (low >> c & 1) ? low : 0;
             xc = x[c];
             lim = xc / UNISON_DIV;  /* the pitches' difference at most the lower's 1/64, so at most this */
             for (b = (uint8_t)(a + 1); b < na; ++b) {
@@ -1978,7 +2013,7 @@ void fm_field(const uint8_t *opl, const uint8_t *keyon, uint16_t mute_mask, stru
                 d = aud[b];
                 xd = x[d];
                 df = xc < xd ? xd - xc : xc - xd;
-                uint8_t sub = (low >> c & 1) && (low >> d & 1);
+                uint8_t sub = lowc >> d & 1;
                 if (lead[d] != d || (df > lim && !sub)) continue;
                 if ((((xc < xd ? xc : xd) && df * UNISON_DIV <= (xc < xd ? xc : xd)) || sub) && same_patch(opl, c, d)) {
                     lead[d] = c;
@@ -2025,14 +2060,14 @@ void fm_field(const uint8_t *opl, const uint8_t *keyon, uint16_t mute_mask, stru
         }
         /* octave pairs (oct_with): a pair ends when either goes silent or is taken, one is keyed
          * without the other, either joins layers, or the ratio or instrument changes */
-        for (c = 0; c < 9; ++c) {
-            int8_t e = oct_with[c];
-            if (e < 0) continue;
-            d = (uint8_t)e;
+        for (c = 0, m = oct_live; m; ++c, m >>= 1) {
+            if (!(m & 1)) continue;
+            d = (uint8_t)oct_with[c];
             if ((taken >> c & 1) || (taken >> d & 1) || att[c] >= ATT_SILENT || att[d] >= ATT_SILENT ||
                 newkey[c] != newkey[d] || fm_layers[c] != (1u << c) || fm_layers[d] != (1u << d) ||
                 x[d] != x[c] << oct_r[c] || !same_patch(opl, c, d)) {
                 oct_with[c] = -1;
+                oct_live &= (uint16_t)~(1u << c);
             }
         }
         {
@@ -2040,9 +2075,10 @@ void fm_field(const uint8_t *opl, const uint8_t *keyon, uint16_t mute_mask, stru
              * lower's pitch, with the same operators but for their levels */
             uint16_t used = 0;
             uint8_t k, same;
-            for (c = 0; c < 9; ++c)
-                if (oct_with[c] >= 0) used |= (uint16_t)(1u << c | 1u << oct_with[c]);
-            for (a = 0; a < na; ++a) {
+            for (c = 0, m = oct_live; m; ++c, m >>= 1)
+                if (m & 1) used |= (uint16_t)(1u << c | 1u << oct_with[c]);
+            m = (uint16_t)(newm & ~used);
+            for (a = 0; (m & (m - 1)) && a < na; ++a) {   /* two new notes at least */
                 c = aud[a];
                 if (!newkey[c] || (used >> c & 1) || fm_layers[c] != (1u << c) || att[c] >= ATT_SILENT) continue;
                 for (b = 0; b < na; ++b) {
@@ -2057,18 +2093,18 @@ void fm_field(const uint8_t *opl, const uint8_t *keyon, uint16_t mute_mask, stru
                     }
                     if (!same) continue;
                     oct_with[c] = (int8_t)d;
+                    oct_live |= (uint16_t)(1u << c);
                     oct_r[c] = x[d] == x[c] << 1 ? 1 : 2;
                     used |= (uint16_t)(1u << c | 1u << d);
                     break;
                 }
             }
         }
-        for (c = 0; c < 9; ++c) {
+        for (c = 0, m = oct_live; m; ++c, m >>= 1) {
             /* a pair: the lower plays both at their summed power, the upper silent */
-            int8_t e = oct_with[c];
             uint16_t lo, df;
-            if (e < 0) continue;
-            d = (uint8_t)e;
+            if (!(m & 1)) continue;
+            d = (uint8_t)oct_with[c];
             oct_att[c][0] = att[c];
             oct_att[c][1] = att[d];
             oct_opatt_hi[c][0] = opatt[d][0];
@@ -2086,27 +2122,23 @@ void fm_field(const uint8_t *opl, const uint8_t *keyon, uint16_t mute_mask, stru
         if (score[c] != 0x7fff) available |= (uint16_t)(1u << c);
     }
     {
-        uint16_t voiced = 0, started = 0, young = 0, loud = ATT_SILENT;
-        uint32_t tf = 0, f;
+        uint16_t voiced = 0, loud = ATT_SILENT, live = available & 0x1ff, cand = live & keyed & ~noise, m;
+        uint32_t tf = 0;
         int8_t top = -1;
         for (i = 0; i < FM_VOICES; ++i)
             if (voice_ch[i] >= 0) voiced |= (uint16_t)(1u << voice_ch[i]);
-        for (c = 0; c < 9; ++c) {
-            if (keyage[c] <= START_FIELDS) started |= (uint16_t)(1u << c);
-            if (keyage[c] <= FRESH_FIELDS) young |= (uint16_t)(1u << c);
-            if (score[c] != 0x7fff && (opl[0xb0 + c] & 0x20) && !noisy(opl, c) && att[c] < loud) loud = att[c];
-        }
-        for (c = 0; c < 9; ++c) {
-            if (score[c] == 0x7fff || !(opl[0xb0 + c] & 0x20) || noisy(opl, c) || att[c] > loud + MELODY_WIN) continue;
-            f = note_pitch(opl, c);
-            if (f > tf) {
-                tf = f;
+        for (c = 0, m = cand; m; ++c, m >>= 1)
+            if ((m & 1) && att[c] < loud) loud = att[c];
+        for (c = 0, m = cand; m; ++c, m >>= 1) {
+            if (!(m & 1) || att[c] > loud + MELODY_WIN) continue;
+            if (pitch[c] > tf) {
+                tf = pitch[c];
                 top = (int8_t)c;
             }
         }
         if (top >= 0 && ((voiced >> top & 1) || (fm_layers[(uint8_t)top] & started))) score[(uint8_t)top] -= MELODY;
-        for (c = 0; c < 9; ++c) {
-            if (score[c] == 0x7fff) continue;
+        for (c = 0, m = live; m; ++c, m >>= 1) {
+            if (!(m & 1)) continue;
             if (!(voiced >> c & 1) && !(fm_layers[c] & started)) score[c] += LATE;
             else if ((voiced >> c & 1) && (fm_layers[c] & young)) score[c] -= FRESH;
         }
