@@ -37,7 +37,7 @@ def checks(source):
                 opl[0x60+off] = 0xf0
                 opl[0x80+off] = 0x0f
             opl[0x40+mo] = 63
-            opl[0xa0+ch], opl[0xb0+ch] = 161 + 24 * ch, 0x2c   # distinct pitches: not one unison
+            opl[0xa0+ch], opl[0xb0+ch] = 161 + 10 * ch, 0x30   # distinct pitches, 122-167 Hz: no unison, no sub-bass
             keys[ch] = 1
         def frame(mask=0):
             lib.fm_field(opl, keys, mask, voices)
@@ -73,7 +73,7 @@ def checks(source):
         for off in (mo, mo+3):
             opl[0x20+off], opl[0x60+off], opl[0x80+off] = 0x21, 0xf0, 0x0f
         opl[0x40+mo] = 63
-        opl[0xa0+6], opl[0xb0+6], keys[6] = 161 + 24 * 6, 0x2c, 1
+        opl[0xa0+6], opl[0xb0+6], keys[6] = 161 + 10 * 6, 0x30, 1
         current = frame()
         assert 6 in current and len(current) == 4, 'new audible group ignored'
         assert voices[current[6]].restart, 'newly assigned note did not restart'
