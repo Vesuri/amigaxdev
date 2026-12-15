@@ -1606,6 +1606,63 @@ static void test_fmselect(void)
     puts("fmselect: the melody kept against a note 5 dB louder; a note no longer new not late unless 12 dB louder; a fresh note kept; sub-bass one voice, the newest's, 80 and 100 Hz two; layers led by the loudest past the attacks; an attack judged half a field on");
 }
 
+/* Energy of loop bin k (cycles a loop). */
+static double fm_bin(const struct fm_voice *v, int k)
+{
+    double re = 0, im = 0;
+    for (int i = 0; i < v->bytes; ++i) {
+        re += v->loop[i] * cos(2 * 3.14159265358979 * k * i / v->bytes);
+        im += v->loop[i] * sin(2 * 3.14159265358979 * k * i / v->bytes);
+    }
+    return re * re + im * im;
+}
+
+/* audio/fm_paula.c's octave pairs: one instrument keyed on two channels an octave apart in one
+ * field takes one voice, the lower's, its loop both notes at their levels (the upper's 6 dB
+ * under: its partial 6 dB under), the louder's level 6 dB up for the composite's halving; two
+ * octaves apart too; not a fifth apart, another instrument (another attack) or keyed a field
+ * apart; the pair ends when one is keyed without the other. */
+static void test_fmoctave(void)
+{
+    static uint8_t opl[256], keyon[FM_KEYS];
+    struct fm_voice voice[FM_VOICES];
+    for (int t = 0; t < 7; ++t) {
+        memset(opl, 0, sizeof opl);
+        memset(keyon, 0, sizeof keyon);
+        fm_init(calloc(1, FM_POOL_BYTES), FM_POOL_BYTES);
+        fm_note(opl, keyon, 0, 0x44, 0x08);
+        if (t != 5) fm_note(opl, keyon, 1, 0x44, t == 1 ? 0x10 : 0x08);
+        fm_pitch(opl, 1, t == 3 ? 0x1e6 : 0x144, t == 3 ? 4 : t == 2 ? 6 : 5);
+        if (t == 4) opl[0x63 + 1] = 0xe0;       /* another attack: another instrument */
+        if (t == 5) opl[0xb1] = 0;
+        fm_field(opl, keyon, 0, voice);
+        if (t == 5) {                           /* keyed a field later */
+            fm_note(opl, keyon, 1, 0x44, 0x08);
+            fm_pitch(opl, 1, 0x144, 5);
+            fm_field(opl, keyon, 0, voice);
+        }
+        int v = fm_voiced(voice, 0);
+        CHECK(v >= 0);
+        if (t >= 3 && t <= 5) {
+            CHECK_EQ(fm_voices_on(voice), 2);
+            continue;
+        }
+        CHECK_EQ(fm_voices_on(voice), 1);
+        CHECK(fm_layers[0] == 3 && fm_layers[1] == 0);
+        double e1 = fm_bin(&voice[v], 1), eu = fm_bin(&voice[v], t == 2 ? 4 : 2);
+        if (t == 1) CHECK(eu > 0.2 * e1 && eu < 0.32 * e1);
+        else CHECK(eu > 0.8 * e1 && eu < 1.25 * e1);
+        if (t == 0) CHECK_EQ(voice[v].volume, 64);       /* both 6 dB down, the composite halved */
+        if (t == 6) {
+            keyon[0]++;                         /* the lower keyed alone: two notes again */
+            fm_field(opl, keyon, 0, voice);
+            CHECK_EQ(fm_voices_on(voice), 2);
+            CHECK(fm_layers[0] == 1 && fm_layers[1] == 2);
+        }
+    }
+    puts("fmoctave: an octave pair one voice, both notes in its loop at their levels, 6 dB up for the halving; two octaves too; not a fifth, another instrument or a field apart; ended by a key-on alone");
+}
+
 /* audio/fm_paula.c's loop lengths: a carrier with vibrato takes a loop 3 clocks above PERIOD_MIN;
  * a held note's falling pitch keeps its loop to 8 clocks past twice PERIOD_MIN; a chip-rate loop
  * keeps its render through an eighth's move of its rate; a noise loop through 2.25 dB of its
@@ -3250,7 +3307,7 @@ static const struct { const char *name; void (*run)(void); } tests[] = {
     {"gameport", test_gameport}, {"opl", test_opl}, {"dac", test_dac},
     {"chained", test_chained}, {"frame", test_frame}, {"files", test_files}, {"memory", test_memory},
     {"int20", test_int20}, {"fmfx", test_fmfx}, {"filebuf", test_filebuf}, {"palrows", test_palrows},
-    {"fmloops", test_fmloops}, {"fmvoices", test_fmvoices}, {"fmfeedback", test_fmfeedback}, {"fmlooplen", test_fmlooplen}, {"fmselect", test_fmselect}, {"fmpeak", test_fmpeak}, {"fmdrums", test_fmdrums}, {"fmdrumkit", test_fmdrumkit}, {"fmsteps", test_fmsteps}, {"fmkeep", test_fmkeep}, {"fmlfo", test_fmlfo}, {"fmlayers", test_fmlayers}, {"fmnorhythm", test_fmnorhythm}, {"paulaout", test_paulaout}, {"cursor", test_cursor},
+    {"fmloops", test_fmloops}, {"fmvoices", test_fmvoices}, {"fmfeedback", test_fmfeedback}, {"fmlooplen", test_fmlooplen}, {"fmselect", test_fmselect}, {"fmoctave", test_fmoctave}, {"fmpeak", test_fmpeak}, {"fmdrums", test_fmdrums}, {"fmdrumkit", test_fmdrumkit}, {"fmsteps", test_fmsteps}, {"fmkeep", test_fmkeep}, {"fmlfo", test_fmlfo}, {"fmlayers", test_fmlayers}, {"fmnorhythm", test_fmnorhythm}, {"paulaout", test_paulaout}, {"cursor", test_cursor},
 #if !RT_EMS_GUARDS && !RT_EMS_MERGED_ALIASES
     {"guestcall", test_guestcall},
 #endif

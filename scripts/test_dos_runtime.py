@@ -63,6 +63,11 @@ no VGA registers), runs:
   the newest key-on's (at 80 and 100 Hz two); of layers keyed together the one loudest past the
   attacks leads; an attack is judged half a field on (voiced in its key-on's field, its loop with
   its attacking modulator).
+- fmoctave: audio/fm_paula.c's octave pairs: one instrument keyed on two channels an octave apart
+  in one field takes one voice, its loop both notes at their levels (the upper 6 dB under, its
+  partial 6 dB under), the louder's level 6 dB up for the composite's halving; two octaves too;
+  not a fifth apart, another instrument (another attack) or keyed a field apart; the pair ends
+  when one is keyed without the other.
 - fmpeak: audio/fm_paula.c plays a key-on field of an instant attack at the note's peak, the
   next field at its middle.
 - fmdrums: audio/fm_paula.c's rhythm mode: drums struck in one field play as one sample on one
@@ -160,7 +165,7 @@ CC = os.environ.get("CC", "cc")
 CFLAGS = ["-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror"]
 JOBS = max(1, int(os.environ.get("AMIGA_JOBS") or (os.cpu_count() or 2) // 2))
 TESTS = ("exec", "pit", "irq0", "kbc", "gameport", "opl", "dac", "chained", "frame", "files",
-         "memory", "int20", "fmfx", "filebuf", "palrows", "fmloops", "fmvoices", "fmfeedback", "fmlooplen", "fmselect", "fmpeak", "fmdrums", "fmdrumkit", "fmsteps", "fmkeep", "fmlfo", "fmlayers", "fmnorhythm", "paulaout", "cursor", "guestcall", "biostick")
+         "memory", "int20", "fmfx", "filebuf", "palrows", "fmloops", "fmvoices", "fmfeedback", "fmlooplen", "fmselect", "fmoctave", "fmpeak", "fmdrums", "fmdrumkit", "fmsteps", "fmkeep", "fmlfo", "fmlayers", "fmnorhythm", "paulaout", "cursor", "guestcall", "biostick")
 # Run in a second build, the example with the EGA version's options (EGA below).
 TESTS_EGA = ("ega", "egamouse", "patch")
 # Run in a third build, the example with the DSP's base model (DSP below).
@@ -317,6 +322,16 @@ PLANTS = [
     ("audio/fm_paula.c", "(opl[0x20 + co] & 0x40) ? PERIOD_MIN + 3 : PERIOD_MIN", "PERIOD_MIN", "fmlooplen"),
     ("audio/fm_paula.c", "period >= 2 * PERIOD_MIN + 8 &&", "period >= 2 * PERIOD_MIN &&", "fmlooplen"),
     ("audio/fm_paula.c", "- ((m->key >> RATE8) & 0xff) + 1) > 2", "- ((m->key >> RATE8) & 0xff) + 1) != 1", "fmlooplen"),
+    ("audio/fm_paula.c", "                    if (x[d] != x[c] << 1 && x[d] != x[c] << 2) continue;",
+     "                    continue;", "fmoctave"),
+    ("audio/fm_paula.c", "            s = ((int32_t)dst[i] * gl + (int32_t)fold_tmp[i & (n - 1)] * gh) >> 13;",
+     "            s = ((int32_t)dst[i] * gl + (int32_t)fold_tmp[i & (n - 1)] * gh * 0) >> 13;", "fmoctave"),
+    ("audio/fm_paula.c", "        rel = (int16_t)(oct_att[c][1] - oct_att[c][0]);\n", "        rel = 0;\n", "fmoctave"),
+    ("audio/fm_paula.c", "        att = att > ADD_HEADROOM ? (uint16_t)(att - ADD_HEADROOM) : 0;   /* the composite's halving */",
+     "", "fmoctave"),
+    ("audio/fm_paula.c", "                newkey[c] != newkey[d] || fm_layers[c]", "                fm_layers[c]", "fmoctave"),
+    ("audio/fm_paula.c", "opl[0x20 + oc] == opl[0x20 + od] && opl[0x60 + oc] == opl[0x60 + od] &&",
+     "opl[0x20 + oc] == opl[0x20 + od] &&", "fmoctave"),
     ("audio/fm_paula.c", "#define MELODY 32\n", "#define MELODY 0\n", "fmselect"),
     ("audio/fm_paula.c", "#define MELODY_WIN 128\n", "#define MELODY_WIN 0\n", "fmselect"),
     ("audio/fm_paula.c", "if (top >= 0 && ((voiced >> top & 1) || (fm_layers[(uint8_t)top] & started))) score",

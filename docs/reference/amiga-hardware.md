@@ -646,6 +646,13 @@ re-inserts the system copper list after every `WaitTOF`.
     unnoticed in a dense arrangement;
   - one instrument's sub-bass notes (its lower operator under 60 Hz) take one voice between
     them, the newest key-on's: sub-bass booms struck in a row took every voice from the music;
+  - an octave doubling (one instrument keyed on two channels an octave or two apart in one
+    field) takes one voice: the lower note's loop with the upper's period repeated into it, at
+    their levels (the difference in 3 dB steps), the louder at half scale and the volume 6 dB up.
+    Two voices for one doubled line took voices from the other parts, and one note alone played
+    half the timbre. The pair holds while both sound with the ratio exact and neither is keyed
+    alone. It costs a render whenever either note's level moves a step: on a song doubling
+    most of its lines, about 40% more render work;
   - take the modulator's level for a field's loop at the field's middle, as the carrier's, an
     attack's too (as it stood at the field's start a slow attack was silent in its key-on's
     field, its note a field late and its first loop without its modulator);

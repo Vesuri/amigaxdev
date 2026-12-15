@@ -221,7 +221,9 @@ FM_ALIGNED static int16_t bucket[BUCKETS], chain[CACHE];
 FM_ALIGNED static uint32_t stamp;
 /* per voice: the last command and what it was made from */
 struct memo {
-    uint64_t key;                   /* the loop's, 0 none */
+    uint64_t key;                   /* the loop's, 0 none (an octave pair's: the lower's) */
+    uint64_t lkey;                  /* the loop's cache key: key, or an octave pair's composite */
+    uint64_t fsig;                  /* an octave pair's upper levels and ratio, 0 none */
     uint64_t base;                  /* render key without loop length */
     uint32_t x;                     /* fnum << block */
     uint16_t mq;                    /* its modulator step */
@@ -232,6 +234,21 @@ struct memo {
     int16_t slot;
 };
 FM_ALIGNED static struct memo memo[FM_VOICES];
+/* Octave pairs: one instrument keyed on two channels an octave or two apart in one field (a
+ * doubling) plays on one voice, the lower's, its loop both notes at their levels (render's
+ * composite, key bit 62 over a hash of both keys); the pair holds while both sound, neither is
+ * keyed alone and the ratio stays exact. Two voices for one doubled line took voices from the
+ * other parts, and a voice for one note alone played half the timbre. */
+#define OCT_RELQ 16                 /* the pair's level difference, 3 dB steps */
+FM_ALIGNED static int8_t oct_with[9];       /* a pair's lower: its upper, else -1 */
+static uint8_t oct_r[9];                    /* log2 of the pair's ratio, 1 or 2 */
+FM_ALIGNED static uint16_t oct_att[9][2], oct_opatt_hi[9][2];  /* this field's: the lower's and upper's, the upper's operators' */
+/* render's composite, set before its loop_for: the lower's and upper's keys, the upper's level
+ * under the lower's (negative: the lower's under the upper's), the ratio */
+FM_ALIGNED static uint64_t fold_lokey, fold_hikey;
+static int16_t fold_rel;
+static uint8_t fold_r;
+FM_ALIGNED static int8_t fold_tmp[1u << (LOOP_LOG - 1)];   /* the upper's loop, half the lower's at most */
 static uint8_t budget, step_budget;
 #define STEP_BUDGET 4               /* step loops rendered a field */
 /* per channel: the steps' modulator attenuation (no total-level ramp) and each operator's
@@ -828,6 +845,23 @@ static void drum_mix(int8_t *dst, uint16_t bytes)
  * The phase steps by the loop's fraction of a period. */
 static __attribute__((noinline)) void render(int8_t *dst, uint64_t key, uint16_t bytes)
 {
+    if (!(key >> 63) && (key >> 62 & 1)) {
+        /* an octave pair: the lower's loop plus the upper's repeated, the louder at half scale and
+         * the other under it (the volume makes up the halving) */
+        uint16_t n = (uint16_t)(bytes >> fold_r), i;
+        int32_t gl = 4096, gh = 4096, s;
+        uint64_t hk = fold_hikey;
+        int16_t rel = fold_rel;
+        render(dst, fold_lokey, bytes);
+        render(fold_tmp, hk, n);
+        if (rel >= 0) gh = linear_exp[(rel < 1023 ? rel : 1023) << 3];
+        else gl = linear_exp[(-rel < 1023 ? -rel : 1023) << 3];
+        for (i = 0; i < bytes; ++i) {
+            s = ((int32_t)dst[i] * gl + (int32_t)fold_tmp[i & (n - 1)] * gh) >> 13;
+            dst[i] = (int8_t)(s > 127 ? 127 : s < -128 ? -128 : s);
+        }
+        return;
+    }
     uint8_t wfc = key & 3, wfm = (key >> 2) & 3, fb = (key >> 12) & 7, cnt = (key >> 15) & 1;
     uint8_t mc = (key >> 4) & 15, mm = (key >> 8) & 15;
     uint16_t mq = (key >> 16) & 511;
@@ -891,6 +925,7 @@ void fm_init(int8_t *p, uint32_t bytes)
     pages_free = pool_pages;
     for (i = 0; i < FM_KEYS; ++i) last_keyon[i] = 0;
     for (i = 0; i < 9; ++i) keyage[i] = 0;
+    for (i = 0; i < 9; ++i) oct_with[i] = -1;
     drum.mask = drum.fields = drum.hit = 0;
     kit_n = 0;
     fm_drum_misses = 0;
@@ -1070,7 +1105,9 @@ static int16_t loop_for(uint64_t key, uint16_t bytes, int render_ok)
 /* Voice i's command for channel ch at attenuation att. Unchanged patch,
  * modulator level and pitch: the last field's loop and period. Past the
  * field's render budget only a restart renders; a continuing note whose loop
- * differs in modulator level alone keeps its loop a field longer. */
+ * differs in modulator level alone keeps its loop a field longer. An octave pair's lower plays
+ * the pair's composite loop at the louder's level. */
+static uint16_t mod_quant(uint16_t raw);
 static void voice_cmd(struct fm_voice *v, uint8_t i, const uint8_t *opl, int8_t ch, uint16_t att,
                       const uint16_t *opatt)
 {
@@ -1088,7 +1125,9 @@ static void voice_cmd(struct fm_voice *v, uint8_t i, const uint8_t *opl, int8_t 
 #endif
     uint16_t ml = 0;                /* additive: the modulator's relative level */
     struct memo *m = &memo[i];
-    int16_t slot;
+    int16_t slot, rel = 0;
+    uint64_t fsig = 0, hbits = 0, lkey;
+    int8_t pd = oct_with[c];
     {
         /* the modulator's level the coming field holds, its middle's, as the carrier's */
         struct op o = ops[2 * c];
@@ -1125,7 +1164,27 @@ static void voice_cmd(struct fm_voice *v, uint8_t i, const uint8_t *opl, int8_t 
         key |= (uint64_t)ml << ADD_MOD | (uint64_t)cl << ADD_CAR;
         att = att > ADD_HEADROOM ? (uint16_t)(att - ADD_HEADROOM) : 0;
     }
-    if (m->key && m->stamp + 1 == stamp && m->base == key) {
+    if (pd >= 0) {
+        /* an octave pair: the upper's modulator level (additive: its operators' relative levels),
+         * the pair's difference in OCT_RELQ steps and ratio its signature; the louder's level */
+        uint8_t b0d = opl[0xb0 + pd], blockd = (b0d >> 2) & 7, mod = op_off[(uint8_t)pd];
+        uint16_t fnumd = (uint16_t)(opl[0xa0 + pd] | (b0d & 3) << 8), louder;
+        struct op o = ops[2 * pd];
+        uint8_t ksv = (uint8_t)(blockd << 1 | ((fnumd >> 9) & 1));
+        o.rout = eg_coming(&o, opl, mod, (opl[0x20 + mod] & 0x10) ? ksv : ksv >> 2);
+        hbits = (uint64_t)mod_quant(op_att(&o, opl, mod, fnumd, blockd)) << 16;
+        if (c0 & 1) {
+            uint16_t lo = oct_opatt_hi[c][0] < oct_opatt_hi[c][1] ? oct_opatt_hi[c][0] : oct_opatt_hi[c][1];
+            hbits |= (uint64_t)mod_quant((uint16_t)(oct_opatt_hi[c][0] - lo)) << ADD_MOD |
+                     (uint64_t)mod_quant((uint16_t)(oct_opatt_hi[c][1] - lo)) << ADD_CAR;
+        }
+        rel = (int16_t)(oct_att[c][1] - oct_att[c][0]);
+        rel = (int16_t)((rel >= 0 ? rel + OCT_RELQ / 2 : rel - OCT_RELQ / 2) / OCT_RELQ * OCT_RELQ);
+        fsig = (hbits ^ ((uint64_t)(uint16_t)rel << 50) ^ ((uint64_t)oct_r[c] << 62)) | 1;
+        louder = oct_att[c][0] < oct_att[c][1] ? oct_att[c][0] : oct_att[c][1];
+        att = (c0 & 1) ? (louder > ADD_HEADROOM ? (uint16_t)(louder - ADD_HEADROOM) : 0) : louder;
+    }
+    if (m->key && m->stamp + 1 == stamp && m->base == key && m->fsig == fsig) {
         /* the same loop; a new pitch only a new period, while the loop's length stays the
          * longest that keeps it at PERIOD_MIN or above (lengthened only 8 clocks past twice
          * PERIOD_MIN: a vibrato around the boundary would render each field) */
@@ -1163,11 +1222,13 @@ static void voice_cmd(struct fm_voice *v, uint8_t i, const uint8_t *opl, int8_t 
             v->loop = m->loop;
             v->bytes = m->bytes;
             v->period = m->period;
+            if (m->lkey != m->key && m->lkey) att = att > ADD_HEADROOM ? (uint16_t)(att - ADD_HEADROOM) : 0;
             v->volume = voltab[att];
             return;
         }
     }
     m->base = key;
+    m->fsig = fsig;
     m->x = x;
     m->stamp = stamp;
     m->mq = matt;
@@ -1207,19 +1268,50 @@ static void voice_cmd(struct fm_voice *v, uint8_t i, const uint8_t *opl, int8_t 
         }
     }
     bytes = (uint16_t)(1u << (lg + kp));
-    slot = loop_for(key, bytes, v->restart || budget);
-    if (slot < 0 && m->key && ((key ^ m->key) & ~((uint64_t)511 << 16 | ADD_LEVELS)) == 0) {
+    lkey = key;
+    if (pd >= 0 && !kp && lg >= oct_r[c] + 3) {
+        /* the pair baked (not noise, the upper's loop 8 samples or more): the upper's key at its
+         * loop length, the composite's a hash of both keys and the levels' difference */
+        uint8_t lgh = (uint8_t)(lg - oct_r[c]), k;
+        uint64_t hk = (key & ~((uint64_t)511 << 16 | ADD_LEVELS | (uint64_t)15 << 25 | (uint64_t)0xff << RATE8)) |
+                      hbits | (uint64_t)lgh << 25;
+        uint64_t h = 1469598103934665603ull, parts[3];
+        if (CHIP_RATE(fb, lgh, (uint16_t)((hbits >> 16) & 511))) hk |= (uint64_t)rate8(period, lgh) << RATE8;
+        parts[0] = key;
+        parts[1] = hk;
+        parts[2] = (uint64_t)(uint16_t)rel | (uint64_t)oct_r[c] << 16;
+        for (k = 0; k < 24; ++k) h = (h ^ (uint8_t)(parts[k >> 3] >> (8 * (k & 7)))) * 1099511628211ull;
+        lkey = (h & ~((uint64_t)3 << 62)) | (uint64_t)1 << 62;
+        fold_lokey = key;
+        fold_hikey = hk;
+        fold_rel = rel;
+        fold_r = oct_r[c];
+        att = att > ADD_HEADROOM ? (uint16_t)(att - ADD_HEADROOM) : 0;   /* the composite's halving */
+    }
+    slot = loop_for(lkey, bytes, v->restart || budget);
+    if (slot < 0 && m->key && m->lkey == m->key && lkey == key &&
+        ((key ^ m->key) & ~((uint64_t)511 << 16 | ADD_LEVELS)) == 0) {
         slot = loop_for(m->key, bytes, 0);
         if (slot >= 0) {
+            key = lkey = m->key;
+        }
+    }
+    /* a pair past the field's budget keeps its loop at the old levels, as a lone note does */
+    if (slot < 0 && m->key && m->lkey != m->key && lkey != key &&
+        ((key ^ m->key) & ~((uint64_t)511 << 16 | ADD_LEVELS)) == 0) {
+        slot = loop_for(m->lkey, bytes, 0);
+        if (slot >= 0) {
             key = m->key;
+            lkey = m->lkey;
         }
     }
     if (slot < 0) {
-        slot = loop_for(key, bytes, 1);
+        slot = loop_for(lkey, bytes, 1);
     }
     if (fm_renders != renders && budget) {
         --budget;
     }
+    m->lkey = lkey;
     m->key = slot >= 0 ? key : 0;
     m->slot = slot;
     m->loop = v->loop = slot >= 0 ? pool + cache[slot].page * FM_POOL_PAGE : 0;
@@ -1322,7 +1414,7 @@ static void voice_steps(struct fm_voice *v, uint8_t i, const uint8_t *opl, uint8
     uint8_t wfc = ws ? opl[0xe0 + co] & 3 : 0, wfm = ws ? opl[0xe0 + mo] & 3 : 0, moved = 0, g_on, g_off;
     uint64_t base;
     const int8_t *loop = v->loop;
-    if (!m->key || !v->loop) {
+    if (!m->key || !v->loop || m->lkey != m->key) {     /* an octave pair's loop holds */
         return;
     }
     if (add) {
@@ -1930,6 +2022,63 @@ void fm_field(const uint8_t *opl, const uint8_t *keyon, uint16_t mute_mask, stru
                     fm_layers[d] = 0;
                 }
             }
+        }
+        /* octave pairs (oct_with): a pair ends when either goes silent or is taken, one is keyed
+         * without the other, either joins layers, or the ratio or instrument changes */
+        for (c = 0; c < 9; ++c) {
+            int8_t e = oct_with[c];
+            if (e < 0) continue;
+            d = (uint8_t)e;
+            if ((taken >> c & 1) || (taken >> d & 1) || att[c] >= ATT_SILENT || att[d] >= ATT_SILENT ||
+                newkey[c] != newkey[d] || fm_layers[c] != (1u << c) || fm_layers[d] != (1u << d) ||
+                x[d] != x[c] << oct_r[c] || !same_patch(opl, c, d)) {
+                oct_with[c] = -1;
+            }
+        }
+        {
+            /* a new pair: two lone notes keyed in this field, the upper exactly 2 or 4 times the
+             * lower's pitch, with the same operators but for their levels */
+            uint16_t used = 0;
+            uint8_t k, same;
+            for (c = 0; c < 9; ++c)
+                if (oct_with[c] >= 0) used |= (uint16_t)(1u << c | 1u << oct_with[c]);
+            for (a = 0; a < na; ++a) {
+                c = aud[a];
+                if (!newkey[c] || (used >> c & 1) || fm_layers[c] != (1u << c) || att[c] >= ATT_SILENT) continue;
+                for (b = 0; b < na; ++b) {
+                    d = aud[b];
+                    if (d == c || !newkey[d] || (used >> d & 1) || fm_layers[d] != (1u << d) || att[d] >= ATT_SILENT) continue;
+                    if (x[d] != x[c] << 1 && x[d] != x[c] << 2) continue;
+                    same = (opl[0xc0 + c] & 15) == (opl[0xc0 + d] & 15);
+                    for (k = 0; k < 2 && same; ++k) {
+                        uint8_t oc = (uint8_t)(op_off[c] + 3 * k), od = (uint8_t)(op_off[d] + 3 * k);
+                        same = opl[0x20 + oc] == opl[0x20 + od] && opl[0x60 + oc] == opl[0x60 + od] &&
+                               opl[0x80 + oc] == opl[0x80 + od] && (opl[0xe0 + oc] & 3) == (opl[0xe0 + od] & 3);
+                    }
+                    if (!same) continue;
+                    oct_with[c] = (int8_t)d;
+                    oct_r[c] = x[d] == x[c] << 1 ? 1 : 2;
+                    used |= (uint16_t)(1u << c | 1u << d);
+                    break;
+                }
+            }
+        }
+        for (c = 0; c < 9; ++c) {
+            /* a pair: the lower plays both at their summed power, the upper silent */
+            int8_t e = oct_with[c];
+            uint16_t lo, df;
+            if (e < 0) continue;
+            d = (uint8_t)e;
+            oct_att[c][0] = att[c];
+            oct_att[c][1] = att[d];
+            oct_opatt_hi[c][0] = opatt[d][0];
+            oct_opatt_hi[c][1] = opatt[d][1];
+            lo = att[c] < att[d] ? att[c] : att[d];
+            df = (uint16_t)(att[c] < att[d] ? att[d] - att[c] : att[c] - att[d]);
+            att[c] = (uint16_t)(df < 64 && lo > power_add[df] ? lo - power_add[df] : df < 64 ? 0 : lo);
+            att[d] = ATT_SILENT;
+            fm_layers[c] |= (uint16_t)(1u << d);
+            fm_layers[d] = 0;
         }
     }
     for (c = 0; c < FM_SOURCES; ++c) {
