@@ -1392,7 +1392,7 @@ static void test_fmfeedback(void)
     for (int f = 0; f < 8; ++f) {
         int up = fbs[f][3] << 2, bytes = 128 >> fbs[f][3];
         int fb = fbs[f][0], noise = fb >= 6 && fbs[f][1] < 16;
-        if (noise) bytes <<= 3;
+        if (noise) bytes <<= 5;                 /* 32 periods of 126 clocks: 100 ms */
         memset(opl, 0, sizeof opl);
         memset(keyon, 0, sizeof keyon);
         fm_init(calloc(1, FM_POOL_BYTES), FM_POOL_BYTES);
@@ -1409,7 +1409,7 @@ static void test_fmfeedback(void)
         CHECK(v >= 0);
         CHECK_EQ(voice[v].bytes, bytes);
         if (noise) {
-            /* 8 periods: its energy about the 8th of the loop's harmonics, not under the 4th */
+            /* 32 periods: its energy about the 32nd of the loop's harmonics, not under the 4th */
             double lo = 0, hi = 0;
             for (int k = 1; k < 48; ++k) {
                 double re = 0, im = 0;
@@ -1420,7 +1420,7 @@ static void test_fmfeedback(void)
                 if (k < 4) lo += re * re + im * im; else hi += re * re + im * im;
             }
             CHECK(hi > 4 * lo);
-            for (int k = 1; k < 8; ++k) CHECK(memcmp(voice[v].loop, voice[v].loop + 128 * k, 128) != 0);
+            for (int k = 1; k < 32; ++k) CHECK(memcmp(voice[v].loop, voice[v].loop + 128 * k, 128) != 0);
         }
         memcpy(first, voice[v].loop, sizeof first);
         const int8_t *loop = voice[v].loop;
@@ -1438,7 +1438,106 @@ static void test_fmfeedback(void)
             CHECK(voice[v].loop == loop);
         }
     }
-    puts("fmfeedback: a feedback loop with a loud modulator follows the chip's rate; feedback 4 with a 9 dB softer one, feedback 3, and no feedback, a new period; a short loop's feedback 3 with its modulator 27 dB down too, feedback 7 not; feedback 7 loud, 8 unlike periods, at a new pitch too");
+    {
+        /* an additive noise loop whose carrier, multiple 15, turns hundreds of cycles a loop
+         * (past 32 bits in the phase step's arithmetic): its sine at its pitch, 3323 Hz */
+        static double cs[4096];
+        memset(opl, 0, sizeof opl);
+        memset(keyon, 0, sizeof keyon);
+        fm_init(calloc(1, FM_POOL_BYTES), FM_POOL_BYTES);
+        opl[0x20] = 0x21;
+        opl[0x23] = 0x2f;
+        opl[0x60] = opl[0x63] = 0xf0;
+        opl[0x80] = opl[0x83] = 0x0f;
+        opl[0xc0] = 0x0f;                       /* feedback 7, additive */
+        opl[0xa0] = 0x24;
+        opl[0xb0] = 0x31;
+        keyon[0] = 1;
+        fm_field(opl, keyon, 0, voice);
+        int v = fm_voiced(voice, 0), bytes = voice[v].bytes, kmax = 0;
+        CHECK(v >= 0 && bytes >= 1024 && bytes <= 4096);
+        double best = 0, total = 0, want = 292.0 * 16 * 49716 / 1048576 * 15 * voice[v].period * bytes / 3546895;
+        for (int n = 0; n < bytes; ++n) cs[n] = cos(2 * 3.14159265358979 * n / bytes);
+        for (int k = 1; k < bytes / 2; ++k) {
+            double re = 0, im = 0;
+            for (int n = 0; n < bytes; ++n) {
+                re += voice[v].loop[n] * cs[(long)k * n % bytes];
+                im += voice[v].loop[n] * cs[((long)k * n + bytes * 3 / 4) % bytes];
+            }
+            total += re * re + im * im;
+            if (re * re + im * im > best) {
+                best = re * re + im * im;
+                kmax = k;
+            }
+        }
+        CHECK(fabs(kmax - want) <= 1);
+        CHECK(best > 0.2 * total);
+    }
+    puts("fmfeedback: a feedback loop with a loud modulator follows the chip's rate; feedback 4 with a 9 dB softer one, feedback 3, and no feedback, a new period; a short loop's feedback 3 with its modulator 27 dB down too, feedback 7 not; feedback 7 loud, 32 unlike periods (100 ms), at a new pitch too; an additive noise loop's carrier at multiple 15 at its pitch");
+}
+
+/* audio/fm_paula.c's loop lengths: a carrier with vibrato takes a loop 3 clocks above PERIOD_MIN;
+ * a held note's falling pitch keeps its loop to 8 clocks past twice PERIOD_MIN; a chip-rate loop
+ * keeps its render through an eighth's move of its rate; a noise loop through 2.25 dB of its
+ * modulator's level (6 dB steps), not 9 dB. */
+static void test_fmlooplen(void)
+{
+    static uint8_t opl[256], keyon[FM_KEYS];
+    struct fm_voice voice[FM_VOICES];
+    for (int f = 0; f < 4; ++f) {
+        static const uint8_t fbs[4] = {0, 0, 4, 7};
+        memset(opl, 0, sizeof opl);
+        memset(keyon, 0, sizeof keyon);
+        fm_init(calloc(1, FM_POOL_BYTES), FM_POOL_BYTES);
+        opl[0x20] = opl[0x23] = 0x21;           /* sustained, multiple 1 */
+        if (f == 0) opl[0x23] |= 0x40;          /* the carrier's vibrato */
+        opl[0x60] = opl[0x63] = 0xf0;
+        opl[0x80] = opl[0x83] = 0x0f;
+        opl[0xc0] = (uint8_t)(fbs[f] << 1);
+        opl[0xa0] = 0x24;
+        opl[0xb0] = 0x31;                       /* F-number 124h, block 4: period 126 at 128 bytes */
+        keyon[0] = 1;
+        fm_field(opl, keyon, 0, voice);
+        int v = fm_voiced(voice, 0);
+        CHECK(v >= 0);
+        if (f == 0) {                           /* 126 under PERIOD_MIN + 3: a loop of half the length */
+            CHECK_EQ(voice[v].bytes, 64);
+            CHECK(voice[v].period >= 248 && voice[v].period <= 256);
+            continue;
+        }
+        CHECK_EQ(voice[v].bytes, f == 3 ? 4096 : 128);
+        const int8_t *loop = voice[v].loop;
+        uint32_t renders = fm_renders;
+        if (f == 1) {
+            opl[0xa0] = 0x93;                   /* F-number 93h... */
+            opl[0xb0] = 0x30;                   /* ...period 248: kept, under 2 * 124 + 8 */
+            fm_field(opl, keyon, 0, voice);
+            v = fm_voiced(voice, 0);
+            CHECK(v >= 0 && voice[v].loop == loop && voice[v].bytes == 128 && voice[v].period == 248);
+            opl[0xa0] = 0x8c;                   /* period 260: twice as long a loop */
+            fm_field(opl, keyon, 0, voice);
+            v = fm_voiced(voice, 0);
+            CHECK(v >= 0 && voice[v].bytes == 256);
+        } else if (f == 2) {
+            opl[0xa0] = 0x15;                   /* F-number 115h: period 132, an eighth more chip rate */
+            fm_field(opl, keyon, 0, voice);
+            v = fm_voiced(voice, 0);
+            CHECK(v >= 0 && voice[v].loop == loop && voice[v].period == 132);
+            CHECK_EQ(fm_renders, renders);
+        } else {
+            opl[0x40] = 3;                      /* the noise's modulator 2.25 dB down: its loop */
+            fm_field(opl, keyon, 0, voice);
+            v = fm_voiced(voice, 0);
+            CHECK(v >= 0 && voice[v].loop == loop);
+            CHECK_EQ(fm_renders, renders);
+            opl[0x40] = 12;                     /* 9 dB down: another */
+            fm_field(opl, keyon, 0, voice);
+            v = fm_voiced(voice, 0);
+            CHECK(v >= 0 && voice[v].loop != loop);
+            CHECK(fm_renders > renders);
+        }
+    }
+    puts("fmlooplen: a vibrato carrier's loop 3 clocks above PERIOD_MIN, a falling pitch's kept to 2 * PERIOD_MIN + 8, a chip-rate loop through an eighth of its rate, a noise loop through 2.25 dB of its modulator");
 }
 
 /* audio/fm_paula.c's key-on field: a note with an instant attack plays its first field at its
@@ -3021,7 +3120,7 @@ static const struct { const char *name; void (*run)(void); } tests[] = {
     {"gameport", test_gameport}, {"opl", test_opl}, {"dac", test_dac},
     {"chained", test_chained}, {"frame", test_frame}, {"files", test_files}, {"memory", test_memory},
     {"int20", test_int20}, {"fmfx", test_fmfx}, {"filebuf", test_filebuf}, {"palrows", test_palrows},
-    {"fmloops", test_fmloops}, {"fmvoices", test_fmvoices}, {"fmfeedback", test_fmfeedback}, {"fmpeak", test_fmpeak}, {"fmdrums", test_fmdrums}, {"fmdrumkit", test_fmdrumkit}, {"fmsteps", test_fmsteps}, {"fmkeep", test_fmkeep}, {"fmlfo", test_fmlfo}, {"fmlayers", test_fmlayers}, {"fmnorhythm", test_fmnorhythm}, {"paulaout", test_paulaout}, {"cursor", test_cursor},
+    {"fmloops", test_fmloops}, {"fmvoices", test_fmvoices}, {"fmfeedback", test_fmfeedback}, {"fmlooplen", test_fmlooplen}, {"fmpeak", test_fmpeak}, {"fmdrums", test_fmdrums}, {"fmdrumkit", test_fmdrumkit}, {"fmsteps", test_fmsteps}, {"fmkeep", test_fmkeep}, {"fmlfo", test_fmlfo}, {"fmlayers", test_fmlayers}, {"fmnorhythm", test_fmnorhythm}, {"paulaout", test_paulaout}, {"cursor", test_cursor},
 #if !RT_EMS_GUARDS && !RT_EMS_MERGED_ALIASES
     {"guestcall", test_guestcall},
 #endif

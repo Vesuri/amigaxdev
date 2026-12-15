@@ -615,6 +615,16 @@ re-inserts the system copper list after every `WaitTOF`.
     21 dB down, 3-9 dB apart within 15 dB). Those are most of a game's feedback renders, and a
     chip-rate step costs several plain ones: short loops with a quiet feedback-3 modulator were
     two thirds of one game's chip-rate renders, and loop rate for them cut its render work by a third;
+  - render noise (feedback 6–7 with a loud modulator) as a loop of at least 100 ms of the note's
+    periods, a chip sample a loop sample: one period repeated is a buzz at the note's pitch, and
+    a loop of 25 ms was a metallic flutter on a cymbal that the chip plays as white noise (200 ms
+    sounded the same as 100). Its modulator's level in 6 dB steps, so a patch costs a few long
+    renders, not one per level;
+  - keep a loop's length through vibrato and small pitch moves: a carrier with vibrato takes the
+    loop that puts its period 3 clocks above Paula's fastest, a held note's falling pitch keeps
+    its loop to 8 clocks past twice the fastest, and a chip-rate loop keeps its render while its
+    rate moves an eighth either way. A vibrato across a boundary otherwise switches loops every
+    few fields, heard as periodic clicks in a held bass note;
   - average the chip samples without a division per loop sample (the count from a carried
     remainder, the mean by a constant divisor): a 68030's 32-bit divide costs more than the
     chip samples it averages;

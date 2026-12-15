@@ -50,7 +50,12 @@ no VGA registers), runs:
 - fmfeedback: audio/fm_paula.c renders a feedback loop whose modulator is loud enough for its
   feedback at the chip's rate: feedback 7, and feedback 4 at full level, at two pitches of one
   loop length render two loops; feedback 4 9 dB softer, feedback 3 with a 128-byte loop, and no
-  feedback reuse their loop at a new period.
+  feedback reuse their loop at a new period; a noise loop holds 100 ms of unlike periods, and an
+  additive one's carrier at multiple 15 (hundreds of cycles a loop) sounds at its pitch.
+- fmlooplen: audio/fm_paula.c's loop lengths: a carrier with vibrato takes a loop 3 clocks above
+  PERIOD_MIN, a held note's falling pitch keeps its loop to 2 * PERIOD_MIN + 8, a chip-rate loop
+  keeps its render through an eighth of its rate, a noise loop (100 ms of periods) through 2.25 dB
+  of its modulator's level (6 dB steps), not 9 dB.
 - fmpeak: audio/fm_paula.c plays a key-on field of an instant attack at the note's peak, the
   next field at its middle.
 - fmdrums: audio/fm_paula.c's rhythm mode: drums struck in one field play as one sample on one
@@ -148,7 +153,7 @@ CC = os.environ.get("CC", "cc")
 CFLAGS = ["-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror"]
 JOBS = max(1, int(os.environ.get("AMIGA_JOBS") or (os.cpu_count() or 2) // 2))
 TESTS = ("exec", "pit", "irq0", "kbc", "gameport", "opl", "dac", "chained", "frame", "files",
-         "memory", "int20", "fmfx", "filebuf", "palrows", "fmloops", "fmvoices", "fmfeedback", "fmpeak", "fmdrums", "fmdrumkit", "fmsteps", "fmkeep", "fmlfo", "fmlayers", "fmnorhythm", "paulaout", "cursor", "guestcall", "biostick")
+         "memory", "int20", "fmfx", "filebuf", "palrows", "fmloops", "fmvoices", "fmfeedback", "fmlooplen", "fmpeak", "fmdrums", "fmdrumkit", "fmsteps", "fmkeep", "fmlfo", "fmlayers", "fmnorhythm", "paulaout", "cursor", "guestcall", "biostick")
 # Run in a second build, the example with the EGA version's options (EGA below).
 TESTS_EGA = ("ega", "egamouse", "patch")
 # Run in a third build, the example with the DSP's base model (DSP below).
@@ -297,6 +302,14 @@ PLANTS = [
     ("audio/fm_paula.c", "            key |= (uint64_t)kp << NOISE_KP;\n", "", "fmfeedback"),
     ("audio/fm_paula.c", "            struck |= (uint8_t)(1u << (c - FM_DRUMS - 1));\n", "", "fmdrums"),
     ("audio/fm_paula.c", "] >> FM_DRUM_LEVEL_SHIFT);", "]);", "fmdrumlevel"),
+    ("audio/fm_paula.c", "#define NOISE_SPAN 354690u", "#define NOISE_SPAN 88672u", "fmfeedback"),
+    ("audio/fm_paula.c", "    uint32_t ic = (cc / steps << 10) + ((cc % steps << 10) + steps / 2) / steps;",
+     "    uint32_t ic = ((cc << 10) + steps / 2) / steps;", "fmfeedback"),
+    ("audio/fm_paula.c", "uint16_t q = (uint16_t)(((matt + 16) >> 5) << 5);", "uint16_t q = (uint16_t)(((matt + 8) >> 4) << 4);",
+     "fmlooplen"),
+    ("audio/fm_paula.c", "(opl[0x20 + co] & 0x40) ? PERIOD_MIN + 3 : PERIOD_MIN", "PERIOD_MIN", "fmlooplen"),
+    ("audio/fm_paula.c", "period >= 2 * PERIOD_MIN + 8 &&", "period >= 2 * PERIOD_MIN &&", "fmlooplen"),
+    ("audio/fm_paula.c", "- ((m->key >> RATE8) & 0xff) + 1) > 2", "- ((m->key >> RATE8) & 0xff) + 1) != 1", "fmlooplen"),
     ("audio/fm_paula.c", "rhythm = FM_RHYTHM && (opl[0xbd] & 0x20), struck = 0;", "rhythm = (opl[0xbd] & 0x20) != 0, struck = 0;", "fmnorhythm"),
     ("audio/fm_paula.c", "            if (r == 1 && o == drum_op[b]) v = 0;          /* its level is the volume's */\n", "", "fmdrums"),
     ("audio/fm_paula.c", "    if (drum.fields && !--drum.fields) drum.mask = 0;", "    if (drum.fields && !--drum.fields) ++drum.fields;", "fmdrums"),

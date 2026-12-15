@@ -128,12 +128,14 @@ static const uint8_t op_off[9] = {0, 1, 2, 8, 9, 10, 16, 17, 18};
  * doubles a high loop's chip-rate render. */
 #define RATE8 50
 /* A loud modulator with feedback 6-7 is noise on the chip: one period repeated is a buzz at the
- * note's pitch. Its loop holds 2^kp periods (key bits 58-60), at least NOISE_SPAN Paula clocks
- * (25 ms) where the longest loop and the render's 64 cycles allow; its modulator's level in 3 dB
- * steps and a chip sample a loop sample, so a noise loop serves its patch at any pitch of its
- * loop length (a render of eight periods at two chip samples each was 9% of one game's audio). */
+ * note's pitch, and a loop of a few tens of ms a metallic flutter (a cymbal's). Its loop holds
+ * 2^kp periods (key bits 58-61), at least NOISE_SPAN Paula clocks (100 ms; 200 ms sounded the
+ * same), the longest loop's at PERIOD_MIN; its modulator's level in 6 dB steps and a chip sample a
+ * loop sample, so a noise loop serves its patch at any pitch of its loop length and its few long
+ * renders are a patch's, not a level's (a render of eight periods at two chip samples each was
+ * 9% of one game's audio). */
 #define NOISE_KP 58
-#define NOISE_SPAN 88672u
+#define NOISE_SPAN 354690u
 #define RATE8_MIN 8
 #define RATE8_MAX 16
 FM_ALIGNED static const uint16_t chip_matt[8] = {0, 0, 0, 0, 32, 48, 64, 0xffff};
@@ -483,10 +485,12 @@ static inline __attribute__((always_inline)) void render_chip_rate(int8_t *dst, 
     const uint16_t *lc, uint32_t cc, uint32_t cm, uint8_t fb, uint8_t cnt, uint16_t r8)
 {
     uint32_t steps = ((uint32_t)bytes * r8 + 4) >> 3, settle = FB_SETTLE;
-    /* the phases 6.26, the chip's 10-bit phase in the high word (a swap, not a shift): a loop
-     * is under 64 cycles (cc, cm under 2^22), and the increments' rounding moves its end at most
-     * a quarter step of the chip's phase (2^-27 a sample, 2^14 samples at most) */
-    uint32_t ic = ((cc << 10) + steps / 2) / steps, im = ((cm << 10) + steps / 2) / steps;
+    /* the phases 6.26, the chip's 10-bit phase in the high word (a swap, not a shift; a noise
+     * loop's cycles past 64 wrap whole cycles), and the increments' rounding moves its end at
+     * most a quarter step of the chip's phase (2^-27 a sample, 2^14 samples at most); cc << 10
+     * past 32 bits, so its quotient and remainder apart */
+    uint32_t ic = (cc / steps << 10) + ((cc % steps << 10) + steps / 2) / steps;
+    uint32_t im = (cm / steps << 10) + ((cm % steps << 10) + steps / 2) / steps;
     uint32_t pc = 0, pm = 0, k = 0, next, q, r;
     int16_t p1 = 0, p2 = 0, m, c;
     int32_t sum;
@@ -816,7 +820,7 @@ static __attribute__((noinline)) void render(int8_t *dst, uint64_t key, uint16_t
     if (fb && r8) {
         uint16_t mo = (uint16_t)((key >> ADD_MOD) & 511), co = (uint16_t)((key >> ADD_CAR) & 511);
         const uint16_t *lo = linear_exp + ((uint32_t)mo << 3), *lc = linear_exp + ((uint32_t)co << 3);
-        uint8_t kp = (uint8_t)((key >> NOISE_KP) & 7);
+        uint8_t kp = (uint8_t)((key >> NOISE_KP) & 15);
         uint32_t cc = (((uint32_t)mt[mc] << 16) / g) << kp, cm = (((uint32_t)mt[mm] << 16) / g) << kp;
         if (cnt) {      /* each connection its own loop: the test out of the chip samples */
             render_chip_rate(dst, bytes, wm, lm, cw, lo, wave[wfc], lc, cc, cm, fb, 1, r8);
@@ -1091,8 +1095,9 @@ static void voice_cmd(struct fm_voice *v, uint8_t i, const uint8_t *opl, int8_t 
         att = att > ADD_HEADROOM ? (uint16_t)(att - ADD_HEADROOM) : 0;
     }
     if (m->key && m->stamp + 1 == stamp && m->base == key) {
-        /* the same loop; a new pitch only a new period, while the loop's
-         * length stays the longest that keeps it at PERIOD_MIN or above */
+        /* the same loop; a new pitch only a new period, while the loop's length stays the
+         * longest that keeps it at PERIOD_MIN or above (lengthened only 8 clocks past twice
+         * PERIOD_MIN: a vibrato around the boundary would render each field) */
         if (m->x != x) {
             {
                 lg = (uint8_t)((m->key >> 25) & 15);
@@ -1104,11 +1109,13 @@ static void voice_cmd(struct fm_voice *v, uint8_t i, const uint8_t *opl, int8_t 
                     d <<= lg;
                     period = (period_num + d / 2) / d;
                 }
-                if (period < PERIOD_MIN || (period >= 2 * PERIOD_MIN && ((m->key >> 25) & 15) < LOOP_LOG)) {
+                if (period < PERIOD_MIN || (period >= 2 * PERIOD_MIN + 8 && ((m->key >> 25) & 15) < LOOP_LOG)) {
                     period = 0;
                 }
-                /* a feedback loop's chip rate follows the period: past its eighth, a new render */
-                if (period && CHIP_RATE(fb, lg, (m->key >> 16) & 511) && !((m->key >> NOISE_KP) & 7) && rate8(period, lg) != ((m->key >> RATE8) & 0xff)) {
+                /* a feedback loop's chip rate follows the period: past an eighth either side of
+                 * its render's, a new render */
+                if (period && CHIP_RATE(fb, lg, (m->key >> 16) & 511) && !((m->key >> NOISE_KP) & 15) &&
+                    (uint16_t)(rate8(period, lg) - ((m->key >> RATE8) & 0xff) + 1) > 2) {
                     period = 0;
                 }
             }
@@ -1135,12 +1142,14 @@ static void voice_cmd(struct fm_voice *v, uint8_t i, const uint8_t *opl, int8_t 
     m->mq = matt;
     g = repeats(wfc, wfm, opl[0x20 + co] & 15, opl[0x20 + mo] & 15, ((c0 & 1) ? ml : matt) >= MOD_SILENT);
     m->g = g;
+    /* the longest loop at PERIOD_MIN or above; a carrier with vibrato (VIB) 3 clocks above, so
+     * the vibrato's swing keeps the loop */
     for (lg = LOOP_LOG; lg >= 3; --lg) {
         d = x * g;
         if (d > (period_num / PERIOD_MIN >> lg)) continue;
         d <<= lg;
         period = (period_num + d / 2) / d;
-        if (period >= PERIOD_MIN) {
+        if (period >= ((opl[0x20 + co] & 0x40) ? PERIOD_MIN + 3 : PERIOD_MIN)) {
             break;
         }
     }
@@ -1156,14 +1165,12 @@ static void voice_cmd(struct fm_voice *v, uint8_t i, const uint8_t *opl, int8_t 
     if (CHIP_RATE(fb, lg, matt)) {
         key |= (uint64_t)rate8(period, lg) << RATE8;
         if (fb >= 6 && matt < chip_matt[6]) {
-            uint8_t a = mt[opl[0x20 + co] & 15], b = mt[opl[0x20 + mo] & 15];
-            uint8_t cyc = (uint8_t)(((a > b ? a : b) + g - 1) / g);
-            while (lg + kp < LOOP_LOG && (period << (lg + kp)) < NOISE_SPAN && (uint16_t)(cyc << (kp + 1)) < 64) {
+            while (lg + kp < LOOP_LOG && (period << (lg + kp)) < NOISE_SPAN) {
                 ++kp;
             }
             key |= (uint64_t)kp << NOISE_KP;
-            if (kp) {       /* noise: its modulator's level in 3 dB steps, a chip sample a sample */
-                uint16_t q = (uint16_t)(((matt + 8) >> 4) << 4);
+            if (kp) {       /* noise: its modulator's level in 6 dB steps, a chip sample a sample */
+                uint16_t q = (uint16_t)(((matt + 16) >> 5) << 5);
                 key = (key & ~((uint64_t)511 << 16 | (uint64_t)0xff << RATE8)) | (uint64_t)q << 16 | (uint64_t)RATE8_MIN << RATE8;
             }
         }
