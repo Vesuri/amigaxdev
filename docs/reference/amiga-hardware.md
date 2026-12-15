@@ -634,8 +634,21 @@ re-inserts the system copper list after every `WaitTOF`.
     one voice at the layers' summed power, and the voice stays on the layer it plays while that
     layer is held. Voices toggling between layers change the note's timbre and cut it in
     mid-waveform; a voice per fixed group of channels displaces louder notes when a driver
-    spreads its notes over the channels;
-  - take the modulator's level for a field's loop at the field's middle, as the carrier's;
+    spreads its notes over the channels. Of layers keyed together, the one loudest once the
+    attacks end leads: the fastest attack is often a dull doubling layer, and leading with it
+    lost the lead's filter sweep;
+  - rank beyond level, in units of the level's 6 dB: keep the melody (the highest-pitched keyed
+    note within 24 dB of the loudest, noise aside) 6 dB ahead, but only to keep its voice or to
+    start on time; hold a note that missed its start 6 dB back from taking a voice later; give a
+    note keyed in the last four fields 6 dB to keep its voice. By level alone a melody lost its
+    voice to a louder bass note after note, notes cut by a drum came back fields later, and new
+    notes started late and in pieces: heard as wrong notes, where a note that never sounds goes
+    unnoticed in a dense arrangement;
+  - one instrument's sub-bass notes (its lower operator under 60 Hz) take one voice between
+    them, the newest key-on's: sub-bass booms struck in a row took every voice from the music;
+  - take the modulator's level for a field's loop at the field's middle, as the carrier's, an
+    attack's too (as it stood at the field's start a slow attack was silent in its key-on's
+    field, its note a field late and its first loop without its modulator);
   - play every command a fixed number of fields after the field that made it, a key-on's
     restart at the time of the tick it came in plus that delay, from the first interrupt at or
     after it, so starts, envelopes and key-offs keep one latency and notes their lengths.

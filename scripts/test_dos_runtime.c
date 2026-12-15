@@ -1476,6 +1476,136 @@ static void test_fmfeedback(void)
     puts("fmfeedback: a feedback loop with a loud modulator follows the chip's rate; feedback 4 with a 9 dB softer one, feedback 3, and no feedback, a new period; a short loop's feedback 3 with its modulator 27 dB down too, feedback 7 not; feedback 7 loud, 32 unlike periods (100 ms), at a new pitch too; an additive noise loop's carrier at multiple 15 at its pitch");
 }
 
+/* Channel c's pitch: F-number fnum (10 bits) and block, keyed on. */
+static void fm_pitch(uint8_t *opl, int c, int fnum, int block)
+{
+    opl[0xa0 + c] = (uint8_t)fnum;
+    opl[0xb0 + c] = (uint8_t)(0x20 | block << 2 | fnum >> 8);
+}
+
+static int fm_voices_on(const struct fm_voice *voice)
+{
+    int n = 0;
+    for (int i = 0; i < FM_VOICES; ++i) n += voice[i].loop != 0;
+    return n;
+}
+
+/* audio/fm_paula.c's selection beyond level: the melody (the highest keyed note) keeps its voice
+ * against a note 5 dB louder; a note that lost its voice and is no longer new does not come back
+ * 7.5 dB louder than playing ones, nor with the melody's bonus, only 12 dB louder; a note keyed a
+ * field before keeps its voice against a new one 5 dB louder; one instrument's sub-bass notes
+ * (under 60 Hz) take one voice, the newest key-on's, its notes at 80 and 100 Hz two; of layers
+ * keyed together the one loudest once the attacks end leads; a note's attack is judged half a
+ * field on, a moderate attack voiced in its key-on's field. */
+static void test_fmselect(void)
+{
+    static uint8_t opl[256], keyon[FM_KEYS];
+    struct fm_voice voice[FM_VOICES];
+#define FRESH_START() do { memset(opl, 0, sizeof opl); memset(keyon, 0, sizeof keyon); \
+        fm_init(calloc(1, FM_POOL_BYTES), FM_POOL_BYTES); } while (0)
+    /* the melody kept */
+    FRESH_START();
+    fm_note(opl, keyon, 0, 0xc0, 0x10);
+    fm_note(opl, keyon, 1, 0x40, 0x06);
+    fm_note(opl, keyon, 2, 0x50, 0x06);
+    fm_note(opl, keyon, 3, 0x60, 0x06);
+    for (int f = 0; f < 6; ++f) fm_field(opl, keyon, 0, voice);
+    CHECK(fm_voiced(voice, 0) >= 0);
+    fm_note(opl, keyon, 4, 0x80, 0x09);         /* 5 dB over the melody, lower */
+    fm_field(opl, keyon, 0, voice);
+    CHECK(fm_voiced(voice, 0) >= 0 && fm_voiced(voice, 4) < 0);
+
+    /* a note no longer new does not come in late, melody or not, unless well louder */
+    FRESH_START();
+    fm_note(opl, keyon, 0, 0x40, 0x10);
+    fm_note(opl, keyon, 1, 0x50, 0x10);
+    fm_note(opl, keyon, 2, 0x60, 0x10);
+    fm_note(opl, keyon, 3, 0x70, 0x10);
+    fm_note(opl, keyon, 4, 0xc0, 0x1a);         /* the highest, 7.5 dB under the rest */
+    for (int f = 0; f < 6; ++f) {
+        fm_field(opl, keyon, 0, voice);
+        CHECK(fm_voiced(voice, 4) < 0);
+    }
+    for (int tl = 0x19; tl >= 0x06; --tl) {     /* to 7.5 dB over them, 0.75 dB a field (no ramp's jump) */
+        opl[0x43 + 9] = (uint8_t)tl;
+        fm_field(opl, keyon, 0, voice);
+        CHECK(fm_voiced(voice, 4) < 0);
+    }
+    opl[0x43 + 9] = 0x00;                       /* 12 dB over them */
+    fm_field(opl, keyon, 0, voice);
+    CHECK(fm_voiced(voice, 4) >= 0);
+
+    /* a fresh note kept */
+    FRESH_START();
+    fm_note(opl, keyon, 0, 0xc0, 0x00);
+    fm_note(opl, keyon, 1, 0x50, 0x00);
+    fm_note(opl, keyon, 2, 0x60, 0x00);
+    for (int f = 0; f < 6; ++f) fm_field(opl, keyon, 0, voice);
+    fm_note(opl, keyon, 3, 0x40, 0x10);
+    fm_field(opl, keyon, 0, voice);
+    CHECK(fm_voiced(voice, 3) >= 0);
+    fm_note(opl, keyon, 4, 0x48, 0x09);         /* a field on, 5 dB louder */
+    fm_field(opl, keyon, 0, voice);
+    CHECK(fm_voiced(voice, 3) >= 0 && fm_voiced(voice, 4) < 0);
+
+    /* sub-bass: one voice, the newest note's */
+    FRESH_START();
+    fm_note(opl, keyon, 0, 0, 0x00);
+    fm_note(opl, keyon, 1, 0, 0x00);
+    fm_pitch(opl, 0, 422, 1);                   /* 40 Hz */
+    fm_pitch(opl, 1, 527, 1);                   /* 50 Hz */
+    fm_field(opl, keyon, 0, voice);
+    CHECK_EQ(fm_voices_on(voice), 1);
+    CHECK((fm_layers[0] | fm_layers[1]) == 3);
+    fm_field(opl, keyon, 0, voice);
+    fm_note(opl, keyon, 2, 0, 0x00);
+    fm_pitch(opl, 2, 474, 1);                   /* 45 Hz */
+    fm_field(opl, keyon, 0, voice);
+    CHECK_EQ(fm_voices_on(voice), 1);
+    CHECK(fm_voiced(voice, 2) >= 0 && voice[fm_voiced(voice, 2)].restart);
+    FRESH_START();
+    fm_note(opl, keyon, 0, 0, 0x00);
+    fm_note(opl, keyon, 1, 0, 0x00);
+    fm_pitch(opl, 0, 843, 1);                   /* 80 Hz */
+    fm_pitch(opl, 1, 527, 2);                   /* 100 Hz */
+    fm_field(opl, keyon, 0, voice);
+    CHECK_EQ(fm_voices_on(voice), 2);
+
+    /* layers keyed together: the one loudest past the attacks leads */
+    FRESH_START();
+    fm_note(opl, keyon, 0, 0x44, 0x08);
+    fm_note(opl, keyon, 1, 0x44, 0x00);         /* 6 dB louder... */
+    opl[0x63 + 1] = 0x60;                       /* ...its attack slower: under the other in its key-on's field */
+    fm_field(opl, keyon, 0, voice);
+    CHECK(fm_voiced(voice, 1) >= 0 && fm_voiced(voice, 0) < 0 && (fm_layers[1] & 1));
+
+    /* an attack judged half a field on: voiced in its key-on's field, its loop with its
+     * modulator's (a pure sine without) */
+    FRESH_START();
+    fm_note(opl, keyon, 0, 0x44, 0x00);
+    opl[0x40] = 0x00;
+    opl[0x60] = opl[0x63] = 0x60;
+    fm_field(opl, keyon, 0, voice);
+    int v = fm_voiced(voice, 0);
+    CHECK(v >= 0 && voice[v].volume > 0);
+    {
+        double best = 0, total = 0;
+        int n = voice[v].bytes;
+        for (int k = 1; k < n / 2; ++k) {
+            double re = 0, im = 0;
+            for (int i = 0; i < n; ++i) {
+                re += voice[v].loop[i] * cos(2 * 3.14159265358979 * k * i / n);
+                im += voice[v].loop[i] * sin(2 * 3.14159265358979 * k * i / n);
+            }
+            total += re * re + im * im;
+            best = re * re + im * im > best ? re * re + im * im : best;
+        }
+        CHECK(best < 0.9 * total);
+    }
+#undef FRESH_START
+    puts("fmselect: the melody kept against a note 5 dB louder; a note no longer new not late unless 12 dB louder; a fresh note kept; sub-bass one voice, the newest's, 80 and 100 Hz two; layers led by the loudest past the attacks; an attack judged half a field on");
+}
+
 /* audio/fm_paula.c's loop lengths: a carrier with vibrato takes a loop 3 clocks above PERIOD_MIN;
  * a held note's falling pitch keeps its loop to 8 clocks past twice PERIOD_MIN; a chip-rate loop
  * keeps its render through an eighth's move of its rate; a noise loop through 2.25 dB of its
@@ -1834,7 +1964,8 @@ static void test_fmdrums(void)
     CHECK(fields * 331 < bytes + 331);
 
     /* a drum's level for a voice is its doubled output's: the hi-hat at a note's total level
-     * sounds 6 dB over it and takes a voice from four held notes */
+     * sounds 6 dB over it and takes a voice from four held notes (held past the fresh notes'
+     * fields) */
     memset(opl, 0, sizeof opl);
     memset(keyon, 0, sizeof keyon);
     fm_init(calloc(1, FM_POOL_BYTES), FM_POOL_BYTES);
@@ -1845,8 +1976,7 @@ static void test_fmdrums(void)
     fm_drum_regs(opl);
     opl[0x40 + 0x11] = 0x08;
     opl[0xbd] = 0x20;
-    fm_field(opl, keyon, 0, voice);
-    fm_field(opl, keyon, 0, voice);
+    for (int f = 0; f < 6; ++f) fm_field(opl, keyon, 0, voice);
     CHECK(fm_voiced(voice, FM_DRUMS) < 0);
     fm_strike(opl, keyon, 0x01);
     fm_field(opl, keyon, 0, voice);
@@ -3120,7 +3250,7 @@ static const struct { const char *name; void (*run)(void); } tests[] = {
     {"gameport", test_gameport}, {"opl", test_opl}, {"dac", test_dac},
     {"chained", test_chained}, {"frame", test_frame}, {"files", test_files}, {"memory", test_memory},
     {"int20", test_int20}, {"fmfx", test_fmfx}, {"filebuf", test_filebuf}, {"palrows", test_palrows},
-    {"fmloops", test_fmloops}, {"fmvoices", test_fmvoices}, {"fmfeedback", test_fmfeedback}, {"fmlooplen", test_fmlooplen}, {"fmpeak", test_fmpeak}, {"fmdrums", test_fmdrums}, {"fmdrumkit", test_fmdrumkit}, {"fmsteps", test_fmsteps}, {"fmkeep", test_fmkeep}, {"fmlfo", test_fmlfo}, {"fmlayers", test_fmlayers}, {"fmnorhythm", test_fmnorhythm}, {"paulaout", test_paulaout}, {"cursor", test_cursor},
+    {"fmloops", test_fmloops}, {"fmvoices", test_fmvoices}, {"fmfeedback", test_fmfeedback}, {"fmlooplen", test_fmlooplen}, {"fmselect", test_fmselect}, {"fmpeak", test_fmpeak}, {"fmdrums", test_fmdrums}, {"fmdrumkit", test_fmdrumkit}, {"fmsteps", test_fmsteps}, {"fmkeep", test_fmkeep}, {"fmlfo", test_fmlfo}, {"fmlayers", test_fmlayers}, {"fmnorhythm", test_fmnorhythm}, {"paulaout", test_paulaout}, {"cursor", test_cursor},
 #if !RT_EMS_GUARDS && !RT_EMS_MERGED_ALIASES
     {"guestcall", test_guestcall},
 #endif

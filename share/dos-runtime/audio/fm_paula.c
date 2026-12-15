@@ -93,6 +93,23 @@ static const uint8_t op_off[9] = {0, 1, 2, 8, 9, 10, 16, 17, 18};
 #define PERIOD_MIN 124
 #define ATT_SILENT 224              /* voltab ends */
 #define STICKY 16                   /* 3 dB before a voice changes channel */
+/* Beyond level (0.1875 dB units off a score): the melody, the highest-pitched keyed note within
+ * MELODY_WIN of the loudest keyed one (noise aside), MELODY to keep its voice or start on time,
+ * never to start late; a note neither playing nor keyed in the last START_FIELDS fields LATE
+ * more to take a voice (a note starting fields late sounds wrong, not quiet); a playing note
+ * keyed in the last FRESH_FIELDS fields FRESH more to keep it (a drum cut new notes' attacks).
+ * By level alone a game's melody lost a bass's voice note after note, and notes came in late
+ * and in pieces. */
+#define MELODY 32
+#define MELODY_WIN 128
+#define LATE 32
+#define FRESH 32
+#define START_FIELDS 2
+#define FRESH_FIELDS 4
+/* Sub-bass: one instrument's notes whose lower operator's partial is under 60 Hz (F-number <<
+ * block times the lower multiplier in halves, against SUB_PITCH) join one group, as layers do,
+ * the newest key-on playing: booms struck in a row took every voice from the music. */
+#define SUB_PITCH (60u * 2097152u / 49716u)
 #define MOD_STEP 4                  /* 0.75 dB quantization; keys retain 0.1875 dB units */
 #define MOD_SILENT 384               /* steps: 72 dB down, no modulation */
 #define MOD_HOLD 0                  /* do not hold a stale timbre */
@@ -180,6 +197,7 @@ struct entry {
 
 FM_ALIGNED static struct op ops[18];
 static uint8_t last_keyon[FM_KEYS];
+static uint8_t keyage[9];           /* fields since each channel's key-on, 255 at most */
 FM_ALIGNED static int8_t voice_ch[FM_VOICES] = {-1, -1, -1, -1};
 FM_ALIGNED static int8_t *pool;
 static uint16_t pool_pages;
@@ -350,6 +368,18 @@ static uint32_t eg_mid(const struct op *o, const uint8_t *opl, uint8_t off, uint
         r += rate_step(sr & 15, ks, &hi) >> 1;
         return r < 0x1f8u << 8 ? r : 0x1ffu << 8;
     }
+}
+
+/* The envelope the coming field holds, its middle's: eg_mid, an attack advanced half a field
+ * too (as it stood, a slow attack's note ranked a field behind and its loop was a field dull). */
+static uint32_t eg_coming(const struct op *o, const uint8_t *opl, uint8_t off, uint8_t ks)
+{
+    if (o->gen == ATTACK) {
+        struct op q = *o;
+        eg_advance(&q, opl, off, ks, 128);
+        return q.rout;
+    }
+    return eg_mid(o, opl, off, ks);
 }
 
 /* Attenuation (0.1875 dB) of an operator: envelope, total level, key scale. */
@@ -860,6 +890,7 @@ void fm_init(int8_t *p, uint32_t bytes)
     first_free = 0;
     pages_free = pool_pages;
     for (i = 0; i < FM_KEYS; ++i) last_keyon[i] = 0;
+    for (i = 0; i < 9; ++i) keyage[i] = 0;
     drum.mask = drum.fields = drum.hit = 0;
     kit_n = 0;
     fm_drum_misses = 0;
@@ -1062,7 +1093,7 @@ static void voice_cmd(struct fm_voice *v, uint8_t i, const uint8_t *opl, int8_t 
         /* the modulator's level the coming field holds, its middle's, as the carrier's */
         struct op o = ops[2 * c];
         uint8_t ksv = (uint8_t)(block << 1 | ((fnum >> 9) & 1));
-        o.rout = eg_mid(&o, opl, mo, (opl[0x20 + mo] & 0x10) ? ksv : ksv >> 2);
+        o.rout = eg_coming(&o, opl, mo, (opl[0x20 + mo] & 0x10) ? ksv : ksv >> 2);
         raw = op_att(&o, opl, mo, fnum, block);
     }
     matt = raw >= MOD_SILENT ? MOD_SILENT :
@@ -1219,6 +1250,37 @@ static uint8_t same_patch(const uint8_t *opl, uint8_t c, uint8_t d)
         if (ws && ((opl[0xe0 + oc] ^ opl[0xe0 + od]) & 3)) return 0;
     }
     return 1;
+}
+
+/* Channel c's level once its attack ends: the carrier's total level and key scale (additive:
+ * the louder operator's), for layers keyed together: the one loudest then leads, not the one
+ * whose attack is fastest (that one is often the dull doubling layer). */
+static uint16_t peak_att(const uint8_t *opl, uint8_t c)
+{
+    uint8_t b0 = opl[0xb0 + c], k, n = (opl[0xc0 + c] & 1) ? 2 : 1;
+    uint16_t fnum = (uint16_t)(opl[0xa0 + c] | (b0 & 3) << 8), best = 0xffff;
+    int16_t ksl = (int16_t)((kslrom[fnum >> 6] << 2) - ((8 - ((b0 >> 2) & 7)) << 5));
+    if (ksl < 0) ksl = 0;
+    for (k = 0; k < n; ++k) {
+        uint8_t lv = opl[0x40 + op_off[c] + 3 - 3 * k];
+        uint16_t a = (uint16_t)(((lv & 0x3f) << 2) + (ksl >> kslshift[lv >> 6]));
+        if (a < best) best = a;
+    }
+    return best;
+}
+
+/* Channel c is noise: FM with feedback 6-7 and its modulator's total level within 12 dB. */
+static uint8_t noisy(const uint8_t *opl, uint8_t c)
+{
+    uint8_t c0 = opl[0xc0 + c];
+    return !(c0 & 1) && ((c0 >> 1) & 7) >= 6 && (opl[0x40 + op_off[c]] & 63) < 16;
+}
+
+/* Channel c's pitch as heard: F-number << block times the lower multiplier (in halves). */
+static uint32_t note_pitch(const uint8_t *opl, uint8_t c)
+{
+    uint8_t mc = mt[opl[0x23 + op_off[c]] & 15], mm = mt[opl[0x20 + op_off[c]] & 15];
+    return ((uint32_t)(opl[0xa0 + c] | (opl[0xb0 + c] & 3) << 8) << ((opl[0xb0 + c] >> 2) & 7)) * (mc < mm ? mc : mm);
 }
 
 /* Channel c's steps' envelopes (step_op, step_mod): each step's from the steps' start
@@ -1691,7 +1753,7 @@ static __attribute__((noinline)) void channel_levels(const uint8_t *opl, const u
             uint8_t off = (uint8_t)(mo + 3 * k);
             uint16_t a;
             uint8_t ksr = (opl[0x20 + off] & 0x10) ? ksv : ksv >> 2, hi;
-            o.rout = eg_mid(&o, opl, off, ksr);
+            o.rout = eg_coming(&o, opl, off, ksr);
             /* a key-on's field at its envelope's mean from the peak (key_mean): an instant
              * attack's loudest stretch came between the key-on and this field, and a fast decay
              * has lost it by mid-field; not a note released again within the field (its release
@@ -1742,6 +1804,7 @@ void fm_field(const uint8_t *opl, const uint8_t *keyon, uint16_t mute_mask, stru
         newkey[c] = keyon[c] != last_keyon[c];
         last_keyon[c] = keyon[c];
     }
+    for (c = 0; c < 9; ++c) keyage[c] = newkey[c] ? 0 : keyage[c] < 255 ? (uint8_t)(keyage[c] + 1) : 255;
 #if FM_RHYTHM
     for (c = FM_DRUMS + 1; c < FM_KEYS; ++c) {
         if (keyon[c] != last_keyon[c]) {
@@ -1799,6 +1862,8 @@ void fm_field(const uint8_t *opl, const uint8_t *keyon, uint16_t mute_mask, stru
         uint32_t x[9];
         uint8_t d, lead[9];
         uint16_t grouped = 0;   /* the leads of two or more layers: a lone note's group is itself */
+        uint16_t subg = 0;      /* the leads of groups joined as sub-bass */
+        uint16_t low = 0;       /* sub-bass channels, noise aside */
         uint8_t aud[9], na = 0, a, b;   /* the audible channels, the only ones paired */
         for (c = 0; c < 9; ++c) {
             lead[c] = c;
@@ -1806,6 +1871,7 @@ void fm_field(const uint8_t *opl, const uint8_t *keyon, uint16_t mute_mask, stru
             if (!(taken >> c & 1) && att[c] < ATT_SILENT) {
                 x[c] = (uint32_t)(opl[0xa0 + c] | (opl[0xb0 + c] & 3) << 8) << ((opl[0xb0 + c] >> 2) & 7);
                 aud[na++] = c;
+                if (note_pitch(opl, c) < SUB_PITCH && !noisy(opl, c)) low |= (uint16_t)(1u << c);
             }
         }
         fm_layers[FM_DRUMS] = 1u << FM_DRUMS;
@@ -1820,24 +1886,35 @@ void fm_field(const uint8_t *opl, const uint8_t *keyon, uint16_t mute_mask, stru
                 d = aud[b];
                 xd = x[d];
                 df = xc < xd ? xd - xc : xc - xd;
-                if (df > lim || lead[d] != d) continue;
-                if ((xc < xd ? xc : xd) && df * UNISON_DIV <= (xc < xd ? xc : xd) && same_patch(opl, c, d)) {
+                uint8_t sub = (low >> c & 1) && (low >> d & 1);
+                if (lead[d] != d || (df > lim && !sub)) continue;
+                if ((((xc < xd ? xc : xd) && df * UNISON_DIV <= (xc < xd ? xc : xd)) || sub) && same_patch(opl, c, d)) {
                     lead[d] = c;
                     grouped |= (uint16_t)(1u << c);
+                    if (df > lim) subg |= (uint16_t)(1u << c);
                 }
             }
         }
         for (c = 0; grouped && c < 9; ++c) {
             uint8_t best = 0xff, rank = 0, r;
-            uint16_t sum = 0xffff;
+            uint16_t sum = 0xffff, pk = 0xffff, best_pk = 0xffff;
             if (!(grouped >> c & 1)) continue;
             grouped &= (uint16_t)~(1u << c);
             for (d = c; d < 9; ++d) {
                 if (lead[d] != c) continue;
-                r = newkey[d] ? 2 : 0;
+                /* the voiced member held 3, a new key-on 2 (in sub-bass 4: the newest plays),
+                 * the voiced member released 1; new key-ons by their level once attacks end */
+                r = newkey[d] ? (subg >> c & 1 ? 4 : 2) : 0;
                 for (i = 0; i < FM_VOICES; ++i)
                     if (voice_ch[i] == (int8_t)d) r = (opl[0xb0 + d] & 0x20) && !newkey[d] ? 3 : r > 1 ? r : 1;
-                if (best == 0xff || r > rank || (r == rank && att[d] < att[best])) { best = d; rank = r; }
+                if (r == 2 || r == 4) pk = peak_att(opl, d);
+                if (best == 0xff || r > rank ||
+                    (r == rank && (r == 2 || r == 4 ? pk < best_pk || (pk == best_pk && att[d] < att[best])
+                                                    : att[d] < att[best]))) {
+                    best = d;
+                    rank = r;
+                    best_pk = pk;
+                }
                 if (sum == 0xffff) sum = att[d];
                 else {
                     uint16_t a = sum < att[d] ? sum : att[d], df = (uint16_t)(sum < att[d] ? att[d] - sum : sum - att[d]);
@@ -1858,6 +1935,32 @@ void fm_field(const uint8_t *opl, const uint8_t *keyon, uint16_t mute_mask, stru
     for (c = 0; c < FM_SOURCES; ++c) {
         score[c] = (taken >> c & 1) || att[c] >= ATT_SILENT ? 0x7fff : (int16_t)att[c];
         if (score[c] != 0x7fff) available |= (uint16_t)(1u << c);
+    }
+    {
+        uint16_t voiced = 0, started = 0, young = 0, loud = ATT_SILENT;
+        uint32_t tf = 0, f;
+        int8_t top = -1;
+        for (i = 0; i < FM_VOICES; ++i)
+            if (voice_ch[i] >= 0) voiced |= (uint16_t)(1u << voice_ch[i]);
+        for (c = 0; c < 9; ++c) {
+            if (keyage[c] <= START_FIELDS) started |= (uint16_t)(1u << c);
+            if (keyage[c] <= FRESH_FIELDS) young |= (uint16_t)(1u << c);
+            if (score[c] != 0x7fff && (opl[0xb0 + c] & 0x20) && !noisy(opl, c) && att[c] < loud) loud = att[c];
+        }
+        for (c = 0; c < 9; ++c) {
+            if (score[c] == 0x7fff || !(opl[0xb0 + c] & 0x20) || noisy(opl, c) || att[c] > loud + MELODY_WIN) continue;
+            f = note_pitch(opl, c);
+            if (f > tf) {
+                tf = f;
+                top = (int8_t)c;
+            }
+        }
+        if (top >= 0 && ((voiced >> top & 1) || (fm_layers[(uint8_t)top] & started))) score[(uint8_t)top] -= MELODY;
+        for (c = 0; c < 9; ++c) {
+            if (score[c] == 0x7fff) continue;
+            if (!(voiced >> c & 1) && !(fm_layers[c] & started)) score[c] += LATE;
+            else if ((voiced >> c & 1) && (fm_layers[c] & young)) score[c] -= FRESH;
+        }
     }
     for (i = 0; i < FM_VOICES; ++i) {
         int8_t ch = voice_ch[i];

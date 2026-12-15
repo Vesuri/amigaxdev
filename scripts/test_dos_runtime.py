@@ -56,6 +56,13 @@ no VGA registers), runs:
   PERIOD_MIN, a held note's falling pitch keeps its loop to 2 * PERIOD_MIN + 8, a chip-rate loop
   keeps its render through an eighth of its rate, a noise loop (100 ms of periods) through 2.25 dB
   of its modulator's level (6 dB steps), not 9 dB.
+- fmselect: audio/fm_paula.c's selection beyond level: the melody (the highest keyed note) keeps
+  its voice against a note 5 dB louder; a note no longer new does not come in late 7.5 dB louder
+  than playing ones, nor with the melody's bonus, only 12 dB louder; a note keyed a field before
+  keeps its voice against a new one 5 dB louder; one instrument's sub-bass notes take one voice,
+  the newest key-on's (at 80 and 100 Hz two); of layers keyed together the one loudest past the
+  attacks leads; an attack is judged half a field on (voiced in its key-on's field, its loop with
+  its attacking modulator).
 - fmpeak: audio/fm_paula.c plays a key-on field of an instant attack at the note's peak, the
   next field at its middle.
 - fmdrums: audio/fm_paula.c's rhythm mode: drums struck in one field play as one sample on one
@@ -153,7 +160,7 @@ CC = os.environ.get("CC", "cc")
 CFLAGS = ["-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror"]
 JOBS = max(1, int(os.environ.get("AMIGA_JOBS") or (os.cpu_count() or 2) // 2))
 TESTS = ("exec", "pit", "irq0", "kbc", "gameport", "opl", "dac", "chained", "frame", "files",
-         "memory", "int20", "fmfx", "filebuf", "palrows", "fmloops", "fmvoices", "fmfeedback", "fmlooplen", "fmpeak", "fmdrums", "fmdrumkit", "fmsteps", "fmkeep", "fmlfo", "fmlayers", "fmnorhythm", "paulaout", "cursor", "guestcall", "biostick")
+         "memory", "int20", "fmfx", "filebuf", "palrows", "fmloops", "fmvoices", "fmfeedback", "fmlooplen", "fmselect", "fmpeak", "fmdrums", "fmdrumkit", "fmsteps", "fmkeep", "fmlfo", "fmlayers", "fmnorhythm", "paulaout", "cursor", "guestcall", "biostick")
 # Run in a second build, the example with the EGA version's options (EGA below).
 TESTS_EGA = ("ega", "egamouse", "patch")
 # Run in a third build, the example with the DSP's base model (DSP below).
@@ -285,7 +292,7 @@ PLANTS = [
     ("ports.c", "        v = (uint8_t)(0x2a | dsp_busy);\n        dsp_busy ^= 0x80;\n        break;\n#else\n    case 0x22c: v = 0x2a;",
      "        v = (uint8_t)(0x2a | dsp_busy);\n        break;\n#else\n    case 0x22c: v = 0x2a;", "dsp"),
     ("audio/fm_paula.c", "    bucket[bucket_of(key)] = (int16_t)slot;\n", "", "fmloops"),
-    ("audio/fm_paula.c", "df * UNISON_DIV <= (xc < xd ? xc : xd) && same_patch(opl, c, d)) {", "df * UNISON_DIV < (xc < xd ? xc : xd) / 1024 && same_patch(opl, c, d)) {", "fmvoices"),
+    ("audio/fm_paula.c", "df * UNISON_DIV <= (xc < xd ? xc : xd)) || sub) && same_patch(opl, c, d)) {", "df * UNISON_DIV < (xc < xd ? xc : xd) / 1024) || sub) && same_patch(opl, c, d)) {", "fmvoices"),
     ("audio/fm_paula.c", "r = (opl[0xb0 + d] & 0x20) && !newkey[d] ? 3 : r > 1 ? r : 1;", "r = r > 1 ? r : 1;", "fmvoices"),
     ("audio/fm_paula.c", "            choice[i] = choose_channel(score, 0, FM_SOURCES - 1);",
      "            choice[i] = choose_channel(score, (uint8_t)(i < 3 ? 3 * i : 0), (uint8_t)(i < 3 ? 3 * i + 2 : 8));", "fmvoices"),
@@ -310,6 +317,19 @@ PLANTS = [
     ("audio/fm_paula.c", "(opl[0x20 + co] & 0x40) ? PERIOD_MIN + 3 : PERIOD_MIN", "PERIOD_MIN", "fmlooplen"),
     ("audio/fm_paula.c", "period >= 2 * PERIOD_MIN + 8 &&", "period >= 2 * PERIOD_MIN &&", "fmlooplen"),
     ("audio/fm_paula.c", "- ((m->key >> RATE8) & 0xff) + 1) > 2", "- ((m->key >> RATE8) & 0xff) + 1) != 1", "fmlooplen"),
+    ("audio/fm_paula.c", "#define MELODY 32\n", "#define MELODY 0\n", "fmselect"),
+    ("audio/fm_paula.c", "#define MELODY_WIN 128\n", "#define MELODY_WIN 0\n", "fmselect"),
+    ("audio/fm_paula.c", "if (top >= 0 && ((voiced >> top & 1) || (fm_layers[(uint8_t)top] & started))) score",
+     "if (top >= 0) score", "fmselect"),
+    ("audio/fm_paula.c", "#define LATE 32\n", "#define LATE 0\n", "fmselect"),
+    ("audio/fm_paula.c", "#define START_FIELDS 2\n", "#define START_FIELDS 255\n", "fmselect"),
+    ("audio/fm_paula.c", "#define FRESH 32\n", "#define FRESH 0\n", "fmselect"),
+    ("audio/fm_paula.c", "#define SUB_PITCH (60u * 2097152u / 49716u)", "#define SUB_PITCH 0u", "fmselect"),
+    ("audio/fm_paula.c", "r = newkey[d] ? (subg >> c & 1 ? 4 : 2) : 0;", "r = newkey[d] ? (subg >> c & 1 ? 2 : 2) : 0;", "fmselect"),
+    ("audio/fm_paula.c", "(r == rank && (r == 2 || r == 4 ? pk < best_pk", "(r == rank && (0 ? pk < best_pk", "fmselect"),
+    ("audio/fm_paula.c", "            o.rout = eg_coming(&o, opl, off, ksr);", "            o.rout = eg_mid(&o, opl, off, ksr);", "fmselect"),
+    ("audio/fm_paula.c", "        o.rout = eg_coming(&o, opl, mo, (opl[0x20 + mo] & 0x10) ? ksv : ksv >> 2);",
+     "        o.rout = eg_mid(&o, opl, mo, (opl[0x20 + mo] & 0x10) ? ksv : ksv >> 2);", "fmselect"),
     ("audio/fm_paula.c", "rhythm = FM_RHYTHM && (opl[0xbd] & 0x20), struck = 0;", "rhythm = (opl[0xbd] & 0x20) != 0, struck = 0;", "fmnorhythm"),
     ("audio/fm_paula.c", "            if (r == 1 && o == drum_op[b]) v = 0;          /* its level is the volume's */\n", "", "fmdrums"),
     ("audio/fm_paula.c", "    if (drum.fields && !--drum.fields) drum.mask = 0;", "    if (drum.fields && !--drum.fields) ++drum.fields;", "fmdrums"),
