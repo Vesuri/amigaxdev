@@ -709,6 +709,9 @@
  *                               bit 5; fm_drum_kit, tools/fm-drum-kit) for a game whose songs
  *                               use them; 0 leaves them out of fm_field (about 350 68020 cycles
  *                               a field less), channels 6-8 melodic whatever BDh says
+ * FM_DRUM_LEVEL_SHIFT           optional, default 0: the rhythm drums' samples (a strike's,
+ *                               the kit's, drums struck together) shifted right by it as
+ *                               rendered: 1 is 6 dB lower, as FM_LEVEL_SHIFT 6 is for the loops
  * FM_FIELD_LFO                  optional, default 1: fm_field applies the chip's LFOs at the
  *                               field's middle (BDh's depths): the tremolo on the level of an
  *                               operator with AM, the vibrato on the carrier's F-number (the

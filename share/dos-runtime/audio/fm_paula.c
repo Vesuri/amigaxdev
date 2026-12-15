@@ -558,8 +558,10 @@ static uint16_t rate8(uint32_t period, uint8_t lg)
  * cymbal phases from the hi-hat's and cymbal's phase bits and the noise LFSR; each output twice
  * a channel's. A Paula voice tops out at one channel's peak, so the doubling is in the sample:
  * rendered at four times its peak through a soft clip (drum_sat), the doubling and as much
- * again to make up in loudness for the peaks a voice can't play (by ear the nearest the chip);
- * the volume a channel's level (the melodic voices' scale untouched). */
+ * again to make up in loudness for the peaks a voice can't play (by ear the nearest the chip),
+ * then shifted right by FM_DRUM_LEVEL_SHIFT (6 dB a step, the soft clip's shape kept; drums
+ * struck together then sum below the int8 limits); the volume a channel's level (the melodic
+ * voices' scale untouched). */
 /* 127 tanh(x / 127): a drum sample at four times its peak, its magnitude x 0-508 */
 static const uint8_t drum_sat[509] = {
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
@@ -751,7 +753,10 @@ static uint16_t drum_render(int8_t *dst, uint16_t len_max, uint16_t bytes, uint8
                     }
                 }
                 sum = (sum * scale) >> 16;
-                *dst++ = (int8_t)(sum < 0 ? -drum_sat[-sum > 508 ? 508 : -sum] : drum_sat[sum > 508 ? 508 : sum]);
+                {
+                    int8_t s = (int8_t)(drum_sat[sum < 0 ? (-sum > 508 ? 508 : -sum) : (sum > 508 ? 508 : sum)] >> FM_DRUM_LEVEL_SHIFT);
+                    *dst++ = sum < 0 ? (int8_t)-s : s;
+                }
             }
         }
         dacc += drum_dt;

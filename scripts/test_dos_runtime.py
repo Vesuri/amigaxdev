@@ -67,6 +67,8 @@ no VGA registers), runs:
   operator's volume, and neither moves a note without them.
 - fmlayers: fm_layers, a unison voice's channels its group's, a single note's its own; another
   instrument (a different multiplier) on the same note is not a layer.
+- fmdrumlevel: FM_DRUM_LEVEL_SHIFT 1 (run in the EMS build): a drum's sample at half the main
+  build's level (its peak 33-63), drums struck together summed below the int8 limits.
 - fmnorhythm: FM_RHYTHM 0 (run in the DSP build, whose example config leaves it off): with
   rhythm mode set, the drums play nothing and channel 7's note plays as a melodic channel.
 - fmkeep: a loop stays the fm_keep fields after its last use (a pool of two loops, three patches).
@@ -151,8 +153,8 @@ TESTS = ("exec", "pit", "irq0", "kbc", "gameport", "opl", "dac", "chained", "fra
 TESTS_EGA = ("ega", "egamouse", "patch")
 # Run in a third build, the example with the DSP's base model (DSP below).
 TESTS_DSP = ("dsp",)
-# Run in a fourth build, the example with EMS and EMMXXXX0 (EMS below).
-TESTS_EMS = ("emm",)
+# Run in a fourth build, the example with EMS and EMMXXXX0, and the drums 6 dB lower (EMS below).
+TESTS_EMS = ("emm", "fmdrumlevel")
 # Run in a fifth build, the example with an EXEPACK root (EXEPACK below).
 TESTS_EXEPACK = ("exepack",)
 # Run in a sixth build, the example with counter reads without a latch (UNLATCHED below).
@@ -294,6 +296,7 @@ PLANTS = [
     ("audio/fm_paula.c", "o.rout = key_mean(opl, off, ksr);", "o.rout = 0 * key_mean(opl, off, ksr);", "fmpeak"),
     ("audio/fm_paula.c", "            key |= (uint64_t)kp << NOISE_KP;\n", "", "fmfeedback"),
     ("audio/fm_paula.c", "            struck |= (uint8_t)(1u << (c - FM_DRUMS - 1));\n", "", "fmdrums"),
+    ("audio/fm_paula.c", "] >> FM_DRUM_LEVEL_SHIFT);", "]);", "fmdrumlevel"),
     ("audio/fm_paula.c", "rhythm = FM_RHYTHM && (opl[0xbd] & 0x20), struck = 0;", "rhythm = (opl[0xbd] & 0x20) != 0, struck = 0;", "fmnorhythm"),
     ("audio/fm_paula.c", "            if (r == 1 && o == drum_op[b]) v = 0;          /* its level is the volume's */\n", "", "fmdrums"),
     ("audio/fm_paula.c", "    if (drum.fields && !--drum.fields) drum.mask = 0;", "    if (drum.fields && !--drum.fields) ++drum.fields;", "fmdrums"),
@@ -376,7 +379,7 @@ DSP = {"RT_DEV_DSP": "1"}
 EMS_CONSTANTS = ["#define RT_EMS_PAGES 0x0040u", "#define RT_EMS_DRIVER_SEG 0xc400",
                  "#define RT_EMS_STORE_PAGES 16"]
 # EMS and EMMXXXX0 over the example (the fourth build's profile).
-EMS = {"RT_EMS": "1", "RT_DOS_EMM_DEVICE": "1"}
+EMS = {"RT_EMS": "1", "RT_DOS_EMM_DEVICE": "1", "FM_RHYTHM": "1", "FM_DRUM_LEVEL_SHIFT": "1"}
 # An EXEPACK root over the example (the fifth build's profile).
 EXEPACK = {"RT_EXEC_EXEPACK": "1"}
 # Counter reads without a latch over the example (the sixth build's profile), and an OPL3's

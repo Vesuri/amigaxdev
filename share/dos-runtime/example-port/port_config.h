@@ -217,6 +217,7 @@
 #define FM_EFFECT_ATTACK_END 1
 #define FM_EFFECT_SHORT_FADE 0
 #define FM_RHYTHM 0                /* the songs use no rhythm-mode drums */
+#define FM_DRUM_LEVEL_SHIFT 0      /* the drums at their rendered level (none here) */
 #define SB_QUEUE 1
 
 #endif

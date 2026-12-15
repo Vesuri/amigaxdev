@@ -1590,6 +1590,34 @@ static void fm_strike(uint8_t *opl, uint8_t *keyon, uint8_t m)
     }
 }
 
+#if FM_RHYTHM && FM_DRUM_LEVEL_SHIFT
+/* FM_DRUM_LEVEL_SHIFT 1 (the EMS build's config): a drum's sample at half fmdrums' level (the
+ * soft clip's 127 halved), drums struck together summed below the int8 limits */
+static void test_fmdrumlevel(void)
+{
+    static uint8_t opl[256], keyon[FM_KEYS];
+    struct fm_voice voice[FM_VOICES];
+    fm_init(calloc(1, FM_POOL_BYTES), FM_POOL_BYTES);
+    fm_drum_regs(opl);
+    fm_strike(opl, keyon, 0x10);
+    fm_field(opl, keyon, 0, voice);
+    int v = fm_voiced(voice, FM_DRUMS), peak = 0;
+    CHECK(v >= 0);
+    for (int i = 0; i < voice[v].bytes; ++i) peak = abs(voice[v].loop[i]) > peak ? abs(voice[v].loop[i]) : peak;
+    CHECK(peak > 32 && peak <= 127 >> FM_DRUM_LEVEL_SHIFT);
+    opl[0xbd] = 0x20;
+    fm_field(opl, keyon, 0, voice);
+    fm_strike(opl, keyon, 0x11);
+    fm_field(opl, keyon, 0, voice);
+    v = fm_voiced(voice, FM_DRUMS);
+    CHECK(v >= 0 && voice[v].restart);
+    peak = 0;
+    for (int i = 0; i < voice[v].bytes; ++i) peak = abs(voice[v].loop[i]) > peak ? abs(voice[v].loop[i]) : peak;
+    CHECK(peak > 32 && peak < 127);
+    puts("fmdrumlevel: FM_DRUM_LEVEL_SHIFT 1 halves a drum's sample, drums struck together sum unclipped");
+}
+#endif
+
 /* FM_RHYTHM 0: rhythm mode set in BDh and drums struck play nothing, and channel 7 keyed on
  * plays its note as a melodic channel (the DSP build's config) */
 static void test_fmnorhythm(void)
@@ -3005,6 +3033,9 @@ static const struct { const char *name; void (*run)(void); } tests[] = {
 #endif
 #if RT_DOS_EMM_DEVICE
     {"emm", test_emm},
+#endif
+#if FM_RHYTHM && FM_DRUM_LEVEL_SHIFT
+    {"fmdrumlevel", test_fmdrumlevel},
 #endif
 #if RT_DEV_EGA
     {"ega", test_ega}, {"egamouse", test_egamouse}, {"patch", test_patch},
