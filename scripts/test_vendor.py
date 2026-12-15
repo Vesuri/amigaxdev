@@ -91,8 +91,11 @@ def main():
         (port / 'runs/r1').mkdir(parents=True)
         commit(port, 'port')
 
-        # sync, verify
-        quiet(lambda: V.sync(TREE, port, str(ax), None))
+        # sync refuses a DEST it did not vendor, unless told to replace it; then sync, verify
+        expect_fail('sync over an unvendored directory', lambda: V.sync(TREE, port, str(ax), None), 'NOT VENDORED')
+        if not (port / 'translator/old.py').is_file():
+            sys.exit('FAIL: a refused sync changed the directory')
+        quiet(lambda: V.sync(TREE, port, str(ax), None, replace=True))
         if (port / 'translator/old.py').exists() or not (port / 'translator/harness/h.py').is_file():
             sys.exit('FAIL: sync did not replace the copy')
         if not os.access(port / 'translator/harness/h.py', os.X_OK):
@@ -125,6 +128,9 @@ def main():
         quiet(lambda: V.verify(TREE, port))
 
         # sync's refusals
+        vendor.write_text(vtext.replace(f'amigaxdev {TREE.name} ', 'amigaxdev other-tree ', 1))
+        expect_fail('sync over another tree\'s VENDOR', lambda: V.sync(TREE, port, str(ax), None, replace=True), 'ANOTHER TREE')
+        vendor.write_text(vtext)
         (port / 'dirty').write_text('')
         expect_fail('sync into a dirty port', lambda: V.sync(TREE, port, str(ax), None), 'DIRTY PORT TREE')
         (port / 'dirty').unlink()
@@ -195,7 +201,7 @@ def main():
         r, _ = quiet(lambda: dosrtlint.project_main([str(t / 'nowhere')]))
         if r != 2:
             sys.exit(f'FAIL: dosrt lint on a missing project: {r}')
-    print('VENDOR PASS: sync, verify (4 plants refused), dirty trees refused, diff with commits, '
+    print('VENDOR PASS: sync, verify (4 plants refused), dirty trees, an unvendored DEST and another tree refused, diff with commits, '
           'baseline with frozen inputs, fleet same at another path and a changed tree caught, '
           'ELF debug-only changes told apart from code changes, dosrt lint on a project (a planted '
           'option mismatch exits 1)')

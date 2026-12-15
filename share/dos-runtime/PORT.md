@@ -271,7 +271,9 @@ resolution, allocation contracts, loop-cache placement, low-note rate and NTSC),
 planted defects; a port needs no copies of those unit tests.
 
 A port with a runtime of its own vendors only this directory, at `src/audio/`, with
-`python3 -m amigaxdev.dosaudio sync|verify` (as `amigaxdev.dosrt` does the whole tree), and gives
+`python3 -m amigaxdev.dosaudio sync|verify` (as `amigaxdev.dosrt` does the whole tree; `dosrt sync`
+refuses a `src/runtime/` the port wrote itself, as it refuses any destination with files and no
+`VENDOR`), and gives
 it a `port_config.h` holding the audio options above; the audio uses nothing else of the runtime.
 Its runtime provides what `paula_out.c`'s calls take: an IRQ0 delivery count (`rt_irq0_runs`, and
 for `po_tick` that count plus the ticks posted not yet delivered) and

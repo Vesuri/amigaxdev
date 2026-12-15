@@ -9,9 +9,13 @@ at src/runtime/).
     verify PROJECT                  the copy matches VENDOR: no local edit, no file added or lost
     diff PROJECT [--from SRC]       files that differ from the canonical tree; with SRC an
                                     AmigaXDev checkout, its commits since the pin
-    sync PROJECT [--from SRC] [--commit C]
+    sync PROJECT [--from SRC] [--commit C] [--replace]
                                     replace the copy and VENDOR; refuses a dirty port tree, and
-                                    never touches anything outside DEST
+                                    never touches anything outside DEST. DEST must be absent or
+                                    empty, or hold this tree's VENDOR: a DEST with files and no
+                                    VENDOR (the port's own code there, or a hand copy) is refused
+                                    unless --replace says to replace it, and a VENDOR naming
+                                    another tree always is
     baseline PROJECT DIR [recipe]   export the port's HEAD to DIR/tree, run the recipe there,
                                     record DIR/baseline.json
     fleet TREE DIR... [--overlay N=OVERLAY]...
@@ -176,12 +180,24 @@ def diff(tree: Tree, project: Path, src: str | None) -> int:
     return 0
 
 
-def sync(tree: Tree, project: Path, src: str | None, commit: str | None) -> int:
+def sync(tree: Tree, project: Path, src: str | None, commit: str | None, replace: bool = False) -> int:
+    dest = project / tree.dest
+    vendor = dest / 'VENDOR'
+    if vendor.is_file():
+        try:
+            name = vendor.read_text().split()[1]
+        except IndexError:
+            name = '?'
+        if name != tree.name:
+            raise tree.fail('ANOTHER TREE', f'{vendor} names {name!r}, not {tree.name!r}')
+    elif dest.is_dir() and files(dest) and not replace:
+        raise tree.fail('NOT VENDORED', f'{dest} holds files and no VENDOR: the port\'s own code, '
+                        f'or a copy made by hand. Vendor this tree elsewhere, or replace that '
+                        f'directory with --replace (its files are deleted)')
     if git(project, 'status', '--porcelain').strip():
         raise tree.fail('DIRTY PORT TREE', f'{project}: commit or stash first')
     with tempfile.TemporaryDirectory() as tmp:
         root, sha_commit, _ = source(tree, src, commit, Path(tmp))
-        dest = project / tree.dest
         listing = files(root)
         if not listing:
             raise tree.fail('EMPTY TREE', str(root))
@@ -457,6 +473,7 @@ def main(tree: Tree, argv: list[str] | None = None, epilog: str | None = None) -
     p = sub.add_parser('diff'); p.add_argument('project', type=Path); p.add_argument('--from', dest='src')
     p = sub.add_parser('sync'); p.add_argument('project', type=Path); p.add_argument('--from', dest='src')
     p.add_argument('--commit')
+    p.add_argument('--replace', action='store_true', help='replace a DEST that holds files and no VENDOR')
     p = sub.add_parser('baseline'); p.add_argument('project', type=Path); p.add_argument('dir', type=Path)
     p.add_argument('--commit', default='HEAD')
     p.add_argument('--link', action='append', default=[]); p.add_argument('--freeze', action='append', default=[])
@@ -471,7 +488,7 @@ def main(tree: Tree, argv: list[str] | None = None, epilog: str | None = None) -
     if a.action == 'diff':
         return diff(tree, a.project.resolve(), a.src)
     if a.action == 'sync':
-        return sync(tree, a.project.resolve(), a.src, a.commit)
+        return sync(tree, a.project.resolve(), a.src, a.commit, a.replace)
     if a.action == 'baseline':
         if not a.run:
             ap.error('baseline needs --run')

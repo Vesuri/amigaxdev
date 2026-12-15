@@ -69,7 +69,9 @@ port](playbooks/new-port-playbook.md#starting-from-a-sibling-port)) and changed 
     runs it.
   - `diff PROJECT`: the AmigaXDev commits and files since the port's pin.
   - `sync PROJECT [COMMIT]`: replaces the copy and `VENDOR`. It refuses a dirty port tree and
-    never touches `port/`, `annotations/` or the model.
+    never touches `port/`, `annotations/` or the model. It also refuses a destination that holds
+    files but no `VENDOR` (the port's own code, or a copy made by hand) unless `--replace` is
+    given, and always refuses one whose `VENDOR` names another tree.
   - `baseline PROJECT DIR`: runs `make gen` in an export of the port's HEAD and records the
     digests of [step 1](#1-baseline-and-inventory).
   - `fleet TREE PROJECT...`: regenerates each port with a candidate tree in an export and
